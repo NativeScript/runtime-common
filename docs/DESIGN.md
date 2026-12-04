@@ -1,7 +1,8 @@
 # A shared module-loader core for the iOS and Android runtimes
 
 Status: proposal, 2026-12-04. Step 1 of §9 (this repository and its build
-wiring) is under way; nothing in §7 is decided yet. iOS #622 has since merged
+wiring) is under way. F3 is decided (a private submodule repository); the
+rest of §7 is open. iOS #622 has since merged
 (052675a1).
 
 Baseline: NativeScript/ios `origin/main` 73c99f9f, NativeScript/android
@@ -694,7 +695,7 @@ the #383/#444 ↔ android#1965/#2021 work):
 |---|---|---|---|
 | F1 | Per-isolate state contract | iOS early-null vs Android live-until-last | Android + `ForExisting`; iOS teardown PR first |
 | F2 | Seam style | link-time functions / virtual interfaces / mixed | Mixed, as in §4.1 |
-| F3 | Packaging | **A** submodule `NativeScript/runtime-common` / **B** vendored copy + CI staleness check / **C** monorepo | See below |
+| F3 | Packaging | **A** submodule `NativeScript/runtime-common` / **B** vendored copy + CI staleness check / **C** monorepo | **Decided 2026-12-04: A**, this repository, private for now |
 | F4 | Same-PR parity | must every core change build both runtimes before merge? | Yes for the core: its CI builds both runtimes at their `main` |
 | F5 | iOS source registration | synchronized folder group (objectVersion 77) / static-lib target | Static library with its own strict flags and no header map. At the project's current objectVersion 55 the target still lists each source file; zero per-file churn needs the synchronized-folder format, which is a separate project-format bump |
 | F6 | Order relative to #622 | extract the core first, then land #622 once / land #622 on both, then extract | Second: the Android port is already in progress and is 70% a verbatim re-port. Extract from the post-#622 state; that is the baseline both sides converge on anyway |
