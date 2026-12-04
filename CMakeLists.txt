@@ -50,7 +50,10 @@ else ()
     add_library(ns_runtime_common STATIC
             ${NS_RUNTIME_COMMON_V8_FREE_SOURCES}
             ${NS_RUNTIME_COMMON_V8_SOURCES})
-    target_include_directories(ns_runtime_common SYSTEM PUBLIC ${NS_V8_INCLUDE_DIR})
+    # PRIVATE: the including runtime already has V8 on its own path, and a
+    # propagated SYSTEM entry would turn that path into -isystem for every
+    # runtime source.
+    target_include_directories(ns_runtime_common SYSTEM PRIVATE ${NS_V8_INCLUDE_DIR})
     # Attribute-only switches in V8's headers; they change no layout.
     target_compile_definitions(ns_runtime_common PRIVATE
             V8_DEPRECATION_WARNINGS=1
@@ -58,13 +61,16 @@ else ()
 endif ()
 
 target_include_directories(ns_runtime_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_features(ns_runtime_common PUBLIC cxx_std_20)
+target_compile_features(ns_runtime_common PRIVATE cxx_std_20)
+set_target_properties(ns_runtime_common PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
 
 if (NS_RUNTIME_COMMON_HOST_TESTS)
     enable_testing()
     add_executable(ns_runtime_common_tests tests/Base64Test.cpp)
     target_link_libraries(ns_runtime_common_tests PRIVATE ns_runtime_common)
+    target_compile_features(ns_runtime_common_tests PRIVATE cxx_std_20)
+    set_target_properties(ns_runtime_common_tests PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_options(ns_runtime_common_tests PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
     add_test(NAME ns_runtime_common_tests COMMAND ns_runtime_common_tests)
 endif ()
