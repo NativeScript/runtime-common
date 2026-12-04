@@ -12,7 +12,11 @@ project(NativeScriptRuntimeCommon LANGUAGES CXX)
 #    plus their unit tests, on the host.
 
 option(NS_RUNTIME_COMMON_HOST_TESTS "Build the V8-free sources and their host unit tests" OFF)
-set(NS_V8_INCLUDE_DIR "" CACHE PATH "V8's public include directory (the one holding v8.h)")
+# A plain variable from an including runtime wins; at this cmake_minimum_required
+# an unguarded set(CACHE) would drop it on the first configure (CMP0126).
+if (NOT DEFINED NS_V8_INCLUDE_DIR)
+    set(NS_V8_INCLUDE_DIR "" CACHE PATH "V8's public include directory (the one holding v8.h)")
+endif ()
 
 # The core sees its own headers and V8's, nothing from the including runtime.
 # Directory include paths are inherited by add_subdirectory(), and a runtime's
