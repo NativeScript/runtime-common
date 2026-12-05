@@ -20,6 +20,33 @@ const http::CanonicalizationConfig* CanonicalizationFor(
              : nullptr;
 }
 
+// Removes the module registered under `key`, which is already
+// canonical: `keyOrUrl` is only what the caller asked for, for the trace.
+void EraseKey(v8::Isolate* isolate, ModuleLoaderState& state,
+              const std::string& keyOrUrl, const std::string& key) {
+  const char* kind = IsHttpRegistryKey(key) ? "http" : "path";
+  if (key != keyOrUrl) {
+    NS_TRACE(TraceCategory::kEsm,
+             "[resolver][remove:pre] raw=%s key=%s class=%s", keyOrUrl.c_str(),
+             key.c_str(), kind);
+  } else {
+    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:pre] key=%s class=%s",
+             key.c_str(), kind);
+  }
+  const size_t before = state.registry.Size();
+  if (state.registry.Erase(isolate, key)) {
+    if (!IsHttpRegistryKey(key)) {
+      NS_TRACE(TraceCategory::kEsm, "[resolver] removing stale module %s",
+               key.c_str());
+    }
+  } else {
+    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:miss] key not found (%s)",
+             key.c_str());
+  }
+  NS_TRACE(TraceCategory::kEsm, "[resolver][remove:post] reg %zu->%zu", before,
+           state.registry.Size());
+}
+
 }  // namespace
 
 v8::Local<v8::Module> FindRegisteredModule(v8::Isolate* isolate,
@@ -62,29 +89,9 @@ std::string RemoveModuleFromRegistry(v8::Isolate* isolate,
   if (state == nullptr) {
     return std::string();
   }
-  const std::string key = state->registry.CanonicalKey(
+  std::string key = state->registry.CanonicalKey(
       keyOrUrl, LoaderConfigFor(isolate), CanonicalizationFor(*state));
-  const char* kind = IsHttpRegistryKey(key) ? "http" : "path";
-  if (key != keyOrUrl) {
-    NS_TRACE(TraceCategory::kEsm,
-             "[resolver][remove:pre] raw=%s key=%s class=%s", keyOrUrl.c_str(),
-             key.c_str(), kind);
-  } else {
-    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:pre] key=%s class=%s",
-             key.c_str(), kind);
-  }
-  const size_t before = state->registry.Size();
-  if (state->registry.Erase(isolate, key)) {
-    if (!IsHttpRegistryKey(key)) {
-      NS_TRACE(TraceCategory::kEsm, "[resolver] removing stale module %s",
-               key.c_str());
-    }
-  } else {
-    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:miss] key not found (%s)",
-             key.c_str());
-  }
-  NS_TRACE(TraceCategory::kEsm, "[resolver][remove:post] reg %zu->%zu", before,
-           state->registry.Size());
+  EraseKey(isolate, *state, keyOrUrl, key);
   return key;
 }
 
@@ -138,7 +145,7 @@ void InvalidateModules(
     if (beforeRemove) {
       beforeRemove(key);
     }
-    RemoveModuleFromRegistry(isolate, key);
+    EraseKey(isolate, *state, key, key);
   }
   NS_TRACE(TraceCategory::kRegistry,
            "invalidate summary unique=%zu hits=%zu misses=%zu (registry "
