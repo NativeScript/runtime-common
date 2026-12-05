@@ -17,6 +17,10 @@ namespace fake_platform {
 
 namespace http = nativescript::common::http;
 
+// Calls to platform::ApplyThreadPriority and platform::RunJob.
+extern std::atomic<int> threadPriorityCalls;
+extern std::atomic<int> runJobCalls;
+
 // Every Log() and enabled Trace() message, in order.
 std::vector<std::string> LoggedMessages();
 std::vector<std::string> TracedMessages();

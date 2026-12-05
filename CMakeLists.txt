@@ -26,7 +26,11 @@ set_property(DIRECTORY PROPERTY INCLUDE_DIRECTORIES "")
 
 set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/Base64.cpp
+        src/IsolateStateBag.cpp
+        src/Thread.cpp
         src/Trace.cpp
+        src/Utf8.cpp
+        src/V8Flags.cpp
         src/http/Canonicalize.cpp
         src/http/HostClass.cpp
         src/http/ModuleFetch.cpp
@@ -36,6 +40,10 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
         src/Base64Binding.cpp
+        src/HeaderCheck.cpp
+        src/JsError.cpp
+        src/Loop.cpp
+        src/V8Helpers.cpp
 )
 
 # Written to the stricter of the two runtimes, so code that builds here builds
@@ -79,6 +87,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
     # link; tests/FakePlatform.cpp stands in for a runtime's.
     set(NS_RUNTIME_COMMON_TESTS
             Base64Test
+            FoundationTest
             HttpFetchTest
             HttpPolicyTest
     )

@@ -8,7 +8,9 @@
 #include <utility>
 #include <vector>
 
+#include "ns/LoaderConfig.h"
 #include "ns/Platform.h"
+#include "ns/Thread.h"
 #include "ns/http/ModuleTransport.h"
 
 namespace {
@@ -42,6 +44,9 @@ bool StartsWith(const std::string& s, const char* prefix) {
 }  // namespace
 
 namespace fake_platform {
+
+std::atomic<int> threadPriorityCalls{0};
+std::atomic<int> runJobCalls{0};
 
 std::vector<std::string> LoggedMessages() {
   std::lock_guard<std::mutex> lock(Mutex());
@@ -219,5 +224,23 @@ http::HttpLoaderConfig ReadHttpLoaderConfig() {
 }
 
 http::ModuleTransport& HttpTransport() { return fake_platform::Transport(); }
+
+}  // namespace nativescript::common::platform
+
+namespace nativescript::common::platform {
+
+const LoaderConfig& Loader() {
+  static auto* config = new LoaderConfig();
+  return *config;
+}
+
+void ApplyThreadPriority(ThreadPriority) {
+  fake_platform::threadPriorityCalls++;
+}
+
+void RunJob(const std::function<void()>& job) {
+  fake_platform::runJobCalls++;
+  job();
+}
 
 }  // namespace nativescript::common::platform

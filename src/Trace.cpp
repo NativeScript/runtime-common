@@ -1,4 +1,4 @@
-#include "Trace.h"
+#include "ns/Trace.h"
 
 #include <cstdarg>
 #include <cstdio>

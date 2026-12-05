@@ -211,38 +211,18 @@ runtime.
 
 ### 4.2 Config, logging, failure
 
-```cpp
-namespace nativescript::common::platform {
+Built: `ns/LoaderConfig.h` (`LoaderConfig`, `platform::Loader()`),
+`ns/Platform.h` (`Log`, `TraceEnabled`, `Trace`), `ns/Trace.h` (`Tracef`,
+`Logf`, `NS_TRACE`) and `ns/V8Flags.h`. `LoaderConfig` holds only fields the
+loader reads today: `appRoot`, `reportedPathPrefix`, `isDebug`,
+`codeCacheEnabled`, `codeCacheDir` and `v8Flags`. HTTP settings stay in
+`http::HttpLoaderConfig`. These join it when their step lands:
+- `appRootAliases` (other spellings of `appRoot`, such as Android's
+  `/data/data/<pkg>` vs `/data/user/0/<pkg>`) and `virtualFileRoots` with the
+  resolver (step 6);
+- `globalModuleRoots` and `walkNodeModules` with the CJS core (step 8);
+- `Fatal` when the first core caller needs it.
 
-// Filled at boot, before the first isolate. Immutable while any isolate is live
-// (iOS restartWithConfig: rewrites it between runs).
-struct LoaderConfig {
-  std::string appRoot;                 // no trailing slash
-  std::vector<std::string> appRootAliases;    // other spellings of appRoot that name the same
-                                              // directory (Android /data/data/<pkg> vs
-                                              // /data/user/0/<pkg>); the core maps them to
-                                              // appRoot before keying, so one file has one key
-  std::string reportedPathPrefix;      // stripped from script origins (iOS BaseDir; Android "")
-  std::vector<std::string> virtualFileRoots;  // "/app/", "/android_asset/app/"
-  std::vector<std::string> globalModuleRoots; // tns_modules lookups, in precedence order
-  bool walkNodeModules;                // Android true; iOS opts in (decision C2)
-  bool isDebug;                        // diagnostics only, never behaviour (except the remote gate)
-  bool codeCacheEnabled;               // iOS: !isDebug; Android: android.codeCache
-  std::string codeCacheDir;            // iOS: Caches dir; Android (#2104): code_cache/v8
-  std::string v8Flags;                 // stream-compile eager/lazy + stack size come from here on both
-  struct { bool allowRemoteModules;
-           std::optional<std::vector<std::optional<std::string>>> allowlist; } security;
-  struct { bool cacheAtStartup; bool clearAtLaunch;
-           size_t laneCap[2]; } http;  // {loopback, remote}; 0 = default
-};
-const LoaderConfig& Loader();
-
-void Log(LogLevel, std::string_view);            // iOS os_log chunking / Android logcat
-void EmitTrace(LogCategory, std::string_view);   // sink for TNS_DEBUG (already the same API)
-[[noreturn]] void Fatal(const char* where, std::string_view);
-
-}  // namespace nativescript::common::platform
-```
 
 Today these values come from:
 
@@ -314,56 +294,41 @@ path. That is the concrete reason the core must only ever ask `Stat`.
 
 ### 4.4 Event loop: the one real gap
 
-```cpp
-namespace nativescript::common {
+Built: `ns/Loop.h` (`Loop`, `PumpMode`, `PumpResult`, `platform::LoopFor`) and
+`ns/Deadline.h`. The header is normative; in short:
+- each runtime's `EventLoop` implements `Loop`;
+- `PumpUntil(deadline, settled, mode, idle)` checks termination, then
+  `settled`, then the deadline, before every slice, so termination outranks
+  a state that settled during the slice;
+- termination is the loop's flag (set *before* `TerminateExecution`), the
+  isolate terminating, or the loop stopped;
+- `settled` must not throw or run JS; a caller whose condition can fail
+  records it and throws after `kSettled`. Android's TLA probe throws from
+  inside the pump today, which lets a same-slice rejection outrank
+  termination;
+- `kPlatformWork` is a minimum (Android's set). iOS's CFRunLoop slice also
+  runs non-nestable tasks and bare posts, which the contract allows;
+- two waits stay off `PumpUntil`: the synchronous HTTP fallback (a blocking
+  wait bounded by `waitBound`) and the teardown drain of streamed compiles,
+  which must keep running on a terminated isolate and uses
+  `RunNestableV8Tasks` directly.
 
-class Loop {   // the per-isolate EventLoop; any thread unless noted
- public:
-  virtual bool PostInternal(std::function<void()>) = 0;            // false = dropped (stopped)
-  virtual bool PostInternalDelayed(std::function<void()>, double ms) = 0;
-  // V8 layer: V8's own task type, no wrapping. Another engine adds its counterpart.
-  virtual void PostV8Task(std::unique_ptr<v8::Task>, bool nestable, double delaySec) = 0;
-  virtual void RunNestableV8Tasks() = 0;                            // home thread
 
-  enum class PumpMode {
-    kNestableOnly,  // nestable v8 tasks only, microtasks suppressed, idle(waitMs) between
-                    // slices (#622). idle must return within waitMs even if nothing signals it
-    kV8Tasks,       // nestable v8 tasks + a microtask checkpoint per slice; no timers
-    kPlatformWork,  // minimum guarantee: also delivers the platform work a pending fetch or
-                    // worker reply can depend on (iOS: a CFRunLoop slice; Android: due timers
-                    // and its filtered internal drain, never the looper itself)
-  };
-  enum class PumpResult { kSettled, kDeadline, kTerminated };   // termination outranks settled
-  virtual PumpResult PumpUntil(Deadline, const std::function<bool()>& settled, PumpMode,
-                               const std::function<void(int waitMs)>& idle = nullptr) = 0; // home thread
-
-  virtual bool TerminationRequested() = 0;   // the non-V8 half of the three-signal check
-  virtual bool IsOnHomeThread() const = 0;   // Android #622 port adds this; iOS has IsOnRuntimeThread
-};
-
-// For holders off the home thread; null once the loop is gone. Hot paths reach the
-// loop through per-runtime state in an isolate data slot instead.
-std::shared_ptr<Loop> LoopFor(v8::Isolate*);
-
-using Deadline = std::optional<std::chrono::steady_clock::time_point>;
-
-}  // namespace nativescript::common
-```
-
-- **Android** has `PumpUntil(deadline, settled, drainLooperWork)` today. The #622
-  port adds `PumpNestableV8TasksUntil(deadline, settled, idle)` and
-  `IsOnHomeThread()`. `PumpMode` folds the two pump functions into one.
+- **Android** has `PumpUntil(deadlineSeconds, settled, drainLooperWork)`,
+  `PumpNestableV8TasksUntil(deadlineSeconds, settled, idle)` and
+  `IsOnHomeThread()` (#2177). `PumpMode` folds the two pump functions into one.
 - **iOS** has no `PumpUntil`. It pumps ad hoc in at least three places:
-  - `ModuleInternal.mm:1340-1360`: TLA evaluation;
-  - `ModuleInternalCallbacks.mm:2400-2431`: the graph walk, with
-    `CFRunLoopRunInMode(…, 0.01, true)`;
-  - `NativeScript.mm:133-177`: the boot backstop.
+  - `ModuleInternal.mm:1345-1452`: TLA evaluation (`NSDate` deadline);
+  - `ModuleInternalCallbacks.mm:2902-2985`: the graph walk, with
+    `CFRunLoopRunInMode(…, 0.01, true)` and, for file jobs only, the
+    `FileJobSignal` wait;
+  - `NativeScript.mm:129-212`: the boot backstop (`CFAbsoluteTime` deadline).
 
-  #622 adds a fourth (the `FileJobSignal` sleep). iOS growing this one method is
-  the largest single platform task in this proposal.
-- **Deadlines become monotonic everywhere.** iOS uses wall-clock
-  `CFAbsoluteTime` for fetch and pump deadlines, so a clock change can stretch
-  or cut short a module wait.
+  iOS growing this one method is the largest single platform task in this
+  proposal.
+- **Deadlines become monotonic everywhere.** iOS still uses the wall clock
+  for the TLA and backstop deadlines, so a clock change can stretch or cut
+  short a module wait.
 - **The `Post*` return type:** iOS returns `bool` and Android returns `void`.
   Unify on `bool`.
 - **Engine types stay.** `v8::Task` and the `v8::Isolate*` key are used as is,
@@ -453,15 +418,13 @@ http::ModuleTransport& HttpTransport();
 
 ### 4.6 Threads
 
-```cpp
-namespace nativescript::common::platform {
+Built: `ns/Thread.h`. The core creates the pthread itself (detached, sized,
+named) and calls two platform functions: `ApplyThreadPriority` first on the
+new thread (iOS QoS, Android `setpriority`) and `RunJob` around each unit of
+work (iOS `@autoreleasepool`). `BackgroundCompileStackBytes(v8Flags)` sizes a
+compile thread from `--stack-size` on both platforms; iOS currently hardcodes
+2 MB and infers `--no-lazy` from the debug flag.
 
-struct ThreadSpec { const char* name; size_t stackBytes; ThreadPriority priority; };
-// Detached thread; the platform applies name, QoS and (Apple) an autorelease pool per job.
-bool StartThread(const ThreadSpec&, std::function<void()> body);   // false → caller falls back inline
-
-}  // namespace nativescript::common::platform
-```
 
 Both sides run the stream-compile pool on dedicated pthreads. GCD and bionic
 default stacks are below what V8's background parser needs. iOS sets
@@ -476,15 +439,11 @@ Both become one core serial worker on `StartThread`.
 
 ### 4.7 Per-isolate state
 
-```cpp
-namespace nativescript::common {
-template <class T> T* IsolateState::For(v8::Isolate*);        // creates; null after final Clear()
-template <class T> T* IsolateState::ForExisting(v8::Isolate*); // never creates; off-home-thread
-                                                               // reads while holding the Locker.
-                                                               // Pool/transport threads never call it
-}
-namespace nativescript::common::platform { IsolateStateBag* StateBag(v8::Isolate*); }
-```
+Built: `ns/IsolateStateBag.h` (the storage, V8-free) and `ns/IsolateState.h`
+(`For`, `ForExisting`, `platform::StateBag(isolate)`). Each runtime owns one
+bag per runtime, reached through an isolate data slot, and closes it at the
+end of teardown.
+
 
 **The two contracts differ**, and the core can't be written against both.
 
@@ -495,9 +454,9 @@ namespace nativescript::common::platform { IsolateStateBag* StateBag(v8::Isolate
 - **Android** `RuntimeState::For` stays live until the last teardown statement
   (`Runtime.cpp:1372`).
 
-Recommended: Android semantics, plus `ForExisting` for the cross-thread reads.
-iOS moves "stop accepting new work" to a separate flag. That is an iOS behaviour
-change and should be its own PR (decision F1).
+Decided (F1): Android semantics, plus `ForExisting` for the cross-thread
+reads. iOS moves "stop accepting new work" to a separate flag, in its own PR;
+iOS adopts `IsolateState` only after that lands.
 
 ### 4.8 Optional hooks (no-ops by default)
 
@@ -801,21 +760,25 @@ twice in place.
 
 | Side | Bug | Where | Fixed by |
 |---|---|---|---|
-| Android | When the pumped graph wait reports termination it returns `*done`, so a walk that finished still counts as success and the caller goes on to instantiate. The agreed rule is that termination outranks settlement | `ModuleInternalCallbacks.cpp:3002` | step 3/6: one shared `PumpUntil` caller |
+| Android | When the pumped graph wait reports termination it returns `*done`, so a walk that finished still counts as success and the caller goes on to instantiate. The agreed rule is that termination outranks settlement. Its two callers (`ModuleInternal.cpp:1478, 1555`) re-check only `IsExecutionTerminating()`, not the loop's flag, and then return empty without throwing | `ModuleInternalCallbacks.cpp:3002` | step 3/6: one shared `PumpUntil` caller |
+| Android | When the top-level-await pump reports termination, `EvaluateModuleGraph` returns empty without throwing, and `LoadESModule` ignores that and returns the namespace; its CJS caller then caches the module | `ModuleInternal.cpp:1357-1361`, `1628-1630` | step 7 |
+| Android | The entry `Load` discards an empty `LoadESModule` result silently | `ModuleInternal.cpp:605` | step 7 |
 | Android | The sync HTTP fallback has no total-wait bound. The core passes `waitBound`, but the transport cannot cancel an attempt, so a trickling body can hold the JS thread | `HttpLoader.cpp` transport | in place: OkHttp `callTimeout` or a watchdog calling `Call.cancel()` / `disconnect()` (D7) |
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
-| Android | URL `hash` accessor registered twice | `URLImpl.cpp:70, 76` | in place (not loader code) |
-| iOS | `ReadModule` ignores `read()`'s result, so a short read compiles uninitialized bytes | `Helpers.mm:85` | in place (file reads stay a platform function) |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4: hashed cache names in the core |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3797` | step 6 |
 | iOS | The top-level-await evaluation deadline is wall-clock (`NSDate`) | `ModuleInternal.mm:1371` | step 3 |
+| iOS | The boot backstop deadline is wall-clock (`CFAbsoluteTime`) | `NativeScript.mm:155-156` | step 3 |
+| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4: `ReadFile` is all-or-nothing and the caller throws |
 
 **Fixed**
 
 | Side | Bug | Fixed in |
 |---|---|---|
-| Android | `LoadESModule` returned the namespace after the pump reported termination | `main`: returns empty (`ModuleInternal.cpp:1358`) |
+| Android | `LoadESModule` returned the namespace after the graph-walk pump reported termination (the top-level-await path is still open, above) | `main`: returns empty (`ModuleInternal.cpp:1479, 1557`) |
+| Android | URL `hash` accessor registered twice | android#2180 |
+| iOS | `ReadModule` ignored `read()`'s result, so a short read compiled uninitialized bytes | ios#626 |
 | Android | `~/x` built `app//x` | `main` (`ModuleInternal.cpp:698`) |
 | iOS | Wrote ES-module code caches in Debug builds; never republished a rejected cache | #622 |
 | iOS | Graph-walk and HTTP fetch deadlines used wall-clock `CFAbsoluteTime` | iOS #625 (`steady_clock`) |
@@ -858,14 +821,25 @@ These are cheap and catch most port-style regressions without a device.
      `NativeScriptPlatform` constructs and calls the platform `EventLoop`, so
      it moves with step 3. `ModuleBinding` carries a per-platform binding
      list, so it needs that list injected first.
-2. **Foundation headers and platform basics:** `ns/V8Helpers.h`, `ns/Check.h`,
-   `ns/TraceLog.h` (already identical), `ns/Log.h`, `ns/JsError.h`,
-   `ns/Deadline.h`, `ns/IsolateState.h`, plus `LoaderConfig` and `StartThread`.
-   The iOS teardown change (F1) goes in as its own PR here.
-3. **Loop interface.** iOS gains `PumpUntil` with the three modes, replacing its
-   three ad hoc pumps. Android folds `PumpNestableV8TasksUntil` into it.
-4. **Code cache + file seam**, in #622's shape, with B2/B4 decided jointly with
-   #2104. Move the shared file helpers, `ReadFile`/`Stat`, the cache queue, and
+2. **Foundation headers and platform basics**, scoped by what the code moving
+   in steps 4–8 uses: `ns/V8Helpers.h`, `ns/Trace.h`, `ns/JsError.h`,
+   `ns/Deadline.h`, `ns/IsolateState.h`, `ns/LoaderConfig.h`, `ns/Thread.h`,
+   `ns/V8Flags.h`, `ns/Utf8.h` and `ns/RuntimeAccess.h` (`IsRuntimeAlive`,
+   `MainContext`). `ns/Check.h` waits for a first caller. The runtimes
+   implement the platform functions; their own code keeps its helpers until
+   it moves. The iOS teardown change (F1) goes in as its own PR.
+
+   Before the core throws `JsError`, every platform catch ladder learns
+   `catch (JsError&)` and `catch (Terminated&)` ahead of its generic clauses:
+   iOS `RequireCallback` and `RunMainScript` have no `catch (...)`, so an
+   unknown type ends in `std::terminate`.
+3. **Loop interface.** Both `EventLoop`s implement `Loop`. iOS gains
+   `PumpUntil` with the three modes, replacing its three ad hoc pumps, and its
+   deadlines go monotonic; the 1 s local TLA window stays separate from the
+   60 s one. Android folds `PumpNestableV8TasksUntil` into it and moves its
+   TLA probe's throw after the pump.
+4. **Code cache + file seam**, in #622's shape, with B2/B4 as decided
+   (#2104 adapts to it). Move the shared file helpers, `ReadFile`/`Stat`, the cache queue, and
    `CompileFileEsModule`. The ESM core calls `CompileFileEsModule`, so it has to
    move before step 6.
 5. **HTTP policy core + `ModuleTransport`.** NSURLSession and OkHttp move behind

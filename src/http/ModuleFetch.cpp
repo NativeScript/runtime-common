@@ -18,9 +18,9 @@
 #include <utility>
 #include <vector>
 
-#include "Trace.h"
 #include "http/Internal.h"
 #include "ns/Platform.h"
+#include "ns/Trace.h"
 #include "ns/http/ModuleTransport.h"
 
 // Everything here is process-wide and reached from any thread: isolate

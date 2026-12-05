@@ -2,8 +2,8 @@
 #include <string>
 #include <utility>
 
-#include "Trace.h"
 #include "http/Internal.h"
+#include "ns/Trace.h"
 
 // Module scripts are strict about MIME: the HTML spec's "fetch a single module
 // script" fails outright for anything that is not a JavaScript or JSON MIME

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "ns/Deadline.h"
 #include "ns/http/ModuleTransport.h"
 
 // The HTTP module loader's policy: which URLs may be fetched, what a response
@@ -130,8 +131,7 @@ bool HttpFetchModule(const std::string& url, ModuleFetchResult& result);
 // The graph load's fetch budget; nullopt is unbounded. Each attempt's timeout
 // is clamped to what remains when it starts, so time spent queued counts, and
 // no attempt starts past it. A response that lands late is still reported.
-using ModuleFetchDeadline =
-    std::optional<std::chrono::steady_clock::time_point>;
+using ModuleFetchDeadline = Deadline;
 
 // Never blocks. `completion` runs exactly once, on any thread, possibly
 // before this returns (a blocked URL, a deadline already passed). It must not

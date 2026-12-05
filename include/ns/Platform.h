@@ -9,8 +9,9 @@
 namespace nativescript::common::platform {
 
 enum class TraceCategory {
-  kEsm,    // module resolution, compilation, linking, evaluation
-  kFetch,  // the HTTP module transport
+  kEsm,       // module resolution, compilation, linking, evaluation
+  kFetch,     // the HTTP module transport
+  kRegistry,  // module registry mutation and invalidation
 };
 
 // One unconditional diagnostic line (iOS os_log, Android logcat).
