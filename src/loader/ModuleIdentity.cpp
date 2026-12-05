@@ -173,10 +173,12 @@ std::optional<std::string> ParsedPath(const platform::UrlParts& url,
   return DecodePath(url.pathname, escapes);
 }
 
-std::string DirName(std::string_view path) {
+// A path with no '/' is in the legacy app root, whose origin directory is
+// "/app"; otherwise it is relative, as path.dirname reads it.
+std::string DirName(std::string_view path, bool legacyOrigins) {
   const size_t slash = path.find_last_of('/');
   if (slash == std::string_view::npos) {
-    return "/app";
+    return legacyOrigins ? "/app" : ".";
   }
   if (slash == 0) {
     return "/";
@@ -509,11 +511,11 @@ ImportMetaStrings ImportMetaFor(std::string_view key, std::string_view filePath,
       StartsWith(key, path) ? key.substr(path.size()) : std::string_view();
   if (config.legacyOrigins) {
     meta.url = ModuleOrigin(path, query, config);
-    meta.dirname = DirName(LegacyOriginPath(path, config));
+    meta.dirname = DirName(LegacyOriginPath(path, config), true);
   } else {
     meta.url = std::string(kFileScheme) + EncodePath(path) + std::string(query);
     meta.filename = std::string(path);
-    meta.dirname = DirName(path);
+    meta.dirname = DirName(path, false);
   }
   return meta;
 }

@@ -255,6 +255,10 @@ void TestLegacyImportMeta() {
   meta = ImportMetaFor("blob:nativescript/abc", "", ios);
   Check(!meta.dirname, "blob has no dirname");
 
+  meta = ImportMetaFor("x.mjs", "", ios);
+  Expect(meta.dirname, std::string("/app"),
+         "legacy dirname of a path with no '/'");
+
   meta = ImportMetaFor("", "", ios);
   Expect(meta.url, "file:///app/", "unknown module url");
   Expect(meta.dirname, std::string("/app"), "unknown module dirname");
@@ -273,6 +277,9 @@ void TestAppSchemeOrigins() {
          "import.meta.url is the real file: URL");
   Expect(meta.filename, std::string("/root/app/sub/x.mjs"), "filename");
   Expect(meta.dirname, std::string("/root/app/sub"), "dirname");
+  // "/app" is the legacy origins' app root, which this mode does not have.
+  Expect(ImportMetaFor("x.mjs", "", config).dirname, std::string("."),
+         "dirname of a path with no '/'");
 
   Expect(OriginToPath("app:///sub/x.mjs?v=1#h", config),
          std::string("/root/app/sub/x.mjs"), "app: origin");
