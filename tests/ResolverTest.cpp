@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -11,6 +12,7 @@
 #include "ns/LoaderConfig.h"
 #include "ns/Platform.h"
 #include "ns/loader/ImportMap.h"
+#include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/Resolver.h"
 
 namespace {
@@ -162,6 +164,71 @@ std::string Blocked(const std::string& specifier, const std::string& importer,
                     const std::string& reason) {
   return "Cannot resolve module specifier \"" + specifier +
          "\" imported from " + importer + ": " + reason;
+}
+
+bool IsFileOrAppSpelling(const std::string& specifier) {
+  std::string scheme = specifier.substr(0, 5);
+  for (char& c : scheme) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return scheme == "file:" || scheme.substr(0, 4) == "app:";
+}
+
+// A resolved key and CanonicalizeModuleKey (invalidateModules,
+// RegistryKeyFor) must agree: a key canonicalizes to itself, and an absolute
+// spelling that names a file exactly (a file: or app: URL, or a path already
+// under appRoot, Q7) canonicalizes to the key it resolves to. Relative, "~/"
+// and bare specifiers, root-absolute paths prefixed with appRoot, and probed
+// spellings name their file only through the resolver.
+void ExpectKeyAgrees(const std::string& specifier, const ModuleResolution& r,
+                     const LoaderConfig& config) {
+  if (r.kind != Kind::kFile) {
+    return;
+  }
+  Expect(CanonicalizeModuleKey(r.key, config, nullptr), r.key,
+         "the key of " + specifier + " is canonical");
+  std::optional<std::string> named;
+  if (IsFileOrAppSpelling(specifier)) {
+    named = FileUrlToPath(specifier, config);
+  } else if (!specifier.empty() && specifier[0] == '/') {
+    named = CanonicalFilePath(
+        specifier.substr(0, specifier.find_first_of("?#")), config);
+  }
+  if (named && *named == r.path) {
+    Expect(CanonicalizeModuleKey(specifier, config, nullptr), r.key,
+           "CanonicalizeModuleKey(" + specifier + ")");
+  }
+}
+
+// Spellings of one file whose scheme, case, query or fragment differ.
+void TestKeySpellings() {
+  SetFiles();
+  const LoaderConfig config = Config();
+  const LoaderVocabulary empty;
+  const ResolveReferrer main{"/data/app/main.mjs", "/data/app/main.mjs"};
+  const std::vector<std::pair<std::string, std::string>> spellings = {
+      {"file:/data/app/lib/util.mjs", "/data/app/lib/util.mjs"},
+      {"FILE:///data/app/lib/util.mjs", "/data/app/lib/util.mjs"},
+      {"File://localhost/data/app/lib/util.mjs", "/data/app/lib/util.mjs"},
+      {"app:/lib/util.mjs", "/data/app/lib/util.mjs"},
+      {"APP:///lib/util.mjs", "/data/app/lib/util.mjs"},
+      {"file:///data/app/lib/util.mjs?a b", "/data/app/lib/util.mjs?a%20b"},
+      {"file:///data/app/lib/util.mjs?n=caf\xC3\xA9",
+       "/data/app/lib/util.mjs?n=caf%C3%A9"},
+      {"file:///data/app/lib/util.mjs?v=1#f", "/data/app/lib/util.mjs?v=1"},
+      {"/data/app/lib/util.mjs?a b", "/data/app/lib/util.mjs?a%20b"},
+      {"/data/app/lib/util.mjs?n=caf\xC3\xA9",
+       "/data/app/lib/util.mjs?n=caf%C3%A9"},
+      {"/data/app/lib/util.mjs?v=1#f", "/data/app/lib/util.mjs?v=1"},
+      {"/data/app/./lib/util.mjs?a/../b", "/data/app/lib/util.mjs?a/../b"},
+      {"file:///data/app/h%23.mjs?v=1", "/data/app/h#.mjs?v=1"},
+  };
+  for (const auto& [specifier, key] : spellings) {
+    const ModuleResolution r = ResolveSpecifier(specifier, main, empty, config);
+    Expect(KindName(r.kind), "file", specifier + ": kind");
+    Expect(r.key, key, specifier + ": key");
+    ExpectKeyAgrees(specifier, r, config);
+  }
 }
 
 void TestResolve() {
@@ -323,6 +390,7 @@ void TestResolve() {
   for (const Case& c : cases) {
     const ModuleResolution r =
         ResolveSpecifier(c.specifier, c.referrer, vocabulary, config, c.lookup);
+    ExpectKeyAgrees(c.specifier, r, config);
     const std::string what =
         c.specifier + " from '" + std::string(c.referrer.key) + "'" +
         (c.lookup == ImportMapLookup::kSkip ? " (skip)" : "");
@@ -410,6 +478,7 @@ void ReportAllocations() {
 
 int main() {
   TestResolve();
+  TestKeySpellings();
   ReportAllocations();
   if (failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);

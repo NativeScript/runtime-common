@@ -1341,8 +1341,18 @@ These are cheap and catch most port-style regressions without a device.
        - http(s): through `NormalizeHttpModuleUrl` and
          `CanonicalizeNormalizedHttpUrlKey`;
        - `blob:` and custom schemes: kept verbatim;
-       - `file:` and `app:`: `FileUrlToPath` plus `ModuleQuery`;
-       - a plain path: normalized and aliased, with its query kept whole.
+       - `file:` and `app:`, in any case and with or without `//` (the
+         resolver's own scheme test): `FileUrlToPath` plus `ModuleQuery`;
+       - a plain path: normalized and aliased, followed by the
+         `ModuleQuery` of the text from its first `?`, so the query is
+         encoded and its fragment dropped as the resolver keys it. The
+         query's slashes and dot segments are not path syntax.
+
+       An absolute spelling of a file (a `file:` or `app:` URL, or a path
+       already under the app root) canonicalizes to the key the resolver
+       gives it; `tests/ResolverTest.cpp` checks every such spelling it
+       resolves. A path spelling with a `#` and no `?` keeps the `#`, since
+       a key cannot tell a fragment from a file name.
 
        The `file:` branch maps virtual roots onto the app root (Q18).
    - **Origins** (`ModuleOrigin`):

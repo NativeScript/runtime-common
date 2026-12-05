@@ -308,6 +308,23 @@ void CanonicalizeFilePath(std::string& path, const LoaderConfig& config) {
   UseAppRootSpelling(path, config);
 }
 
+bool IsFileOrAppUrl(std::string_view s) {
+  auto hasScheme = [s](std::string_view scheme) {
+    if (s.size() < scheme.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < scheme.size(); i++) {
+      const char c = s[i];
+      if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c) !=
+          scheme[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return hasScheme("file:") || hasScheme("app:");
+}
+
 bool IsHttpRegistryKey(std::string_view key) {
   if (!StartsWith(key, "http")) {
     return false;
@@ -386,7 +403,7 @@ std::string CanonicalizeModuleKey(
   if (!httpUrl.empty()) {
     registryKey = http::CanonicalizeNormalizedHttpUrlKey(httpUrl, vocabulary);
     classification = "http";
-  } else if (StartsWith(key, kFileScheme) || StartsWith(key, "app://")) {
+  } else if (IsFileOrAppUrl(key)) {
     const std::optional<std::string> path = FileUrlToPath(key, config);
     registryKey = path ? *path + ModuleQuery(key) : std::string(key);
     classification = "file-url";
@@ -404,7 +421,7 @@ std::string CanonicalizeModuleKey(
     // The query's slashes and dot segments are not path syntax.
     const std::string_view path = KeyPath(key);
     registryKey =
-        CanonicalFilePath(path, config) + std::string(key.substr(path.size()));
+        CanonicalFilePath(path, config) + ModuleQuery(key.substr(path.size()));
   }
 
   if (traceEvenWithoutChange || registryKey != key) {

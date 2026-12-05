@@ -159,6 +159,15 @@ void TestCanonicalizeModuleKey() {
       {&ios, "file://host/x.mjs", "file://host/x.mjs"},
       // A10: app:/// always names the app root.
       {&ios, "app:///sub/x.mjs?v=1", "/b/App.app/app/sub/x.mjs?v=1"},
+      // The resolver's scheme test: no "//" needed, and any case.
+      {&ios, "file:/etc/x.mjs", "/etc/x.mjs"},
+      {&ios, "FILE:///etc/x.mjs", "/etc/x.mjs"},
+      {&ios, "app:/sub/x.mjs", "/b/App.app/app/sub/x.mjs"},
+      {&ios, "App:///sub/x.mjs", "/b/App.app/app/sub/x.mjs"},
+      // A path's query is the query the resolver keys it with.
+      {&ios, "/etc/x.mjs?a b", "/etc/x.mjs?a%20b"},
+      {&ios, "/etc/x.mjs?v=1#f", "/etc/x.mjs?v=1"},
+      {&ios, "/etc/h#.mjs?v=1", "/etc/h#.mjs?v=1"},
       {&android, "file:///android_asset/app/x.mjs",
        "/data/user/0/pkg/files/app/x.mjs"},
       {&android, "file:///app/x.mjs", "/data/user/0/pkg/files/app/x.mjs"},

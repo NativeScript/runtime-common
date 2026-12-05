@@ -55,9 +55,12 @@ std::string_view KeyPath(std::string_view fileKey);
 
 // The registry key that `key` names: an http(s) URL canonicalized through
 // `vocabulary` (see http::CanonicalizeNormalizedHttpUrlKey); a file: or app:
-// URL as the path FileUrlToPath gives plus its ModuleQuery; a blob: URL or
-// any other scheme verbatim; a path normalized and aliased, its query kept
-// whole. A file: or app: URL that names no path is kept verbatim.
+// URL (either scheme in any case, with or without "//") as the path
+// FileUrlToPath gives plus its ModuleQuery; a blob: URL or any other scheme
+// verbatim; a path normalized and aliased, followed by the ModuleQuery of
+// the text from its first '?'. An absolute spelling of a file gets the key
+// ResolveSpecifier gives it. A file: or app: URL that names no path is kept
+// verbatim.
 std::string CanonicalizeModuleKey(
     std::string_view key, const LoaderConfig& config,
     const http::CanonicalizationConfig* vocabulary);

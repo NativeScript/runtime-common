@@ -126,10 +126,6 @@ bool LooksBare(std::string_view spec) {
          spec.find('\\') == std::string_view::npos;
 }
 
-bool IsFileOrAppUrl(std::string_view spec) {
-  return StartsWith(spec, "file:") || StartsWith(spec, "app:");
-}
-
 enum class SpecifierForm { kHttpUrl, kOtherUrl, kInvalid, kBare };
 
 // HTML "resolve a module specifier", import map aside, against an importer

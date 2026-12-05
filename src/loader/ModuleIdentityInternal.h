@@ -12,6 +12,11 @@ namespace nativescript::common::loader {
 // segment and no trailing slash. `path` must not be empty.
 bool IsNormalPath(std::string_view path);
 
+// Whether `s` starts with the scheme "file:" or "app:", in any ASCII case:
+// the strings the resolver and CanonicalizeModuleKey read through
+// FileUrlToPath.
+bool IsFileOrAppUrl(std::string_view s);
+
 // CanonicalFilePath in place: a path that is already canonical is neither
 // copied nor reallocated.
 void CanonicalizeFilePath(std::string& path, const LoaderConfig& config);
