@@ -63,6 +63,10 @@ class FakeHandle {
   const FakeModule* module_ = nullptr;
 };
 
+// Every Ref the table makes from a handle it holds: a v8::Local in the
+// caller's HandleScope.
+int materializedRefs = 0;
+
 struct FakeTraits {
   using Env = int;
   using Ref = const FakeModule*;
@@ -70,8 +74,23 @@ struct FakeTraits {
 
   static bool IsEmpty(Ref module) { return module == nullptr; }
   static int Hash(Ref module) { return module->hash; }
-  static Ref Get(Env, const Stored& stored) { return stored.Get(); }
+  static Ref Get(Env, const Stored& stored) {
+    materializedRefs++;
+    return stored.Get();
+  }
   static void Store(Env, Stored& stored, Ref module) { stored.Reset(module); }
+  static bool IsStoredEmpty(const Stored& stored) {
+    return stored.Get() == nullptr;
+  }
+  static bool Holds(const Stored& stored, Ref module) {
+    return stored.Get() == module;
+  }
+  static bool SameStored(const Stored& a, const Stored& b) {
+    return a.Get() == b.Get();
+  }
+  static int StoredHash(Env, const Stored& stored) {
+    return stored.Get()->hash;
+  }
 };
 
 using Table = RegistryTable<FakeTraits>;
@@ -131,6 +150,40 @@ void TestWritePath() {
     Check(table.IndexedKeyCount() == 1, "empty entry not indexed");
   }
   Check(liveHandles == 0, "every handle released");
+}
+
+// Only the reads that return a module make a Ref: the writes and FindKey
+// return none, so the handles they would make pile up in the caller's
+// HandleScope across a large invalidation.
+void TestNoRefsOutsideReads() {
+  std::vector<FakeModule> modules;
+  for (int i = 0; i < 64; i++) {
+    modules.push_back(FakeModule{i % 4});
+  }
+  FakeModule facade{100};
+  Table table;
+  materializedRefs = 0;
+  for (size_t i = 0; i < modules.size(); i++) {
+    const std::string key = "/r/" + std::to_string(i) + ".mjs";
+    table.Set(kEnv, key, &modules[i], key);
+    table.AddFacade(kEnv, &modules[i], &facade);
+    Expect(table.FindKey(kEnv, &modules[i]), key, "key of module " + key);
+  }
+  table.Set(kEnv, "/r/0.mjs", &modules[1], "/r/0.mjs");
+  for (size_t i = 0; i < modules.size(); i++) {
+    table.Erase(kEnv, "/r/" + std::to_string(i) + ".mjs");
+  }
+  Check(materializedRefs == 0, "writes and FindKey make no Ref (made " +
+                                   std::to_string(materializedRefs) + ")");
+  Check(table.FacadeCount() == 0 && table.IndexedKeyCount() == 0,
+        "the table emptied");
+
+  table.Set(kEnv, "/r/a.mjs", &modules[0], "");
+  table.AddFacade(kEnv, &modules[0], &facade);
+  materializedRefs = 0;
+  Check(table.Find(kEnv, "/r/a.mjs") == &modules[0], "find");
+  Check(table.FindFacade(kEnv, &modules[0]) == &facade, "find facade");
+  Check(materializedRefs == 2, "one Ref per module returned");
 }
 
 void TestFilePaths() {
@@ -273,6 +326,7 @@ void TestLoadedUrls() {
 
 int main() {
   TestWritePath();
+  TestNoRefsOutsideReads();
   TestFilePaths();
   TestCanonicalKey();
   TestLegacyOriginKeys();

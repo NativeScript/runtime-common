@@ -63,13 +63,21 @@ inline bool IsLoadedModuleUrl(std::string_view key) {
 // instantiates it with V8 handles.
 //
 // Traits:
-//   Env               what Get and Store need (the isolate)
+//   Env               what Get, Store and StoredHash need (the isolate)
 //   Ref               a module as callers hold it; default-constructs empty
 //   Stored            a module as the table holds it; releases it when
 //                     destroyed
 //   IsEmpty(ref), Hash(ref)   Hash is an identity hash, and hashes collide
-//   Get(env, stored), Store(env, stored&, ref)
-//   Ref == Ref        the same module
+//   Get(env, stored)  a Ref to return to the caller; the only call that
+//                     makes one (a v8::Local, in the caller's HandleScope)
+//   Store(env, stored&, ref)
+//   IsStoredEmpty(stored), StoredHash(env, stored)
+//   Holds(stored, ref), SameStored(stored, stored)   the same module
+//
+// Only Find and FindFacade, which return a module, call Get. Every other
+// operation compares and hashes the handles it holds without making a Ref,
+// so a caller that registers or invalidates many modules in one
+// HandleScope does not grow it.
 //
 // Not thread-safe: the isolate's thread only.
 template <typename Traits>
@@ -120,7 +128,7 @@ class RegistryTable {
 
   // The key `module` is registered under; empty when it is not registered.
   // Drops the index candidates the registry no longer backs.
-  std::string FindKey(Env env, const Ref& module) {
+  std::string FindKey(Env, const Ref& module) {
     if (Traits::IsEmpty(module)) {
       return std::string();
     }
@@ -131,14 +139,12 @@ class RegistryTable {
     std::vector<std::string>& keys = bucket->second;
     for (auto it = keys.begin(); it != keys.end();) {
       auto entry = entries_.find(*it);
-      const Ref held = entry == entries_.end()
-                           ? Ref()
-                           : Traits::Get(env, entry->second.module);
-      if (Traits::IsEmpty(held)) {
+      if (entry == entries_.end() ||
+          Traits::IsStoredEmpty(entry->second.module)) {
         it = keys.erase(it);
         continue;
       }
-      if (held == module) {
+      if (Traits::Holds(entry->second.module, module)) {
         return *it;
       }
       ++it;
@@ -208,7 +214,7 @@ class RegistryTable {
       return Ref();
     }
     for (const Facade& facade : bucket->second) {
-      if (Traits::Get(env, facade.target) == target) {
+      if (Traits::Holds(facade.target, target)) {
         return Traits::Get(env, facade.facade);
       }
     }
@@ -267,12 +273,11 @@ class RegistryTable {
   // Must run while `entry` still holds the outgoing module: its hash is
   // unrecoverable once the handle is gone.
   void Unindex(Env env, const std::string& key, const Entry& entry) {
-    const Ref previous = Traits::Get(env, entry.module);
-    if (Traits::IsEmpty(previous)) {
+    if (Traits::IsStoredEmpty(entry.module)) {
       return;
     }
-    const int hash = Traits::Hash(previous);
-    DropFacades(env, previous, hash);
+    const int hash = Traits::StoredHash(env, entry.module);
+    DropFacades(entry.module, hash);
     auto bucket = keysByHash_.find(hash);
     if (bucket == keysByHash_.end()) {
       return;
@@ -284,7 +289,7 @@ class RegistryTable {
     }
   }
 
-  void DropFacades(Env env, const Ref& target, int hash) {
+  void DropFacades(const Stored& target, int hash) {
     auto bucket = facadesByTargetHash_.find(hash);
     if (bucket == facadesByTargetHash_.end()) {
       return;
@@ -292,8 +297,8 @@ class RegistryTable {
     std::vector<Facade>& facades = bucket->second;
     facades.erase(std::remove_if(facades.begin(), facades.end(),
                                  [&](const Facade& facade) {
-                                   return Traits::Get(env, facade.target) ==
-                                          target;
+                                   return Traits::SameStored(facade.target,
+                                                             target);
                                  }),
                   facades.end());
     if (facades.empty()) {

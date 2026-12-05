@@ -1441,7 +1441,11 @@ These are cheap and catch most port-style regressions without a device.
    - **Host tests:** `tests/ModuleRegistryTest.cpp` runs the V8-free table
      (`src/loader/RegistryTable.h`) with fake handles whose identity hashes
      collide. It pins the write path, facade release, the path record,
-     `ModuleFilePathForKey`'s fallback and `GetLoadedModuleUrls`' filter.
+     `ModuleFilePathForKey`'s fallback and `GetLoadedModuleUrls`' filter,
+     and that only `Find` and `FindFacade`, which return a module, make a
+     `v8::Local`: the writes and `FindKey` compare `Global == Local` and
+     read a hash in a `HandleScope` of their own, so a large invalidation
+     does not grow the caller's scope.
      Both use iOS's `FileModulePath` for a key with no record. Android's
      also drops a host from `file://host/…`. No registered key can differ:
      a `file:` key stays verbatim only when `FileUrlToPath` refuses it, and

@@ -25,6 +25,19 @@ struct V8ModuleTraits {
   static void Store(Env isolate, Stored& stored, const Ref& module) {
     stored.Reset(isolate, module);
   }
+  static bool IsStoredEmpty(const Stored& stored) { return stored.IsEmpty(); }
+  // Global == Local and Global == Global compare the objects the handles
+  // name without making a handle.
+  static bool Holds(const Stored& stored, const Ref& module) {
+    return stored == module;
+  }
+  static bool SameStored(const Stored& a, const Stored& b) { return a == b; }
+  // The registry's writes run in the caller's HandleScope and return no
+  // handle, so the Local read here must not outlive the call.
+  static int StoredHash(Env isolate, const Stored& stored) {
+    v8::HandleScope handleScope(isolate);
+    return stored.Get(isolate)->GetIdentityHash();
+  }
 };
 
 // One isolate's loader state. It holds v8::Globals, so the runtime closes its
