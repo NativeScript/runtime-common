@@ -26,6 +26,11 @@ set_property(DIRECTORY PROPERTY INCLUDE_DIRECTORIES "")
 
 set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/Base64.cpp
+        src/Trace.cpp
+        src/http/Canonicalize.cpp
+        src/http/HostClass.cpp
+        src/http/ModuleResponse.cpp
+        src/http/RemoteModuleAllowlist.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -61,16 +66,26 @@ else ()
 endif ()
 
 target_include_directories(ns_runtime_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(ns_runtime_common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(ns_runtime_common PRIVATE cxx_std_20)
 set_target_properties(ns_runtime_common PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
 
 if (NS_RUNTIME_COMMON_HOST_TESTS)
     enable_testing()
-    add_executable(ns_runtime_common_tests tests/Base64Test.cpp)
-    target_link_libraries(ns_runtime_common_tests PRIVATE ns_runtime_common)
-    target_compile_features(ns_runtime_common_tests PRIVATE cxx_std_20)
-    set_target_properties(ns_runtime_common_tests PROPERTIES CXX_EXTENSIONS OFF)
-    target_compile_options(ns_runtime_common_tests PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
-    add_test(NAME ns_runtime_common_tests COMMAND ns_runtime_common_tests)
+    # The core resolves its platform functions (ns/Platform.h) at the final
+    # link; tests/FakePlatform.cpp stands in for a runtime's.
+    set(NS_RUNTIME_COMMON_TESTS
+            Base64Test
+            HttpPolicyTest
+    )
+    foreach (test ${NS_RUNTIME_COMMON_TESTS})
+        add_executable(${test} tests/${test}.cpp tests/FakePlatform.cpp)
+        target_link_libraries(${test} PRIVATE ns_runtime_common)
+        target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_features(${test} PRIVATE cxx_std_20)
+        set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)
+        target_compile_options(${test} PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
+        add_test(NAME ${test} COMMAND ${test})
+    endforeach ()
 endif ()
