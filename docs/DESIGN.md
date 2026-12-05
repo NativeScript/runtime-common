@@ -1,8 +1,9 @@
 # A shared module-loader core for the iOS and Android runtimes
 
 Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
-repository and its build wiring) is done, and step 5 (the HTTP policy core)
-is built in `ns/http/`. F3 (a submodule repository), F7 (the
+repository and its build wiring) is done, step 4 (the app-file seam and the
+code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
+HTTP policy core) is built in `ns/http/`. F3 (a submodule repository), F7 (the
 `nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
 open. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
@@ -237,23 +238,28 @@ Shared code never reads `package.json` and never sees `id` or `jobject`.
 
 ### 4.3 App files (driven by #2104)
 
-```cpp
-namespace nativescript::common::platform {
+Built: `ns/AppFiles.h`.
 
-// Logical paths (appRoot-based, as V8 and users see them). Any thread, no
-// Locker, bounded time: pool threads call these inside the compile gate that
-// teardown drains on the isolate thread.
+```cpp
+namespace nativescript::common {
+
 struct FileInfo {
   bool isFile; uint64_t size;
   // Changes whenever the bytes may have changed, and identifies the serving
   // layer: mtime for a disk layer, APK version for an asset layer. The code
-  // cache keys freshness on it (B2).
+  // cache keys freshness on it (B2). Empty: the file never gets a cache.
   std::string freshnessToken;
 };
+
+namespace platform {
+// Logical paths (absolute, as V8 and users see them). Any thread, no Locker,
+// bounded time: pool threads call these inside the compile gate that teardown
+// drains on the isolate thread.
 std::optional<FileInfo> Stat(std::string_view logicalPath);  // nullopt: no such file
 bool ReadFile(std::string_view logicalPath, std::string& out);   // all-or-nothing
+}
 
-}  // namespace nativescript::common::platform
+}  // namespace nativescript::common
 ```
 
 - **iOS:** `stat` and `read`, the way `Helpers.mm` does it today.
@@ -287,6 +293,46 @@ directory on both platforms, so the core does it with POSIX: mkstemp + rename,
 per-call buffers, all-or-nothing reads. Those helpers are the same algorithm on
 both sides today (`Helpers.mm` ↔ `File.cpp`). #2104 deletes `File.cpp` and moves
 cache IO into its `ScriptCache.cpp`, so the core takes that role.
+
+Built: the code cache, in `nativescript::common::loader`.
+- **`ns/loader/CodeCache.h`**, V8-free and host-tested:
+  - **Name:** `<codeCacheDir>/<16 hex digits>.mcache` (or `.cache` for a
+    classic script). The digits are the 64-bit FNV-1a hash of the key. The key
+    is the source's path relative to `appRoot`, or its absolute path outside
+    it. A relative key keeps names stable when the iOS bundle path changes on
+    an app update.
+  - **File:** a header (magic `NSCC`, format version, kind, key, source size,
+    freshness token, payload length), then V8's cached data. The header must
+    match exactly, so a hash collision reads as a miss. V8 validates its own
+    version and flags.
+  - **`CodeCacheEntryFor(path, kind, stat)`** names the file and records the
+    `Stat` it was decided on. It returns nullopt when caching is off:
+    `codeCacheEnabled` false, no `codeCacheDir`, or no freshness token. It
+    reads `platform::Loader()`, so call it on the isolate thread.
+  - **`HasFreshCodeCache`** reads the header only (decide-before-read).
+    **`LoadCodeCache`** returns the whole payload or nothing, checking the
+    header again. **`WriteCodeCache`** creates the directory and renames into
+    place.
+  - **`SourceUnchanged(path, stat)`** is the B5 re-check: a second `Stat`
+    after the read, comparing size and token.
+  - **`PostCodeCacheWrite`** hands the bytes to one serial writer thread
+    (`StartThread`, `kUtility`). The writer skips a source that changed.
+- **`ns/loader/CodeCacheQueue.h`**: `QueueCodeCache` defers creation per
+  isolate (`IsolateState`), 0.5 s after the last queued cache and then 16 ms
+  apart, through `Loop::PostInternalDelayed`. `NotifyAppBackgrounded` creates
+  everything queued in one loop task.
+- **`ns/loader/FileCompile.h`**: `CompileFileEsModule` and
+  `CompileFileClassicScript`. Each does `Stat`, then `ReadFile`, consumes a
+  fresh cache once `SourceUnchanged` holds, compiles, and queues creation
+  when there was no cache or V8 rejected it. A missing file throws `JsError`
+  "Cannot find module", an unreadable one "Cannot read module". A compile
+  error returns empty with the exception pending. The caller passes the
+  script origin (A10) and the classic wrapper (A7) as parameters.
+
+The pool-thread consumer of #622 (step 6) uses the same calls:
+`CodeCacheEntryFor` and `HasFreshCodeCache` at dispatch, then `ReadFile`,
+`SourceUnchanged` and `LoadCodeCache` on the pool, and `QueueCodeCache` when
+it finalizes.
 
 The in-progress #622 port calls `stat()` on the real path (diff line ~1036).
 Under #2104, that would silently send every APK-served `.mjs` down the inline
@@ -795,10 +841,10 @@ twice in place.
 |---|---|---|---|
 | Android | The sync HTTP fallback has no total-wait bound. The core passes `waitBound`, but the transport cannot cancel an attempt, so a trickling body can hold the JS thread | `HttpLoader.cpp` transport | in place: OkHttp `callTimeout` or a watchdog calling `Call.cancel()` / `disconnect()` (D7) |
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
-| iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4: hashed cache names in the core |
+| iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3797` | step 6 |
-| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4: `ReadFile` is all-or-nothing and the caller throws |
+| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); JSON modules in step 6 |
 
 **Fixed**
 
@@ -872,9 +918,25 @@ These are cheap and catch most port-style regressions without a device.
    60 s one. Android folds `PumpNestableV8TasksUntil` into it and moves its
    TLA probe's throw after the pump.
 4. **Code cache + file seam**, in #622's shape, with B2/B4 as decided
-   (#2104 adapts to it). Move the shared file helpers, `ReadFile`/`Stat`, the cache queue, and
-   `CompileFileEsModule`. The ESM core calls `CompileFileEsModule`, so it has to
-   move before step 6.
+   (#2104 adapts to it). The ESM core calls `CompileFileEsModule`, so it has to
+   move before step 6. Built in the core (§4.3); the runtimes adopt it next:
+   - **Both:** implement `platform::Stat` and `platform::ReadFile`. Set
+     `codeCacheDir` to a directory of the cache's own. Replace
+     `LoadScriptCache`/`TryLoadScriptCache`, `QueueScriptCache`,
+     `FreshScriptCachePath` and `ReadBinary`/`WriteBinary` with the core's
+     calls. Call `CompileFile*` with today's origin and wrapper. Have the
+     background hook call `NotifyAppBackgrounded(isolate)`.
+   - **iOS:** the token is the source's mtime. The
+     `UIApplicationDidEnterBackground` observer moves to the platform. Before
+     using `IsolateState`, it needs the F1 teardown change.
+   - **Android:** the token is the mtime on disk; with #2104, the APK version
+     for asset layers. `codeCacheDir` is new on Android, which writes caches
+     beside the source today. Open: `Runtime::ReadFileText` takes a debug
+     LiveSync lock per runtime, and `ReadFile` has no isolate. The lock
+     becomes process-wide, or the `SourceReadLock` hook (§4.8) is added.
+   - Old cache files (iOS's flattened names in `Caches`, Android's
+     `.cache`/`.mcache` beside the sources) are never read again. Delete them
+     once.
 5. **HTTP policy core + `ModuleTransport`.** NSURLSession and OkHttp move behind
    the interface; the lanes move into the core.
 6. **ESM core** (`ModuleInternalCallbacks`): registry, identity (A1, A2, A8,
