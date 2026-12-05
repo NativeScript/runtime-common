@@ -34,8 +34,10 @@ struct ModuleLoaderState {
   RegistryTable<V8ModuleTraits> registry;
 };
 
+// Null for a null isolate: callers pass v8::Isolate::TryGetCurrent().
 inline ModuleLoaderState* LoaderStateFor(v8::Isolate* isolate) {
-  return IsolateState::For<ModuleLoaderState>(isolate);
+  return isolate != nullptr ? IsolateState::For<ModuleLoaderState>(isolate)
+                            : nullptr;
 }
 
 }  // namespace nativescript::common::loader
