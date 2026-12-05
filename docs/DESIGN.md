@@ -6,7 +6,9 @@ code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
 HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
 as six units with its questions decided; unit 6.1, module identity, is built in
 `ns/loader/ModuleIdentity.h`, and unit 6.2, loader state and the registry, in
-`ns/loader/LoaderState.h` and `ns/loader/ModuleRegistry.h`. F3 (a submodule repository), F7 (the
+`ns/loader/LoaderState.h` and `ns/loader/ModuleRegistry.h`; 6.3, the
+resolver, in `ns/loader/Resolver.h`; 6.4, the graph walk, in
+`ns/loader/GraphLoad.h`. F3 (a submodule repository), F7 (the
 `nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
 open. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
@@ -1464,7 +1466,7 @@ These are cheap and catch most port-style regressions without a device.
    - **Still local, reached through the API above:**
      - Superseding a file job on removal. The runtime's
        `RemoveModuleFromRegistry` wrapper marks the job for the key the core
-       returns, until 6.4.
+       returns, until 6.4. Since 6.4, the core's removal does it.
      - Rejecting HTTP waiters and clearing `modulesInFlight` on
        invalidation. The runtime passes this as `beforeRemove`, together
        with the file-job step, until 6.5.
@@ -1585,6 +1587,167 @@ These are cheap and catch most port-style regressions without a device.
      changes, and a lone surrogate in a key or target is rejected as "must
      be a string", as on Android. `ParseModuleUrl`'s authority-as-written
      branch is ported from iOS but no host test reaches it.
+   **Built: 6.4.**
+   - **Liveness** (`ns/RuntimeLiveness.h`, a token per runtime):
+     - `loader::LivenessFor(isolate)` creates it the first time a walk
+       needs it and the platform has a loop for the isolate (null until
+       then). It holds a `weak_ptr<Loop>` and the isolate pointer, which
+       only a task the token ran reads, on the isolate's thread.
+     - `Post(task)` posts a nestable V8 task while the token is open, and
+       the task re-checks the token before it runs. The weak loop is locked
+       and released inside a section, so no other thread ever drops the
+       last loop reference.
+     - `Enter`/`Leave` bracket background use of isolate-owned state.
+       `CloseAndDrain(service)` closes the token and waits out the sections,
+       running `service` first and between 2 ms waits.
+     - The token merges the plan's two pieces: the `alive` flag and the
+       stream gate's in-flight count. A plain flag cannot stop a thread
+       that checked it a moment before teardown, and that thread could
+       then become the loop's last owner; the count can. It replaces
+       `load->dead`, `StreamCompileGate` and its identity check, and every
+       `LookupEventLoop(isolate)` on these paths.
+     - `platform::IsRuntimeAlive` is no longer declared. `MainContext`
+       stays.
+     - `NotifyAppBackgrounded(RuntimeLiveness&)` is the token overload.
+       The isolate overload stays for callers that keep the runtime alive
+       across the call: iOS pins the isolate gate, and Android calls it on
+       the runtime's own thread. Both runtimes call that overload at
+       `3bcf603`, so neither has to change.
+   - **Compile pool** (`src/loader/CompilePool.h`): one per process, at
+     most `clamp(cpus - 1, 1, 4)` threads. Threads start lazily through
+     `StartThread` ("ns-esm-compile", `kUserInitiated`, a stack of
+     `BackgroundCompileStackBytes(config.v8Flags)`), and each job runs
+     through `platform::RunJob`, which on iOS gives it an autorelease pool.
+     Jobs carry an owner, the token. `Discard(owner)` calls that owner's
+     queued jobs with `run == false`, so a teardown never waits behind
+     another isolate's compile. iOS's pool used a hard-coded 2 MiB stack.
+   - **Graph walk** (`ns/loader/GraphLoad.h`):
+     - `ModuleGraphRoot` is iOS's, plus `FromResolution`. A `FilePath`
+       root's key is `CanonicalFilePath`, computed when the walk starts.
+     - `StartModuleGraphLoad`, `SyncModuleLoadScope` (parking),
+       `RunModuleGraphLoadPumped`, `HasPendingGraphWork` (process-wide, as
+       both runtimes have it) and `LoadHttpModuleForUrl`.
+     - `FinalizeFinishedFileModule(isolate, context, key)` is the
+       resolver's step for a finished job until 6.5 moves the resolver in.
+     - Edges resolve through `ResolveModuleSpecifier`. Thresholds and
+       routing are unchanged: 32 KiB to stream or to make a file job, 256
+       KiB with a fresh cache, and file jobs for `.mjs` only.
+     - Walks and jobs own no V8 state. A walk's context lives in
+       `GraphLoaderState::walkContexts`, keyed by its start sequence, so a
+       walk's last reference may drop on a transport or pool thread. Both
+       runtimes kept a `Global<Context>` in the walk and relied on reset
+       ordering.
+     - The start stamp is `steady_clock` (iOS used wall-clock time).
+     - Eager streaming follows `V8FlagsDisableLazyCompile(config.v8Flags)`.
+       On iOS that reproduces `IsDebug ? lazy : eager`, because iOS adds
+       `--no-lazy` outside Debug.
+     - A file job's script origin is `ModuleOrigin(path, query)`. Both
+       runtimes used `ReportedModuleUrl(path + query)`, and the two agree
+       unless the file name contains '?'.
+     - An http(s) edge in an isolate without a loop is not fetched by the
+       walk. The resolver fetches it synchronously and logs the miss. On
+       Android, such a walk instead never completed.
+     - `RunModuleGraphLoadPumped` pumps at least once, so termination
+       outranks a walk that completed inline (iOS). Android skipped the
+       pump, and returned true, when the walk completed inline. A walk
+       started on a closing loader returns false at once.
+   - The walk's public functions open their own handle scopes and escape
+     what they return. Only the isolate's thread reads `LoaderConfigFor` or
+     the vocabulary. The pool and transport paths work on copies taken at
+     dispatch: the `CodeCacheEntry`, the path and the pool's stack size.
+   - **Settles:**
+     - Android's drain scopes;
+     - `superseded` on kill and in the core's `RemoveModuleFromRegistry`;
+     - `CanWaitForFileJobs` (a loop that is on its home thread);
+     - Q14: a synchronous `LoadCodeCache` consume at finalize, after the
+       measurement above;
+     - Q15: the plain `v8::ExternalMemoryAccounter`, increased under a
+       handle and decreased in `Unaccount`. On the check against #507's
+       backoff, see below.
+   - **Q15 and the #507 backoff.** The backoff comes from charges that a
+     finalizer drops after V8 has recomputed its limits within the GC
+     pause, so dead bytes still count toward the next limit. An external
+     string's resource is different: V8 releases it while it processes its
+     external-string table inside the collection, through `Unaccount`, not
+     a finalizer. Module sources also live as long as their module, and
+     only an invalidated module's source dies at all. Neither part of the
+     backoff applies.
+   - **Q13 stays open.** 6.4 did not force a choice. A `.js` file never
+     becomes a file job, and the inline compile takes its wrap from the
+     `platform::FileModuleSourceWrap(path)` up-call
+     (`ns/loader/Transitional.h`). iOS returns its CommonJS wrapper there,
+     and Android returns none.
+   - **JSON modules** reached by an http(s) edge or `LoadHttpModuleForUrl`
+     compile through the `platform::CompileJsonModule` up-call until 6.5.
+     The runtimes' versions instantiate with `ResolveModuleCallback`, which
+     is 6.5's.
+   - **Threads and teardown, per handoff.** Nothing a background thread
+     holds owns V8 state. V8 tasks and `StreamedSource`s live in
+     `GraphLoaderState`, which only the isolate's thread creates, finalizes
+     and destroys.
+
+     | Handoff | Holds | Cancelled by |
+     |---|---|---|
+     | Fetch completion, transport thread to isolate thread | walk, ticket, token | refused once the token closes; dropped by the re-check if already queued |
+     | Large HTTP body, transport thread to pool | a token section; the ticket's raw stream and task pointers | `Discard` if queued; Quiesce waits if running; the job skips its work once the token is closed |
+     | Pool completion back to the isolate thread | job or ticket, posted from inside the section | refused, or dropped by the re-check |
+     | File job, isolate thread to pool | a token section; `job->compile` raw | as for the large HTTP body |
+     | Parked walk, released when the outermost `SyncModuleLoadScope` closes | the walk's continuation | posted through the token |
+
+     `loader::Quiesce` runs on the isolate's thread, under its Locker,
+     before the loop shuts down:
+     1. It marks the walks killed, resets their contexts, supersedes the
+        jobs and drops their waiters, and clears the parked walks.
+     2. It closes the token and drains under
+        `SuppressMicrotaskExecutionScope` and
+        `DisallowJavascriptExecutionScope`. The drain's service discards
+        this token's queued pool jobs and runs `RunNestableV8Tasks`, where
+        a background compile's GC request waits.
+     3. It destroys the streamed compiles and file-job compiles that will
+        never be finalized.
+
+     Step 1 precedes step 2, so a task the token refuses never holds the
+     last reference to anything with a V8 handle.
+   - **Host tests:** `tests/CompilePoolTest.cpp` runs the token's
+     sections and drain, the pool's run-once and discard rules, the
+     teardown pattern (a drain does not wait for another owner's running
+     job), and `FileJobSignal`. It runs clean under ASan/UBSan (all three
+     lanes) and under a new TSan lane. `Post` needs a `Loop`, and so V8, so
+     it is only syntax-checked, as are `GraphLoad.cpp`, `Loop.cpp` and the
+     other V8 files.
+   - **Adoption** (on top of 6.2 and 6.3):
+     - Implement `platform::FileModuleSourceWrap` (iOS: today's
+       `ModuleSourceWrap`; Android: `{}`) and `platform::CompileJsonModule`
+       (today's `CompileJsonTextAsEsModule`).
+     - Delete:
+       - `StreamCompilePool`, `StreamCompileGate`, `StreamFeed`,
+         `FeedSourceStream` and `BodySourceStream`;
+       - `StreamTicket`, `StreamedModuleCompile`, `FileModuleCompile`,
+         `FileModuleJob`, `FileJobSignal` and `AsyncGraphLoad`;
+       - `OwnedAsciiSource`;
+       - both walks, `ModuleGraphRoot`, `ResolutionForRoot`,
+         `SyncModuleLoadScope` and `RunModuleGraphLoadPumped`;
+       - `LoadHttpModuleForUrl` and `HasPendingAsyncModuleGraphWork`;
+       - `QuiesceModuleLoadsForIsolate` and `NoteAppliedV8Flags`;
+       - the runtime's `fileJobs` step in the `RemoveModuleFromRegistry`
+         wrapper and in `beforeRemove`;
+       - the `platform::IsRuntimeAlive` definitions;
+       - the matching `ModuleLoaderState` fields.
+     - Call `loader::Quiesce(isolate)` where `QuiesceModuleLoadsForIsolate`
+       was called. It must run before the loop shuts down, as before.
+     - Boot backstops call `loader::HasPendingGraphWork()`: Android's
+       `Runtime.cpp` and iOS's `runMainApplication`.
+     - The resolvers' "finalize a finished job" block becomes
+       `FinalizeFinishedFileModule`.
+     - Android's `streamedCompileStats` reads `GetStreamedCompileStats()`.
+     - Android's `import()` file path passes
+       `ModuleGraphRoot::FromResolution(resolution)` instead of the key
+       string, and its HTTP path passes `ModuleGraphRoot::HttpUrl(url)`.
+     - Optional: hold the token from `LivenessFor` and call the token
+       overload of `NotifyAppBackgrounded`, retiring iOS's gate pin there.
+     - Expectations that may move: iOS's eager-compile choice now comes
+       from the flag string (the same in practice), and iOS's pool threads
+       follow `--stack-size` instead of 2 MiB.
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
