@@ -999,7 +999,7 @@ These are cheap and catch most port-style regressions without a device.
      - `FileUrlToPath`, a `file:` or `app:` URL the runtime did not write
        (A2, A3).
 
-     None of them read `platform::Loader()`. Each takes the `LoaderConfig`
+     None of them read a global config. Each takes the `LoaderConfig`
      it applies.
    - Config: `LoaderConfig` gains `appRootOrigin` (default `app://`),
      `legacyOrigins`, `appRootAliases` and `virtualFileRoots` (§4.2).
@@ -1409,8 +1409,11 @@ These are cheap and catch most port-style regressions without a device.
    - **Host tests:** `tests/ModuleRegistryTest.cpp` runs the V8-free table
      (`src/loader/RegistryTable.h`) with fake handles whose identity hashes
      collide. It pins the write path, facade release, the path record,
-     `ModuleFilePathForKey`'s fallback and `GetLoadedModuleUrls`' filter,
-     which match today's `FileModulePath` rows. The V8 instantiation
+     `ModuleFilePathForKey`'s fallback and `GetLoadedModuleUrls`' filter.
+     Both use iOS's `FileModulePath` for a key with no record. Android's
+     also drops a host from `file://host/…`. No registered key can differ:
+     a `file:` key stays verbatim only when `FileUrlToPath` refuses it, and
+     such a specifier resolves to nothing, so nothing registers under it. The V8 instantiation
      (`src/loader/ModuleRegistry.cpp`, `LoaderState.cpp`) is only
      syntax-checked, against iOS's and Android's V8 headers, until a runtime
      adopts it.
