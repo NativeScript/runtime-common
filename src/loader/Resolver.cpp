@@ -81,6 +81,31 @@ std::optional<std::string> Probe(std::string& candidate) {
   return std::nullopt;
 }
 
+// `tail` read as a path below a root: dot segments resolved, and a ".." at
+// the root dropped, as a URL's path resolution does. `tail` itself when it is
+// already normal (with or without its leading '/'), otherwise built in
+// `storage`, '/'-led. Empty names the root.
+std::string_view BelowRoot(std::string_view tail, std::string& storage) {
+  if (tail.empty() || IsNormalPath(tail)) {
+    return tail;
+  }
+  storage.reserve(tail.size() + 1);
+  storage.assign("/").append(tail);
+  storage = NormalizePath(storage);
+  if (storage == "/") {
+    storage.clear();
+  }
+  return storage;
+}
+
+// `root` and `sub` joined with a BelowRoot tail.
+std::string UnderRoot(std::string_view root, std::string_view sub,
+                      std::string_view tail) {
+  return Concat({root, sub,
+                 tail.empty() || tail[0] == '/' ? std::string_view() : "/",
+                 tail});
+}
+
 // Under the root path `root` (no trailing slash): `path` itself or below it.
 bool IsUnder(std::string_view path, std::string_view root) {
   return !root.empty() && StartsWith(path, root) &&
@@ -310,23 +335,29 @@ ModuleResolution ResolveSpecifier(std::string_view rawSpec,
           Concat({base.substr(0, base.find_last_of("/\\") + 1), rest}));
     }
   } else if (path[0] == '~') {
-    const std::string_view tail =
-        path.size() >= 2 && path[1] == '/' ? path.substr(2) : path.substr(1);
-    addCandidate(Concat({config.appRoot, "/", tail}));
-    addCandidate(Concat({config.appRoot, "/app/", tail}));
+    std::string storage;
+    const std::string_view tail = BelowRoot(
+        path.size() >= 2 && path[1] == '/' ? path.substr(2) : path.substr(1),
+        storage);
+    addCandidate(UnderRoot(config.appRoot, {}, tail));
+    addCandidate(UnderRoot(config.appRoot, "/app", tail));
   } else if (rootAbsolute) {
     std::string asIs(path);
     CanonicalizeFilePath(asIs, config);
     if (IsUnder(asIs, config.appRoot)) {
       candidates[candidateCount++] = std::move(asIs);
     } else {
-      addCandidate(Concat({config.appRoot, path}));
-      if (StartsWith(path, "/app/")) {
-        addCandidate(Concat({config.appRoot, path.substr(4)}));
+      // From the path as written: the alias asIs took is not appRoot's.
+      std::string storage;
+      const std::string_view tail = BelowRoot(path, storage);
+      addCandidate(UnderRoot(config.appRoot, {}, tail));
+      if (StartsWith(tail, "/app/")) {
+        addCandidate(UnderRoot(config.appRoot, {}, tail.substr(4)));
       }
     }
   } else {
-    addCandidate(Concat({config.appRoot, "/", path}));
+    std::string storage;
+    addCandidate(UnderRoot(config.appRoot, {}, BelowRoot(path, storage)));
   }
 
   for (size_t i = 0; i < candidateCount; i++) {

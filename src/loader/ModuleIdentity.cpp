@@ -232,8 +232,8 @@ bool IsPlainQueryByte(char c) {
          c != '\'';
 }
 
-// Whether NormalizePath(path) is `path` itself: no empty, "." or ".."
-// segment and no trailing slash.
+}  // namespace
+
 bool IsNormalPath(std::string_view path) {
   if (path == "/") {
     return true;
@@ -255,8 +255,6 @@ bool IsNormalPath(std::string_view path) {
   }
   return true;
 }
-
-}  // namespace
 
 std::string NormalizePath(std::string_view path) {
   if (path.empty()) {

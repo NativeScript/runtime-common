@@ -88,6 +88,8 @@ void SetFiles() {
            "/data/appx.mjs",
            "/y.mjs",
            "etc/outside.mjs",
+           "/etc/escape.mjs",
+           "/data/app/etc/escape.mjs",
            "/data/app/data/appx/y.mjs",
            "/.mjs",
        }) {
@@ -235,6 +237,22 @@ void TestResolve() {
       {"/etc/outside.mjs", main, Kind::kUnresolved,
        Missing("/etc/outside.mjs", "/data/app/etc/outside.mjs")},
       {"/data/appx/y.mjs", main, Kind::kFile, "/data/app/data/appx/y.mjs"},
+      // "~/", root-absolute and bare forms name paths below appRoot: a ".."
+      // at appRoot is dropped, as at a URL's root.
+      {"~/../../etc/escape.mjs", main, Kind::kFile, "/data/app/etc/escape.mjs"},
+      {"~/../app/under.mjs", main, Kind::kFile, "/data/app/app/under.mjs"},
+      {"/../../etc/escape.mjs", main, Kind::kFile, "/data/app/etc/escape.mjs"},
+      {"/app/../../etc/escape.mjs", main, Kind::kFile,
+       "/data/app/etc/escape.mjs"},
+      {"/data/app/../../etc/escape.mjs", main, Kind::kFile,
+       "/data/app/etc/escape.mjs"},
+      {"lib/../../../etc/escape.mjs", main, Kind::kFile,
+       "/data/app/etc/escape.mjs"},
+      {"~/../../nope", main, Kind::kUnresolved,
+       Missing("~/../../nope", "/data/app/app/nope")},
+      // A relative specifier is joined with the importer's directory, and
+      // may leave appRoot (A3).
+      {"../../etc/escape.mjs", main, Kind::kFile, "/etc/escape.mjs"},
       // Bare, unmapped: under appRoot.
       {"lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
       {"lodash", main, Kind::kUnresolved,

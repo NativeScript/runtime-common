@@ -730,6 +730,16 @@ the #383/#444 ↔ android#1965/#2021 work):
 | A9 | Import-map targets naming builtins, `blob:` resolution kind | yes | no | **Decided 2026-12-05:** iOS |
 | A10 | Script origins and `import.meta` of app files | `file:///app/<rel>` for both (BaseDir stripped) | `file://<absolute path>` for both | **Decided 2026-12-05:** see "App origins" below |
 
+**App-root forms and `..` (A1, A3).** A `~/`, root-absolute or bare
+specifier names a path below the app root, so its tail is normalized as an
+app-root-relative path first, a `..` at the root dropped as at a URL's root,
+and only then prefixed with the app root: `/../../etc/x.mjs`,
+`~/../../etc/x.mjs` and `lib/../../../etc/x.mjs` all name
+`<appRoot>/etc/x.mjs`, as `/etc/x.mjs` does. A root-absolute path already
+under the app root is kept as it is (Q7). Only a relative specifier, joined
+with its importer's directory, and an absolute `file://` URL (A3) reach
+files outside the app root.
+
 **App origins (A10).** A script origin (stack traces, DevTools, error
 messages, crash reporters) and `import.meta` serve different readers, so the
 core spells them separately:
@@ -1467,8 +1477,9 @@ These are cheap and catch most port-style regressions without a device.
        importer's browser rules; http(s) URLs; `file:` and `app:` URLs
        through `FileUrlToPath` (A3, A10, Q3, Q10); then paths: relative
        (lexical join, A1), `~/`, root-absolute (Q7, then without `/app`),
-       and bare names under `appRoot`. A specifier that is empty before
-       its query or fragment resolves to nothing (Q8).
+       and bare names under `appRoot`, the last three with `..` clamped at
+       `appRoot` (see "App-root forms" under A). A specifier that is empty
+       before its query or fragment resolves to nothing (Q8).
      - Q7's "already under `appRoot`" is a path-segment test: with
        `appRoot` `/data/app`, `/data/appx/y.mjs` is not under it and is
        looked up as `/data/app/data/appx/y.mjs`. Android's raw string

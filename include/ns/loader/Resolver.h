@@ -78,7 +78,9 @@ struct ResolveReferrer {
 //   (A1), and unresolved from an importer with no absolute path; "~/" under
 //   appRoot (then appRoot/app); a root-absolute path under appRoot unless it is
 //   already there (Q7), then without a leading /app; a bare name under appRoot.
-//   The query and fragment are cut first, and a specifier left empty resolves
+//   In those three forms a ".." never climbs above appRoot, as it never climbs
+//   above a URL's root. The query and fragment are cut first, and a specifier
+//   left empty resolves
 //   to nothing (Q8). Each candidate is probed as written, with .mjs and .js,
 //   then as a directory with index.mjs and index.js.
 ModuleResolution ResolveSpecifier(
