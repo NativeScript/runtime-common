@@ -1399,7 +1399,9 @@ These are cheap and catch most port-style regressions without a device.
      - `InstallLoader(isolate, config)` gives an isolate the snapshot it
        keeps for its life: `platform::LoaderSnapshot()` for a main runtime,
        `CaptureLoaderConfig(parent)`, taken on the parent's thread, for a
-       worker.
+       worker. It aborts on a null config and on a second call for the
+       same isolate: `LoaderConfigFor`'s callers hold the snapshot by
+       reference.
      - `LoaderConfigFor(isolate)` is the per-isolate read. It aborts when
        `InstallLoader` never ran, rather than guessing at a config that may
        belong to another run.

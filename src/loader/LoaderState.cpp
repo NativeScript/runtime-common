@@ -16,10 +16,21 @@ namespace nativescript::common::loader {
 
 void InstallLoader(v8::Isolate* isolate,
                    std::shared_ptr<const LoaderConfig> config) {
-  ModuleLoaderState* state = LoaderStateFor(isolate);
-  if (state != nullptr) {
-    state->config = std::move(config);
+  if (config == nullptr) [[unlikely]] {
+    Logf("NativeScript: InstallLoader was given no loader configuration");
+    std::abort();
   }
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    return;
+  }
+  // Callers hold LoaderConfigFor's reference for as long as the isolate
+  // lives; replacing the snapshot would free it under them.
+  if (state->config != nullptr) [[unlikely]] {
+    Logf("NativeScript: InstallLoader ran twice for one isolate");
+    std::abort();
+  }
+  state->config = std::move(config);
 }
 
 std::shared_ptr<const LoaderConfig> CaptureLoaderConfig(v8::Isolate* isolate) {

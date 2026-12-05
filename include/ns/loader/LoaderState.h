@@ -21,7 +21,8 @@ namespace nativescript::common::loader {
 
 // Gives `isolate` the loader configuration it keeps for its whole life:
 // platform::LoaderSnapshot() for a main runtime, CaptureLoaderConfig(parent)
-// for a worker. Call it before the isolate loads anything.
+// for a worker. Call it once, before the isolate loads anything. Aborts on a
+// null configuration and on a second call for the same isolate.
 void InstallLoader(v8::Isolate* isolate,
                    std::shared_ptr<const LoaderConfig> config);
 
