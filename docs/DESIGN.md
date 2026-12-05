@@ -1145,7 +1145,10 @@ These are cheap and catch most port-style regressions without a device.
 
      The pool keeps the `SourceUnchanged` re-check unconditionally.
 
-   **6.5 Static and dynamic import, JSON modules.**
+   **6.5 Static and dynamic import, JSON modules.** (Found in 6.4: both
+   runtimes build a JSON module as `"export default " + text + ";"`, so a
+   served body is compiled as JavaScript, not validated as JSON. 6.5's JSON
+   module should parse it with `v8::JSON::Parse` into a synthetic module.)
    - Core API:
      - `ResolveModuleCallback`, `ImportModuleDynamicallyCallback`,
        `FinishHttpDynamicImport` and the settling of a file `import()`;
@@ -1667,7 +1670,9 @@ These are cheap and catch most port-style regressions without a device.
      - Q15: the plain `v8::ExternalMemoryAccounter`, increased under a
        handle and decreased in `Unaccount`. On the check against #507's
        backoff, see below.
-   - **Q15 and the #507 backoff.** The backoff comes from charges that a
+   - **Q15 and the #507 backoff,** checked by reasoning and Android's
+     shipped use of the accounter, not measured. The backoff comes from
+     charges that a
      finalizer drops after V8 has recomputed its limits within the GC
      pause, so dead bytes still count toward the next limit. An external
      string's resource is different: V8 releases it while it processes its
@@ -1696,6 +1701,12 @@ These are cheap and catch most port-style regressions without a device.
      | Pool completion back to the isolate thread | job or ticket, posted from inside the section | refused, or dropped by the re-check |
      | File job, isolate thread to pool | a token section; `job->compile` raw | as for the large HTTP body |
      | Parked walk, released when the outermost `SyncModuleLoadScope` closes | the walk's continuation | posted through the token |
+     | `NotifyAppBackgrounded(token)`, any thread to isolate thread | the isolate pointer, read only by the task | refused, or dropped by the re-check |
+     | `onComplete` of a walk, run on the isolate thread | whatever the caller captured | destroyed unrun, on any thread, when the walk dies with the runtime |
+
+     So an `onComplete` owns no V8 state. All four runtime callers comply:
+     the `import()` ones keep their resolvers in loader state by id or key
+     and capture strings, and the pumped wait captures a `shared_ptr<bool>`.
 
      `loader::Quiesce` runs on the isolate's thread, under its Locker,
      before the loop shuts down:
@@ -1746,6 +1757,10 @@ These are cheap and catch most port-style regressions without a device.
      - Android's `import()` file path passes
        `ModuleGraphRoot::FromResolution(resolution)` instead of the key
        string, and its HTTP path passes `ModuleGraphRoot::HttpUrl(url)`.
+     - The token keeps the loop it finds on first use, and both runtimes
+       replace a stopped loop in `RefreshEventLoop` right after
+       `Isolate::New`. Nothing may call a loader function that walks or posts
+       before then; neither runtime does today.
      - Optional: hold the token from `LivenessFor` and call the token
        overload of `NotifyAppBackgrounded`, retiring iOS's gate pin there.
      - Expectations that may move: iOS's eager-compile choice now comes
