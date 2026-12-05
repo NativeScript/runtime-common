@@ -1,0 +1,159 @@
+#include "ns/loader/ModuleRegistry.h"
+
+#include <unordered_set>
+#include <utility>
+
+#include "loader/LoaderStateInternal.h"
+#include "ns/Trace.h"
+#include "ns/loader/LoaderState.h"
+
+namespace nativescript::common::loader {
+
+namespace {
+
+using platform::TraceCategory;
+
+}  // namespace
+
+v8::Local<v8::Module> FindRegisteredModule(v8::Isolate* isolate,
+                                           const std::string& key) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.Find(isolate, key)
+                          : v8::Local<v8::Module>();
+}
+
+bool IsModuleRegistered(v8::Isolate* isolate, const std::string& key) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr && state->registry.Contains(key);
+}
+
+size_t RegisteredModuleCount(v8::Isolate* isolate) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.Size() : 0;
+}
+
+void SetRegisteredModule(v8::Isolate* isolate, const std::string& key,
+                         v8::Local<v8::Module> module, std::string filePath) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state != nullptr) {
+    state->registry.Set(isolate, key, module, std::move(filePath));
+  }
+}
+
+std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl,
+                           const http::CanonicalizationConfig* vocabulary) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    return std::string();
+  }
+  return state->registry.CanonicalKey(keyOrUrl, LoaderConfigFor(isolate),
+                                      vocabulary);
+}
+
+std::string RemoveModuleFromRegistry(
+    v8::Isolate* isolate, const std::string& keyOrUrl,
+    const http::CanonicalizationConfig* vocabulary) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    return std::string();
+  }
+  const std::string key = state->registry.CanonicalKey(
+      keyOrUrl, LoaderConfigFor(isolate), vocabulary);
+  const char* kind = IsHttpRegistryKey(key) ? "http" : "path";
+  if (key != keyOrUrl) {
+    NS_TRACE(TraceCategory::kEsm,
+             "[resolver][remove:pre] raw=%s key=%s class=%s", keyOrUrl.c_str(),
+             key.c_str(), kind);
+  } else {
+    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:pre] key=%s class=%s",
+             key.c_str(), kind);
+  }
+  const size_t before = state->registry.Size();
+  if (state->registry.Erase(isolate, key)) {
+    if (!IsHttpRegistryKey(key)) {
+      NS_TRACE(TraceCategory::kEsm, "[resolver] removing stale module %s",
+               key.c_str());
+    }
+  } else {
+    NS_TRACE(TraceCategory::kEsm, "[resolver][remove:miss] key not found (%s)",
+             key.c_str());
+  }
+  NS_TRACE(TraceCategory::kEsm, "[resolver][remove:post] reg %zu->%zu", before,
+           state->registry.Size());
+  return key;
+}
+
+std::string FindKeyForModule(v8::Isolate* isolate,
+                             v8::Local<v8::Module> module) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.FindKey(isolate, module)
+                          : std::string();
+}
+
+std::string ModuleFilePathForKey(v8::Isolate* isolate, const std::string& key) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.FilePathFor(key)
+                          : UnrecordedKeyPath(key);
+}
+
+std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.LoadedUrls()
+                          : std::vector<std::string>();
+}
+
+void InvalidateModules(
+    v8::Isolate* isolate, const std::vector<std::string>& urls,
+    const http::CanonicalizationConfig* vocabulary,
+    const std::function<void(const std::string& key)>& beforeRemove) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr || urls.empty()) {
+    return;
+  }
+  const LoaderConfig& config = LoaderConfigFor(isolate);
+  std::unordered_set<std::string> seen;
+  std::vector<std::string> keys;
+  keys.reserve(urls.size());
+  for (const std::string& url : urls) {
+    if (url.empty()) {
+      continue;
+    }
+    std::string key = state->registry.CanonicalKey(url, config, vocabulary);
+    if (!key.empty() && seen.insert(key).second) {
+      keys.push_back(std::move(key));
+    }
+  }
+
+  size_t hits = 0;
+  for (const std::string& key : keys) {
+    const bool present = state->registry.Contains(key);
+    hits += present ? 1 : 0;
+    NS_TRACE(TraceCategory::kRegistry, "invalidate %s key=%s",
+             present ? "HIT " : "MISS", key.c_str());
+    if (beforeRemove) {
+      beforeRemove(key);
+    }
+    RemoveModuleFromRegistry(isolate, key, vocabulary);
+  }
+  NS_TRACE(TraceCategory::kRegistry,
+           "invalidate summary unique=%zu hits=%zu misses=%zu (registry "
+           "now=%zu)",
+           keys.size(), hits, keys.size() - hits, state->registry.Size());
+}
+
+v8::Local<v8::Module> FindRequireFacade(v8::Isolate* isolate,
+                                        v8::Local<v8::Module> target) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  return state != nullptr ? state->registry.FindFacade(isolate, target)
+                          : v8::Local<v8::Module>();
+}
+
+void AddRequireFacade(v8::Isolate* isolate, v8::Local<v8::Module> target,
+                      v8::Local<v8::Module> facade) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state != nullptr) {
+    state->registry.AddFacade(isolate, target, facade);
+  }
+}
+
+}  // namespace nativescript::common::loader

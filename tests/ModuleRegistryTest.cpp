@@ -1,0 +1,225 @@
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "loader/RegistryTable.h"
+#include "ns/LoaderConfig.h"
+
+using namespace nativescript::common;
+using namespace nativescript::common::loader;
+
+namespace {
+
+int failures = 0;
+
+void Check(bool ok, const std::string& what) {
+  if (!ok) {
+    failures++;
+    std::fprintf(stderr, "FAIL %s\n", what.c_str());
+  }
+}
+
+void Expect(const std::string& actual, const std::string& expected,
+            const std::string& what) {
+  if (actual != expected) {
+    failures++;
+    std::fprintf(stderr, "FAIL %s\n  expected: %s\n  actual:   %s\n",
+                 what.c_str(), expected.c_str(), actual.c_str());
+  }
+}
+
+struct FakeModule {
+  int hash;
+};
+
+int liveHandles = 0;
+
+// Counts the handles the table holds, as v8::Global would pin them.
+class FakeHandle {
+ public:
+  FakeHandle() = default;
+  FakeHandle(const FakeHandle&) = delete;
+  FakeHandle& operator=(const FakeHandle&) = delete;
+  FakeHandle(FakeHandle&& other) noexcept : module_(other.module_) {
+    other.module_ = nullptr;
+  }
+  FakeHandle& operator=(FakeHandle&& other) noexcept {
+    if (this != &other) {
+      Reset(other.module_);
+      liveHandles -= other.module_ != nullptr ? 1 : 0;
+      other.module_ = nullptr;
+    }
+    return *this;
+  }
+  ~FakeHandle() { Reset(nullptr); }
+
+  void Reset(const FakeModule* module) {
+    liveHandles += (module != nullptr ? 1 : 0) - (module_ != nullptr ? 1 : 0);
+    module_ = module;
+  }
+  const FakeModule* Get() const { return module_; }
+
+ private:
+  const FakeModule* module_ = nullptr;
+};
+
+struct FakeTraits {
+  using Env = int;
+  using Ref = const FakeModule*;
+  using Stored = FakeHandle;
+
+  static bool IsEmpty(Ref module) { return module == nullptr; }
+  static int Hash(Ref module) { return module->hash; }
+  static Ref Get(Env, const Stored& stored) { return stored.Get(); }
+  static void Store(Env, Stored& stored, Ref module) { stored.Reset(module); }
+};
+
+using Table = RegistryTable<FakeTraits>;
+constexpr int kEnv = 0;
+
+void TestWritePath() {
+  // a and b collide on purpose, as identity hashes may.
+  FakeModule a{7}, b{7}, c{9};
+  {
+    Table table;
+    table.Set(kEnv, "/r/a.mjs", &a, "/r/a.mjs");
+    table.Set(kEnv, "/r/b.mjs", &b, "/r/b.mjs");
+    Check(table.Find(kEnv, "/r/a.mjs") == &a, "find a");
+    Check(table.Find(kEnv, "/r/missing.mjs") == nullptr, "find missing");
+    Expect(table.FindKey(kEnv, &a), "/r/a.mjs", "key of a, colliding with b");
+    Expect(table.FindKey(kEnv, &b), "/r/b.mjs", "key of b, colliding with a");
+    Expect(table.FindKey(kEnv, &c), "", "key of an unregistered module");
+
+    table.AddFacade(kEnv, &a, &c);
+    Check(table.FindFacade(kEnv, &a) == &c, "facade of a");
+    Check(table.FindFacade(kEnv, &b) == nullptr, "no facade for b");
+
+    // Replacing a key unhooks the module that held it.
+    table.Set(kEnv, "/r/a.mjs", &c, "/r/a.mjs");
+    Check(table.Find(kEnv, "/r/a.mjs") == &c, "replaced");
+    Expect(table.FindKey(kEnv, &a), "", "replaced module unindexed");
+    Expect(table.FindKey(kEnv, &c), "/r/a.mjs", "new module indexed");
+    Check(table.FindFacade(kEnv, &a) == nullptr, "replaced module's facade");
+    Check(table.FacadeCount() == 0, "facade released on replace");
+    Check(table.Size() == 2, "replace keeps the size");
+
+    // Registering a module again under its own key drops its facades too.
+    table.AddFacade(kEnv, &c, &b);
+    table.Set(kEnv, "/r/a.mjs", &c, "/r/a.mjs");
+    Check(table.FacadeCount() == 0, "re-register drops the facade");
+    Expect(table.FindKey(kEnv, &c), "/r/a.mjs", "re-registered module");
+    Check(table.IndexedKeyCount() == 2, "one index entry per key");
+
+    // One module under two keys answers with the first until it leaves.
+    table.Set(kEnv, "/r/alias.mjs", &b, "/r/alias.mjs");
+    Expect(table.FindKey(kEnv, &b), "/r/b.mjs", "first of two keys");
+    Check(table.Erase(kEnv, "/r/b.mjs"), "erase b");
+    Expect(table.FindKey(kEnv, &b), "/r/alias.mjs", "second key after erase");
+    Check(!table.Erase(kEnv, "/r/b.mjs"), "erase twice");
+    Check(!table.Contains("/r/b.mjs"), "erased");
+
+    table.AddFacade(kEnv, &b, &a);
+    Check(table.Erase(kEnv, "/r/alias.mjs"), "erase alias");
+    Check(table.FacadeCount() == 0, "facade released on erase");
+    Check(table.IndexedKeyCount() == 1, "index emptied with the registry");
+
+    // An empty module may hold a key; it is never indexed.
+    table.Set(kEnv, "/r/empty.mjs", nullptr, "");
+    Check(table.Contains("/r/empty.mjs"), "empty entry present");
+    Check(table.Find(kEnv, "/r/empty.mjs") == nullptr,
+          "empty entry reads empty");
+    Check(table.IndexedKeyCount() == 1, "empty entry not indexed");
+  }
+  Check(liveHandles == 0, "every handle released");
+}
+
+void TestFilePaths() {
+  FakeModule a{1};
+  Table table;
+  table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "/r/q?x.mjs");
+  Expect(table.FilePathFor("/r/q?x.mjs?v=1"), "/r/q?x.mjs", "recorded path");
+  Check(table.HasRecordedPath("/r/q?x.mjs?v=1"), "has a record");
+
+  // The record belongs to the module that holds the key.
+  table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "");
+  Expect(table.FilePathFor("/r/q?x.mjs?v=1"), "/r/q", "record cleared");
+  table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "/r/q?x.mjs");
+  table.Erase(kEnv, "/r/q?x.mjs?v=1");
+  Check(!table.HasRecordedPath("/r/q?x.mjs?v=1"), "record erased");
+
+  struct Case {
+    std::string key;
+    std::string path;
+  };
+  const std::vector<Case> unrecorded = {
+      {"/r/a.mjs", "/r/a.mjs"},    {"/r/a.mjs?v=2", "/r/a.mjs"},
+      {"/r/a.mjs?", "/r/a.mjs"},   {"file:///r/a.mjs?v=2", "/r/a.mjs"},
+      {"https://h/a.js", ""},      {"http://h/a.js", ""},
+      {"blob:nativescript/1", ""}, {"node:fs", ""},
+      {"app:///a.mjs", ""},        {"", ""},
+  };
+  for (const Case& c : unrecorded) {
+    Expect(table.FilePathFor(c.key), c.path, "unrecorded path of " + c.key);
+  }
+}
+
+void TestCanonicalKey() {
+  LoaderConfig config;
+  config.appRoot = "/r";
+  FakeModule a{1};
+  Table table;
+  Expect(table.CanonicalKey("/r/./q?x.mjs", config, nullptr), "/r/q?x.mjs",
+         "unregistered path: the query is kept whole");
+  table.Set(kEnv, "/r/q?x.mjs", &a, "/r/q?x.mjs");
+  Expect(table.CanonicalKey("/r/q?x.mjs", config, nullptr), "/r/q?x.mjs",
+         "registered file key");
+  table.Set(kEnv, "/r/./b.mjs", &a, "/r/./b.mjs");
+  Expect(table.CanonicalKey("/r/./b.mjs", config, nullptr), "/r/./b.mjs",
+         "a recorded key is never renormalized");
+  table.Set(kEnv, "/r/./c.mjs", &a, "");
+  Expect(table.CanonicalKey("/r/./c.mjs", config, nullptr), "/r/c.mjs",
+         "an unrecorded key is normalized");
+}
+
+void TestLoadedUrls() {
+  FakeModule a{1};
+  Table table;
+  const std::vector<std::string> keys = {
+      "https://h/b.js", "http://h/a.js",    "blob:nativescript/1",
+      "/r/a.mjs",       "/r/a.mjs?u=x://y", "node:fs",
+      "ns:custom",      "file:///r/a.mjs",  "file://",
+      "app:///x.mjs",
+  };
+  for (const std::string& key : keys) {
+    table.Set(kEnv, key, &a, "");
+  }
+  const std::vector<std::string> expected = {
+      "app:///x.mjs",  "blob:nativescript/1", "file://",
+      "http://h/a.js", "https://h/b.js",
+  };
+  const std::vector<std::string> urls = table.LoadedUrls();
+  std::string joined;
+  for (const std::string& url : urls) {
+    joined += url + " ";
+  }
+  std::string want;
+  for (const std::string& url : expected) {
+    want += url + " ";
+  }
+  Expect(joined, want, "loaded module URLs");
+}
+
+}  // namespace
+
+int main() {
+  TestWritePath();
+  TestFilePaths();
+  TestCanonicalKey();
+  TestLoadedUrls();
+  if (failures != 0) {
+    std::fprintf(stderr, "%d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("ModuleRegistryTest: ok\n");
+  return 0;
+}

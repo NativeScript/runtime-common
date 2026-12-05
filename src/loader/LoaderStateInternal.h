@@ -5,15 +5,33 @@
 
 #include <memory>
 
+#include "loader/RegistryTable.h"
 #include "ns/IsolateState.h"
 #include "ns/LoaderConfig.h"
 
 namespace nativescript::common::loader {
 
-// One isolate's loader state.
+struct V8ModuleTraits {
+  using Env = v8::Isolate*;
+  using Ref = v8::Local<v8::Module>;
+  using Stored = v8::Global<v8::Module>;
+
+  static bool IsEmpty(const Ref& module) { return module.IsEmpty(); }
+  static int Hash(const Ref& module) { return module->GetIdentityHash(); }
+  static Ref Get(Env isolate, const Stored& stored) {
+    return stored.Get(isolate);
+  }
+  static void Store(Env isolate, Stored& stored, const Ref& module) {
+    stored.Reset(isolate, module);
+  }
+};
+
+// One isolate's loader state. It holds v8::Globals, so the runtime closes its
+// state bag while the isolate is still alive.
 struct ModuleLoaderState {
   std::shared_ptr<const LoaderConfig> config;
   bool closing = false;
+  RegistryTable<V8ModuleTraits> registry;
 };
 
 inline ModuleLoaderState* LoaderStateFor(v8::Isolate* isolate) {

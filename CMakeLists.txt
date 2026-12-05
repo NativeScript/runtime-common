@@ -53,6 +53,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/loader/CodeCacheQueue.cpp
         src/loader/FileCompile.cpp
         src/loader/LoaderState.cpp
+        src/loader/ModuleRegistry.cpp
 )
 
 # Written to the stricter of the two runtimes, so code that builds here builds
@@ -104,6 +105,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             HttpFetchTest
             HttpPolicyTest
             ModuleIdentityTest
+            ModuleRegistryTest
     )
     if (NS_ADA_DIR)
         add_library(ns_test_url STATIC tests/AdaUrl.cpp ${NS_ADA_DIR}/ada.cpp)
