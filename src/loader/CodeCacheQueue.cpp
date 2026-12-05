@@ -83,7 +83,8 @@ void RunCreationTask(v8::Isolate* isolate) {
   if (queue->pending.empty()) {
     return;
   }
-  const auto quietLeft = kQuietPeriod - (Clock::now() - queue->lastQueuedAt);
+  const std::chrono::duration<double, std::milli> quietLeft =
+      kQuietPeriod - (Clock::now() - queue->lastQueuedAt);
   if (quietLeft.count() > 0) {
     PostCreationTask(isolate, quietLeft.count());
     return;
