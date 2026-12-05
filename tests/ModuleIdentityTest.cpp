@@ -115,6 +115,11 @@ void TestSchemesAndQueries() {
       // keeps two imports apart (Q4).
       {"//host:9/x.mjs?v=1#f", "?v=1"},
       {"//host:9/x.mjs#f?v=1", ""},
+      {"./x.mjs?t=1700000000000&a=%41/b?c", "?t=1700000000000&a=%41/b?c"},
+      {"./x.mjs?a'b", "?a%27b"},
+      {"./x.mjs?a b<c>\"d", "?a%20b%3Cc%3E%22d"},
+      {"./x.mjs?caf\xC3\xA9", "?caf%C3%A9"},
+      {"./x.mjs?a\tb", "?ab"},
   };
   for (const auto& [input, expected] : queries) {
     Expect(ModuleQuery(input), expected, "ModuleQuery(" + input + ")");

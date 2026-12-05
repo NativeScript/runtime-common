@@ -1,11 +1,13 @@
 #include "ns/loader/ModuleIdentity.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "loader/ModuleIdentityInternal.h"
 #include "ns/Platform.h"
 #include "ns/Trace.h"
 
@@ -34,10 +36,22 @@ std::optional<std::string_view> Below(std::string_view path,
   return rest;
 }
 
+// `path` moved from an appRootAliases spelling onto the one appRoot uses.
+void UseAppRootSpelling(std::string& path, const LoaderConfig& config) {
+  for (const auto& [alias, spelling] : config.appRootAliases) {
+    if (Below(path, alias)) {
+      path.replace(0, alias.size(), spelling);
+      return;
+    }
+  }
+}
+
 std::string UnderAppRoot(std::string_view rest, const LoaderConfig& config) {
-  std::string path = config.appRoot;
-  path += rest;
-  return CanonicalFilePath(path, config);
+  std::string path;
+  path.reserve(config.appRoot.size() + rest.size());
+  path.append(config.appRoot).append(rest);
+  CanonicalizeFilePath(path, config);
+  return path;
 }
 
 // Node's pathToFileURL set: the WHATWG path percent-encode set, plus '%' and
@@ -202,11 +216,46 @@ std::optional<std::string> PathBelowAppRootOrigin(std::string_view origin,
   return UnderAppRoot(*decoded, config);
 }
 
+// A byte that neither query percent-encode set (special or not) contains,
+// and that the parser does not strip.
+bool IsPlainQueryByte(char c) {
+  const auto byte = static_cast<unsigned char>(c);
+  return byte > 0x20 && byte < 0x7F && c != '"' && c != '<' && c != '>' &&
+         c != '\'';
+}
+
+// Whether NormalizePath(path) is `path` itself: no empty, "." or ".."
+// segment and no trailing slash.
+bool IsNormalPath(std::string_view path) {
+  if (path == "/") {
+    return true;
+  }
+  if (path.back() == '/') {
+    return false;
+  }
+  size_t start = path[0] == '/' ? 1 : 0;
+  while (start <= path.size()) {
+    size_t end = path.find('/', start);
+    if (end == std::string_view::npos) {
+      end = path.size();
+    }
+    const std::string_view segment = path.substr(start, end - start);
+    if (segment.empty() || segment == "." || segment == "..") {
+      return false;
+    }
+    start = end + 1;
+  }
+  return true;
+}
+
 }  // namespace
 
 std::string NormalizePath(std::string_view path) {
   if (path.empty()) {
     return std::string();
+  }
+  if (IsNormalPath(path)) {
+    return std::string(path);
   }
   const bool absolute = path[0] == '/';
   std::vector<std::string_view> segments;
@@ -241,14 +290,16 @@ std::string NormalizePath(std::string_view path) {
 
 std::string CanonicalFilePath(std::string_view path,
                               const LoaderConfig& config) {
-  std::string normalized = NormalizePath(path);
-  for (const auto& [alias, spelling] : config.appRootAliases) {
-    const std::optional<std::string_view> rest = Below(normalized, alias);
-    if (rest) {
-      return spelling + std::string(*rest);
-    }
+  std::string canonical = NormalizePath(path);
+  UseAppRootSpelling(canonical, config);
+  return canonical;
+}
+
+void CanonicalizeFilePath(std::string& path, const LoaderConfig& config) {
+  if (!path.empty() && !IsNormalPath(path)) {
+    path = NormalizePath(path);
   }
-  return normalized;
+  UseAppRootSpelling(path, config);
 }
 
 bool IsHttpRegistryKey(std::string_view key) {
@@ -283,6 +334,15 @@ std::string ModuleQuery(std::string_view specifier) {
   const size_t query = specifier.find('?');
   if (query == std::string_view::npos) {
     return std::string();
+  }
+  // The parser copies these bytes into a query unchanged, and a specifier it
+  // rejects keeps its query as written, so the text is the answer either way.
+  const size_t end = specifier.find('#', query);
+  const std::string_view written = specifier.substr(
+      query, end == std::string_view::npos ? end : end - query);
+  if (specifier.find('#') >= query &&
+      std::all_of(written.begin() + 1, written.end(), IsPlainQueryByte)) {
+    return std::string(written);
   }
   const std::optional<platform::UrlParts> url =
       platform::ParseUrl(specifier, "file:///");

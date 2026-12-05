@@ -19,13 +19,15 @@ bool IsSpecial(const std::string& scheme) {
          scheme == "ws" || scheme == "wss" || scheme == "ftp";
 }
 
-void Encode(std::string& out, char ch, bool inPath) {
+void Encode(std::string& out, char ch, bool inPath, bool specialQuery = false) {
   static constexpr char kHex[] = "0123456789ABCDEF";
   const auto c = static_cast<unsigned char>(ch);
   bool encode = c < 0x20 || c >= 0x7F || c == ' ' || c == '"' || c == '<' ||
                 c == '>' || c == '#';
   if (inPath) {
     encode = encode || c == '?' || c == '^' || c == '`' || c == '{' || c == '}';
+  } else if (specialQuery) {
+    encode = encode || c == '\'';
   }
   if (encode) {
     out += '%';
@@ -152,7 +154,7 @@ UrlParts Serialize(const Pieces& pieces) {
   if (pieces.query) {
     std::string query;
     for (const char c : *pieces.query) {
-      Encode(query, c, false);
+      Encode(query, c, false, IsSpecial(pieces.scheme));
     }
     parts.query = query;
   }
@@ -171,8 +173,14 @@ UrlParts Serialize(const Pieces& pieces) {
 
 namespace nativescript::common::platform {
 
-std::optional<UrlParts> ParseUrl(std::string_view input,
+std::optional<UrlParts> ParseUrl(std::string_view rawInput,
                                  std::string_view base) {
+  std::string input;
+  for (const char c : rawInput) {
+    if (c != '\t' && c != '\n' && c != '\r') {
+      input += c;
+    }
+  }
   std::optional<Pieces> absolute = ParseAbsolute(input);
   if (absolute || base.empty()) {
     if (!absolute) {
