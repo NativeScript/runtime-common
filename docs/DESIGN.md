@@ -3,7 +3,9 @@
 Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
 repository and its build wiring) is done, step 4 (the app-file seam and the
 code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
-HTTP policy core) is built in `ns/http/`. F3 (a submodule repository), F7 (the
+HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
+as six units; unit 6.1, module identity, is built in
+`ns/loader/ModuleIdentity.h`. F3 (a submodule repository), F7 (the
 `nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
 open. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
@@ -217,10 +219,18 @@ Built: `ns/LoaderConfig.h` (`LoaderConfig`, `platform::Loader()`),
 `Logf`, `NS_TRACE`) and `ns/V8Flags.h`. `LoaderConfig` holds only fields the
 loader reads today: `appRoot`, `reportedPathPrefix`, `isDebug`,
 `codeCacheEnabled`, `codeCacheDir` and `v8Flags`. HTTP settings stay in
-`http::HttpLoaderConfig`. These join it when their step lands:
-- `appRootAliases` (other spellings of `appRoot`, such as Android's
-  `/data/data/<pkg>` vs `/data/user/0/<pkg>`) and `virtualFileRoots` with the
-  resolver (step 6);
+`http::HttpLoaderConfig`. Step 6.1 adds the module-identity fields:
+- `appRootAliases`: pairs of another spelling of `appRoot` (or of an
+  ancestor) and the one `appRoot` uses. Examples are Android's
+  `/data/data/<pkg>` for `/data/user/0/<pkg>`, and iOS's `/private/var` for
+  `/var`, which `stringByStandardizingPath` used to fold;
+- `virtualFileRoots`: `file://` path prefixes that name the app root;
+- `appRootOrigin`;
+- `legacyOrigins` (A10).
+
+`reportedPathPrefix` goes once both runtimes adopt 6.1 (Q5).
+
+These join it when their step lands:
 - `globalModuleRoots` and `walkNodeModules` with the CJS core (step 8);
 - `Fatal` when the first core caller needs it.
 
@@ -843,8 +853,8 @@ twice in place.
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
-| iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3797` | step 6 |
-| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); JSON modules in step 6 |
+| iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 |
+| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); JSON modules in step 6.5 |
 
 **Fixed**
 
@@ -940,36 +950,394 @@ These are cheap and catch most port-style regressions without a device.
      once.
 5. **HTTP policy core + `ModuleTransport`.** NSURLSession and OkHttp move behind
    the interface; the lanes move into the core.
-6. **ESM core** (`ModuleInternalCallbacks`): registry, identity (A1, A2, A8,
-   A9), walk, dynamic import, facade, `ns:module`, stream pool. This is the
-   largest step; land it as several PRs by unit. Until steps 7–8 land, the core
-   calls back into each platform's `ModuleInternal` through two declared
-   transitional up-calls:
-   - `InstallCreateRequireBinding` (the `ns:module` binding);
-   - `LoadESModule`, the evaluation entry for require(esm).
+6. **ESM core** (`ModuleInternalCallbacks`). The largest step, landed as six
+   units in the order below. Each one is suite-green on both platforms on its
+   own, and each runtime deletes its copy of the unit in the same adoption.
+   Baseline: both runtimes' `feat/runtime-common` branches (steps 1–4 adopted).
+   #622 is on both sides there: file jobs, walk parking and asynchronous file
+   `import()`. Both pumps already run through `Loop::PumpUntil`, and both
+   return false on termination.
 
-   Name them in a `transitional.h` so they are deleted on purpose.
+   Three calls cross from the callbacks into each runtime's
+   `ModuleInternal`:
+   - `InstallCreateRequireBinding(context, binding)`, from the `ns:module`
+     binding (6.6);
+   - `EvaluateModuleGraph(…, kSyncStrict)`, from the require(esm) facade
+     (6.6);
+   - `ModuleInternal::CompileFileEsModule(isolate, path, query)`, from the walk
+     and the static resolver. It is the runtime's wrapper around the core's
+     `CompileFileEsModule`, and it adds the origin and, on iOS, the CommonJS
+     wrap for a `.js` file. 6.4 and 6.5 retire it: the core passes
+     `ModuleOrigin`, and the wrap follows Q13.
 
-   Carried over from step 4:
-   - iOS wraps a `.js` file reached through `import` in the CommonJS wrapper;
-     Android compiles it as is. `CompileFileEsModule` keeps a `SourceWrap`
-     parameter until this is decided.
-   - When the pool's off-thread consume did not run, Android's
-     `FinalizeFileModuleJob` still loads the cache synchronously; iOS compiles
-     without it. Pick one. The pool keeps the `SourceUnchanged` re-check
-     unconditionally.
-   - JSON modules still read through iOS `tns::ReadText`, which aborts on an
-     unreadable file. They move to `platform::ReadFile`.
+   The first two stay until steps 7–8. They are declared in
+   `ns/loader/Transitional.h`, which each runtime implements, so they are
+   deleted on purpose. The third goes there too if Q13 is still open when 6.4
+   lands.
 
-   Open before the core posts work that outlives a call:
-   - `platform::IsRuntimeAlive(isolate)` needs a key that is safe after the
-     isolate is disposed. Reading its data slot then is a use-after-free,
-     and a registry keyed by isolate address breaks when V8 reuses the
-     address. A gate id, or a liveness token the posted work holds, avoids
-     both.
-   - `platform::Loader()` may be rewritten by iOS `restartWithConfig` while
-     workers of the previous run are still alive. Each isolate should copy
-     the values it needs when it starts, as the loader vocabulary already is.
+   `LoadESModule` is not an up-call. The callbacks never call it. It is
+   `ModuleInternal`'s driver of the walk (`SyncModuleLoadScope`,
+   `RunModuleGraphLoadPumped`, `LoadHttpModuleForUrl`,
+   `ResolveModuleCallback`), and it calls the core's API once 6.4 lands.
+   It moves with step 7.
+
+   Until a unit lands, the runtime code that is still local calls the core
+   units that already moved. Each unit below lists that surface.
+
+   **6.1 Module identity.** V8-free, in `ns/loader/ModuleIdentity.h`. Built
+   (see "Built" below).
+   - Core API:
+     - `NormalizePath` (A1);
+     - `ModuleQuery`;
+     - `KeyPath`;
+     - `CanonicalizeModuleKey`;
+     - `ModuleOrigin` and `ReportedModuleUrl`, the A10 origins;
+     - `ImportMetaFor`, the `import.meta` strings;
+     - `OriginToPath`, the inverse of `ModuleOrigin`;
+     - `FileUrlToPath`, a `file:` or `app:` URL the runtime did not write
+       (A2, A3).
+
+     None of them read `platform::Loader()`. Each takes the `LoaderConfig`
+     it applies.
+   - Config: `LoaderConfig` gains `appRootOrigin` (default `app://`),
+     `legacyOrigins`, `appRootAliases` and `virtualFileRoots` (§4.2).
+     `reportedPathPrefix` goes once both runtimes have adopted this unit.
+   - Platform: `platform::ParseUrl`, WHATWG parsing through each runtime's
+     ada (Q12).
+   - Runtimes delete:
+     - from `ModuleUrl`: `ReportedModuleUrl`, `ModuleQuery` and
+       `FileModulePath`;
+     - iOS `NormalizePath` and `FileURLToPath`, which are Foundation code;
+     - Android `NormalizeDotSegments`;
+     - the bodies of `CanonicalizeRegistryKey`. iOS keeps a wrapper for its
+       `filePathByKey` short-circuit until 6.2;
+     - the string work in both `import.meta` callbacks;
+     - the path mapping in both inspectors' `loadNetworkResource` and
+       source-map rewrite, along with iOS's `BaseDir` candidates.
+   - Settles:
+     - A1: lexical everywhere, with the app root's spelling fixed through
+       `appRootAliases`;
+     - A2: the `file://` branch of canonicalization goes through ada;
+     - A8 and A10: the strings.
+
+     Under each platform's override (`legacyOrigins`), every origin and
+     `import.meta` string stays byte-identical to today, except Q5.
+
+   **6.2 Loader state and the registry.**
+   - Core API:
+     - a core `ModuleLoaderState` in `IsolateState`, holding the registry,
+       the module → key index and iOS's key → path record;
+     - `SetRegisteredModule(key, module, path)` as the only write. It
+       unindexes the previous occupant;
+     - `RemoveModuleFromRegistry`, `FindKeyForModule`,
+       `ModuleFilePathForKey`, `GetLoadedModuleUrls` and
+       `InvalidateModules`;
+     - the per-isolate config snapshot (see "Open before" below);
+     - a `closing` flag that `loader::Quiesce` sets first. This is F1's
+       "stop accepting new work", owned by the core, which replaces iOS's
+       `Caches::IsTearingDown` test in `ModuleLoaderStateFor`.
+   - Platform: `platform::LoaderSnapshot()` replaces `platform::Loader()`.
+   - Still local: the walk, file jobs and vocabulary keep the runtime's own
+     loader state and reach the registry through the core API. Both
+     `ModuleInternal`s call `SetRegisteredModule` and
+     `RemoveModuleFromRegistry`.
+   - Runtimes delete:
+     - the registry fields and the `Index`/`Unindex` helpers;
+     - Android's open-coded unindex sites (seven);
+     - `IndexModuleForIsolate` and `UnindexModuleForIsolate`.
+   - Settles:
+     - the write-path shape (iOS's);
+     - Q6.
+
+     It also covers iOS `ModuleInternal.mm:1561`. That line looks as though
+     it overwrites a key without unindexing it when the entry there is still
+     evaluating, because such an entry is neither reused nor removed. This
+     is from reading the code, not a reproduction.
+
+   **6.3 Vocabulary, import maps and the resolver.** Policy is V8-free; the
+   JSON parse is in a V8 file.
+   - Core API:
+     - `LoaderVocabulary`;
+     - `ParseImportMap` through `v8::JSON::Parse`, validated in full before
+       install;
+     - `LookupImportMap(vocabulary, spec, referrerPath)`, which takes the
+       vocabulary explicitly (Android's shape);
+     - `CaptureLoaderVocabulary` and `InstallLoaderVocabulary`, which
+       `Worker.mm` and `WorkerWrapper` call;
+     - `ResolveSpecifier(spec, referrerKey, ImportMapLookup)`, returning
+       `ModuleResolution` with `kBuiltin`, `kHttp`, `kFile`, `kBlob` or
+       `kUnresolved`. It probes files only, through `platform::Stat`, and
+       builds the same `attempted` text, which the tests pin.
+   - Platform:
+     - `platform::IsBuiltinModuleSpecifier(spec)`. Each runtime keeps its
+       `NsBuiltinModules` rows;
+     - the ada-backed helpers the resolver calls, `ParseModuleUrl`
+       (authority as written) and `BlobStoreUrl`. They move from `ModuleUrl`
+       to platform functions beside `NormalizeHttpModuleUrl` until Q12.
+       `ParseModuleUrl` needs component offsets that `UrlParts` does not
+       expose.
+   - Runtimes delete:
+     - both resolvers and both import-map parsers, including iOS's
+       `NSJSONSerialization`;
+     - `ImportMapScopePrefix`.
+   - Settles:
+     - A3: an absolute `file://` path loads that file. The iOS expectation
+       at `DynamicImportTests.js:159` flips;
+     - A9: builtin targets, `kBlob` and `kSkip`;
+     - A10: `app:///` always resolves to the app root;
+     - A1: the relative join is lexical;
+     - Q7–Q10.
+
+   **6.4 Graph walk, file jobs and the stream-compile pool.** These land
+   together. The walk dispatches file jobs to the pool, and parking ties the
+   jobs to `SyncModuleLoadScope`.
+   - Core API:
+     - `StartModuleGraphLoad` with the typed `ModuleGraphRoot` (iOS's);
+     - `RunModuleGraphLoadPumped`, `SyncModuleLoadScope`,
+       `HasPendingGraphWork` and `LoadHttpModuleForUrl`;
+     - `loader::Quiesce`, which kills walks and file jobs (marking jobs
+       `superseded`, as Android does) and then drains the pool under
+       `SuppressMicrotaskExecutionScope` and
+       `DisallowJavascriptExecutionScope` (invariant 11);
+     - the pool on `StartThread`, `BackgroundCompileStackBytes` and the
+       eager option from `V8FlagsDisableLazyCompile`;
+     - file jobs, through `CodeCacheEntryFor`, `HasFreshCodeCache`,
+       `SourceUnchanged`, `LoadCodeCache` and `QueueCodeCache`;
+     - the liveness token (see "Open before").
+   - Platform: none new. Q15 settles the external memory charge.
+   - Transitional: if Q13 is still open, `CompileFileEsModule`'s `SourceWrap`
+     for a `.js` reached through `import` comes from a `Transitional.h`
+     up-call.
+   - Runtimes delete:
+     - `StreamCompilePool`, `StreamFeed` and `BodySourceStream`;
+     - `FileModuleJob` and its functions;
+     - `AsyncGraphLoad` and both copies of the walk.
+
+     `LoadESModule` calls the core.
+   - Settles:
+     - the monotonic start stamp;
+     - Android's drain scopes, `superseded` on kill, and its
+       home-thread check before waiting on file jobs;
+     - Q13 and Q14, the two items carried over from step 4.
+
+     The pool keeps the `SourceUnchanged` re-check unconditionally.
+
+   **6.5 Static and dynamic import, JSON modules.**
+   - Core API:
+     - `ResolveModuleCallback`, `ImportModuleDynamicallyCallback`,
+       `FinishHttpDynamicImport` and the settling of a file `import()`;
+     - blob `import()`;
+     - the dynamic-import waiters and `BuildModuleFailureReason`;
+     - JSON modules.
+   - Platform: a blob-store lookup. Today it is per runtime, beside
+     `URL.createObjectURL`.
+   - Runtimes delete: both callbacks and `DynamicImportReferrerKey`.
+   - Settles:
+     - A9: builtins are matched after the single resolution (iOS);
+     - invariant 19: Android's rejection reasons. This fixes the §8 iOS
+       "Evaluation failed" bug and iOS's generic blob failure messages;
+     - `Then(...)` through `FromMaybe`;
+     - the referrer is read with `OriginToPath`;
+     - JSON modules read through `platform::ReadFile`. This is the step 4
+       carry-over and retires iOS `tns::ReadText` for modules.
+
+   **6.6 `import.meta`, the require(esm) facade and `ns:module`.**
+   - Core API:
+     - `InstallHostCallbacks(isolate)`, which installs the resolve,
+       `import()` and `import.meta` callbacks;
+     - `InitializeImportMetaObject`, built on `ImportMetaFor`;
+     - `GetOrCreateRequireFacade`;
+     - the `ns:module` binding, with Android's C++ exception barrier on every
+       callback and its rejection of a function-valued `importMap`.
+   - Transitional: both up-calls named above.
+   - Runtimes delete: both `import.meta` callbacks (iOS's is in `Runtime.mm`),
+     the facade, and `BuildNsModuleBinding`.
+   - Settles:
+     - A8;
+     - wiring the `appSchemeOrigins` app-config flag on both platforms;
+     - Q11, Q16 and Q17.
+
+   **Open before the core posts work that outlives a call.** Both are
+   needed from 6.2 and 6.4; 6.1 needs neither.
+   - **Liveness (6.4).** Today both `IsRuntimeAlive` implementations read
+     the isolate's data slot. That read is itself a use-after-free once the
+     isolate is disposed, and Android never clears its slot. The core never
+     calls `IsRuntimeAlive`. Background work instead holds two things,
+     captured on the isolate thread when the work is dispatched:
+     - a **liveness token**: `std::shared_ptr` to a core
+       `RuntimeLiveness { std::atomic<bool> alive; std::weak_ptr<Loop>
+       loop; }`, created when the loader is installed and set false first
+       thing in `loader::Quiesce`;
+     - the loop's `weak_ptr`.
+
+     A completion posts only while `alive`, through the `weak_ptr`, and
+     re-checks `alive` when it runs on the isolate thread before it touches
+     the isolate. No isolate address is ever dereferenced or compared.
+
+     Step 4's code-cache code splits two ways:
+     - Tasks that `CodeCacheQueue` posts to the isolate's own loop keep their
+       `[isolate]` capture. They run only on that loop, and the loop is shut
+       down before the isolate is disposed.
+     - `NotifyAppBackgrounded(isolate)` is called from any thread and looks
+       the loop up by isolate. It moves to the token: the platform holds the
+       main runtime's token and passes that instead.
+
+     The existing `load->dead` flag and `StreamCompileGate` identity are two
+     ad hoc copies of this pattern, and the token replaces both. A gate-id
+     registry would also work, but it costs a lookup under a mutex on every
+     check and still needs the id captured at dispatch.
+
+     `IsRuntimeAlive` leaves `ns/RuntimeAccess.h`. `MainContext` stays, for
+     the isolate thread.
+   - **Config snapshot (6.2).** `platform::Loader()` becomes
+     `std::shared_ptr<const LoaderConfig> platform::LoaderSnapshot()`. iOS's
+     `RefreshLoaderConfig` publishes a new snapshot with `std::atomic_store`
+     instead of rewriting the static in place. The core copies the snapshot
+     into the isolate's loader state when the loader is installed. A worker
+     takes its parent's snapshot, as it does the vocabulary. Every core
+     reader uses the per-isolate copy: `CodeCacheEntryFor`, `FileCompile`'s
+     debug check, and the identity functions' callers. A worker of the
+     previous run then keeps that run's values, and no thread reads a
+     struct that is being rewritten.
+
+   **Open questions.** Each lists the options, then a recommendation. Q1–Q5,
+   Q12 and Q18 affect 6.1. In 6.1, the provisional answer to each is confined to
+   one function, and the host tests label it.
+   - **Q1. Legacy round trip.** Legacy origins spell the path verbatim, so a
+     file whose name contains `#` or a `%XX` sequence does not survive A2's
+     ada parse.
+     - (a) Accept it while the override exists.
+     - (b) Percent-encode legacy origins too. That changes today's stack
+       text for such names.
+     - (c) Read strings the runtime minted (the `import()` referrer, inspector
+       URLs) with a verbatim inverse, and use ada for everything else.
+
+     Rec (c): `OriginToPath` is verbatim in legacy mode and ada otherwise.
+   - **Q2. Encoding in opt-in mode.** Should opt-in origins and
+     `import.meta.url` be percent-encoded as Node's `pathToFileURL` does?
+     A10's `fileURLToPath(import.meta.url) === import.meta.filename` holds
+     only if they are. Rec: yes. It is provisional in `ModuleOrigin`.
+   - **Q3. Hosts and encoded separators in a `file://` URL.** Today Android
+     drops the host, and iOS's resolver reads it as a path segment under the
+     app root.
+     - (a) Drop the host.
+     - (b) Reject a host other than empty or `localhost`, and `%2F` or `%00`
+       in the path, as Node does.
+
+     Rec (b). The runtime's own `node:url` `fileURLToPath` already behaves
+     that way. It is provisional in `FileUrlToPath`.
+   - **Q4. `ModuleQuery` when the parser rejects the specifier.** iOS keeps
+     the text from `?` to `#`, so two queries stay two modules. Android
+     returns no query. Rec: iOS. That is #621's stated intent, and the #2176
+     port dropped it.
+   - **Q5. iOS files in the bundle but outside the app root.** Under the iOS
+     override, their origin changes from `file:///<path relative to the
+     bundle>` to `file://<abs>`, which is what A10 says for files outside
+     the app root. No ES module can live there today (A3), so only classic
+     scripts outside `app/` see it, and iOS's stack-text `BaseDir` stripping
+     hides it there. Rec: accept, and drop `reportedPathPrefix`.
+   - **Q6. File names containing `?`.** iOS's key → path record reads them
+     correctly. Android cuts the key at the first `?`. Rec: the record (6.2).
+   - **Q7. A root-absolute specifier already under the app root.** iOS
+     prefixes the app root again. Android uses it as is. Rec: Android.
+   - **Q8. A specifier that is empty after the query is stripped.** Android
+     returns unresolved early; iOS falls through. Rec: Android.
+   - **Q9. The import-map scope prefix.** iOS trims the trailing `/` whenever
+     the key has none. Android trims it only for a key written with no path
+     (#2169). Rec: Android.
+   - **Q10. Virtual roots under the opt-in.** Should `file:///app/` (both
+     platforms) and `file:///android_asset/app/` (Android) keep naming the
+     app root once `appSchemeOrigins` is on? Rec: keep both as
+     `virtualFileRoots` in both modes. No such device path exists on either
+     OS, and the shared tests use `file:///app/…` throughout. Retiring them
+     is its own deprecation.
+   - **Q11. `import.meta.filename`.** Neither runtime sets it today. Rec: set
+     it only under the opt-in, as A10 lists. In legacy mode, iOS's
+     `dirname` is not a real path, so a `filename` there would be one too.
+   - **Q12. Ada in the core.** Either vendor ada into the core, or keep it
+     behind `platform::ParseUrl`. Both runtimes link their own ada today
+     (iOS hides its symbols, #589). Rec: keep the seam for step 6, and move
+     ada into the core with the URL follow-on. That also retires the
+     `NormalizeHttpModuleUrl` and `HttpUrlOrigin` platform functions.
+   - **Q13. A `.js` file reached through `import`** (carried over from step
+     4). iOS wraps it in the CommonJS wrapper; Android compiles it as is.
+     Decide with the require(esm) interop rules. `CompileFileEsModule`
+     keeps `SourceWrap` until then.
+   - **Q14. When the off-thread consume did not run** (carried over from
+     step 4). Android loads the cache synchronously; iOS compiles without
+     it. Rec: Android, since a consume is cheaper than a compile, but
+     measure on a large `.mjs` first.
+   - **Q15. External memory charge.** iOS uses its gate-id charge; Android
+     uses `v8::ExternalMemoryAccounter`. Rec: the plain accounter on both,
+     after a check against #507's backoff (§4.8).
+   - **Q16. `createRequire`'s JS signature.** The headers disagree:
+     `(baseDir, pumping)` vs `(path)`. Reconcile in 6.6.
+   - **Q17. Android-only `ns:module` debug calls.** These are
+     `httpFetchDiagnostics`, `streamedCompileStats` and
+     `forcePlatformHttpTransport`. Rec: the first two become core and
+     debug-only. The third stays a platform row.
+   - **Q18. Virtual roots in key canonicalization.** Both runtimes key
+     `file:///app/x.mjs` as `/app/x.mjs` today. That matches no module, so
+     `invalidateModules` with an app file's legacy `import.meta.url`
+     misses. The resolver, meanwhile, maps the same URL to the app root,
+     which gives one file two spellings (invariant 16).
+     - (a) Map it in canonicalization too.
+     - (b) Keep the literal path.
+
+     Rec (a). It is JS-visible: such an invalidation starts to hit.
+
+   **Built: 6.1.**
+   - **Normalization and keys:**
+     - `NormalizePath` is Android's `NormalizeDotSegments`, except that a
+       relative path keeps its leading `..`. Keys are always absolute.
+     - `CanonicalFilePath` normalizes a path, then rewrites it from one of
+       the `appRootAliases` (pairs of alias and spelling) onto the spelling
+       `appRoot` uses.
+     - `CanonicalizeModuleKey` routes keys by kind:
+       - http(s): through `NormalizeHttpModuleUrl` and
+         `CanonicalizeNormalizedHttpUrlKey`;
+       - `blob:` and custom schemes: kept verbatim;
+       - `file:` and `app:`: `FileUrlToPath` plus `ModuleQuery`;
+       - a plain path: normalized and aliased, with its query kept whole.
+
+       The `file:` branch maps virtual roots onto the app root (Q18).
+   - **Origins** (`ModuleOrigin`):
+     - A file under `appRoot` gets `appRootOrigin` + its path relative to
+       the root.
+     - Any other file gets `file://` + its absolute path.
+     - Under `legacyOrigins`, both are verbatim and `import.meta` is the
+       origin.
+     - Otherwise, both are percent-encoded (Q2), and `import.meta.url`,
+       `.filename` and `.dirname` are the real path.
+
+     The override values:
+     - iOS: `appRootOrigin = "file://" + (appRoot without BaseDir)`, which
+       is `file:///app` for the usual layout, with `legacyOrigins = true`;
+     - Android: `appRootOrigin = "file://" + appRoot`, with
+       `legacyOrigins = true`.
+   - **Reading back:**
+     - `OriginToPath` is the inverse of `ModuleOrigin`. It is verbatim in
+       legacy mode and ada in opt-in mode (Q1), and it always accepts
+       `app:///`.
+     - `FileUrlToPath` serves URLs from outside the runtime. It parses with
+       ada and percent-decodes. Then:
+       - `app:` names the app root;
+       - an `appRootOrigin` prefix and the `virtualFileRoots` map onto the
+         app root;
+       - anything else is the absolute path (A3).
+   - **Provisional.** The code answers Q1–Q4 and Q18 with the recommendation
+     given for each, and the host tests label every such row. Nothing reaches
+     JS before adoption, which waits on those decisions.
+   - **Legacy spellings.** A scratch harness linked the core against each
+     runtime's own `ModuleUrl.cpp` and ada. It compared `ReportedModuleUrl`,
+     the path read back from each origin, and `ModuleQuery` over the same
+     inputs. iOS showed no difference. Android showed one, Q4. The
+     `import.meta` strings were checked against both callbacks by reading.
+   - **Host tests:** `tests/ModuleIdentityTest.cpp`, against
+     `tests/FakeUrl.cpp`, a hand-written parser. With `-DNS_ADA_DIR=<a
+     runtime's ada folder>` they run against the real ada instead
+     (`tests/AdaUrl.cpp`). That file is also the reference implementation
+     of `platform::ParseUrl`.
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
