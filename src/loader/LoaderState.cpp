@@ -53,8 +53,9 @@ const LoaderConfig& LoaderConfigFor(v8::Isolate* isolate) {
 
 void Quiesce(v8::Isolate* isolate) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
-  if (state != nullptr) {
+  if (state != nullptr && !state->closing) {
     state->closing = true;
+    QuiesceGraphLoads(isolate, *state);
   }
 }
 

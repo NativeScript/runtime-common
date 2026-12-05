@@ -33,6 +33,7 @@ void EraseKey(v8::Isolate* isolate, ModuleLoaderState& state,
     NS_TRACE(TraceCategory::kEsm, "[resolver][remove:pre] key=%s class=%s",
              key.c_str(), kind);
   }
+  SupersedeFileJob(state.graph, key);
   const size_t before = state.registry.Size();
   if (state.registry.Erase(isolate, key)) {
     if (!IsHttpRegistryKey(key)) {

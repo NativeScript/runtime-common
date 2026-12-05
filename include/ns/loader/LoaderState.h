@@ -38,7 +38,10 @@ const LoaderConfig& LoaderConfigFor(v8::Isolate* isolate);
 
 // Teardown, isolate alive and locked, before the loop shuts down. From here
 // on IsClosing is true; loader state stays readable until the runtime closes
-// its state.
+// its state. Stops every graph walk and file job, closes the liveness token
+// (LivenessFor), and waits for every compile-pool section of this isolate to
+// end, running only nestable V8 tasks meanwhile, with microtasks suppressed
+// and JavaScript disallowed. Idempotent.
 void Quiesce(v8::Isolate* isolate);
 
 // Whether Quiesce ran: work that would outlive the call must not start.

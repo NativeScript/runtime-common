@@ -56,6 +56,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/V8Helpers.cpp
         src/loader/CodeCacheQueue.cpp
         src/loader/FileCompile.cpp
+        src/loader/GraphLoad.cpp
         src/loader/ImportMapParse.cpp
         src/loader/LoaderState.cpp
         src/loader/ModuleRegistry.cpp
