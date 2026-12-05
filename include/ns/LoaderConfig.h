@@ -2,14 +2,35 @@
 #define NATIVESCRIPT_COMMON_LOADER_CONFIG_H_
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace nativescript::common {
 
 // The module loader's per-process settings. HTTP settings live apart, in
 // http::HttpLoaderConfig.
 struct LoaderConfig {
-  // Absolute, no trailing slash: what "/" and "~/" in a specifier name.
+  // Absolute, lexically normalized, no trailing slash: what "/" and "~/" in a
+  // specifier name.
   std::string appRoot;
+  // Other absolute spellings of appRoot's directory or of one of its
+  // ancestors, each paired with the spelling appRoot uses: a path under
+  // `first` is keyed as the same path under `second`. Android:
+  // /data/data/<pkg> for /data/user/0/<pkg>; iOS: /private/var for /var.
+  std::vector<std::pair<std::string, std::string>> appRootAliases;
+  // Paths that a file: URL may name the app root by ("/app",
+  // "/android_asset/app"): file:///app/x names <appRoot>/x. No trailing
+  // slash.
+  std::vector<std::string> virtualFileRoots;
+  // What the script origin of a file under appRoot starts with, followed by
+  // the file's path relative to appRoot: app:///foo.mjs. Files elsewhere get
+  // file://<absolute path>.
+  std::string appRootOrigin = "app://";
+  // True: origins write paths verbatim, not percent-encoded, import.meta.url
+  // is the origin, import.meta.dirname the directory the origin spells, and
+  // there is no import.meta.filename. False: origins are percent-encoded and
+  // import.meta.url, .filename and .dirname name the file's real path.
+  bool legacyOrigins = false;
   // Stripped from the front of reported script origins (iOS: the bundle's
   // base directory; Android: empty).
   std::string reportedPathPrefix;

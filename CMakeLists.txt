@@ -41,6 +41,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/http/ModuleResponse.cpp
         src/http/RemoteModuleAllowlist.cpp
         src/loader/CodeCache.cpp
+        src/loader/ModuleIdentity.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -101,6 +102,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             FoundationTest
             HttpFetchTest
             HttpPolicyTest
+            ModuleIdentityTest
     )
     if (NS_ADA_DIR)
         add_library(ns_test_url STATIC tests/AdaUrl.cpp ${NS_ADA_DIR}/ada.cpp)
