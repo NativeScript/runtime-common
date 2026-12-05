@@ -39,14 +39,18 @@ namespace nativescript::common::loader {
 // walk never infers it from a string.
 struct ModuleGraphRoot {
   bool http = false;
-  std::string url;    // http: the absolute URL, NormalizeHttpModuleUrl spelling
-  std::string path;   // file: the file read and probed, used whole
-  std::string key;    // file: the registry key
+  std::string url;  // http: the absolute URL, NormalizeHttpModuleUrl spelling
+  // file: the file read and probed, used whole; canonical unless `key` is
+  // empty.
+  std::string path;
+  // file: the registry key; empty for a FilePath root.
+  std::string key;
   std::string query;  // file: the query `key` carries after `path`
 
   // A path a native caller holds (an entry module, a worker entry, require()
-  // of an ES module): the whole string names the file, and the module is the
-  // one without a query.
+  // of an ES module): the whole string names the file, canonicalized
+  // (CanonicalFilePath) when the walk starts, and the module is the one
+  // without a query.
   static ModuleGraphRoot FilePath(const std::string& path);
   static ModuleGraphRoot HttpUrl(const std::string& url);
   // A kFile or kHttp resolution; any other kind gives a root that walks

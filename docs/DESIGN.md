@@ -1623,7 +1623,10 @@ These are cheap and catch most port-style regressions without a device.
      another isolate's compile. iOS's pool used a hard-coded 2 MiB stack.
    - **Graph walk** (`ns/loader/GraphLoad.h`):
      - `ModuleGraphRoot` is iOS's, plus `FromResolution`. A `FilePath`
-       root's key is `CanonicalFilePath`, computed when the walk starts.
+       root's path is canonicalized (`CanonicalFilePath`) when the walk
+       starts, and is also its key. It is then read, cached and reported
+       under the resolver's spelling, as iOS's dispatch and its
+       `CompileFileEsModule` wrapper did.
      - `StartModuleGraphLoad`, `SyncModuleLoadScope` (parking),
        `RunModuleGraphLoadPumped`, `HasPendingGraphWork` (process-wide, as
        both runtimes have it) and `LoadHttpModuleForUrl`.

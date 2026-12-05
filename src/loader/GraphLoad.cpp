@@ -1014,13 +1014,16 @@ ModuleResolution ResolutionForRoot(v8::Isolate* isolate,
     return resolution;
   }
   resolution.specifier = root.path;
-  const std::optional<FileInfo> info = platform::Stat(root.path);
+  // A FilePath root is a native caller's spelling: canonicalized here, so the
+  // file is read, cached and reported under the path the resolver gives it.
+  std::string path =
+      root.key.empty() ? CanonicalFilePath(root.path, LoaderConfigFor(isolate))
+                       : root.path;
+  const std::optional<FileInfo> info = platform::Stat(path);
   if (info && info->isFile) {
     resolution.kind = ModuleResolution::Kind::kFile;
-    resolution.path = root.path;
-    resolution.key = root.key.empty() ? CanonicalFilePath(
-                                            root.path, LoaderConfigFor(isolate))
-                                      : root.key;
+    resolution.key = root.key.empty() ? path : root.key;
+    resolution.path = std::move(path);
     resolution.query = root.query;
   }
   return resolution;
