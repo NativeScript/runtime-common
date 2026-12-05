@@ -144,12 +144,30 @@ std::optional<std::string> DecodePath(std::string_view pathname,
   return out;
 }
 
-// The decoded path of a file: or app: URL with an empty host. An app: URL
-// whose path does not start with '/' (`app:x.mjs`) has an opaque path, which
-// the parser neither normalizes nor roots, so it names no path.
+// "localhost", in any ASCII case. The parser empties it for file:, but keeps
+// an app: URL's host as written.
+bool IsLocalhost(std::string_view host) {
+  constexpr std::string_view kLocalhost = "localhost";
+  if (host.size() != kLocalhost.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < host.size(); i++) {
+    const char c = host[i];
+    if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c) !=
+        kLocalhost[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The decoded path of a file: or app: URL with no host but localhost. An
+// app: URL whose path does not start with '/' (`app:x.mjs`) has an opaque
+// path, which the parser neither normalizes nor roots, so it names no path.
 std::optional<std::string> ParsedPath(const platform::UrlParts& url,
                                       Escapes escapes) {
-  if (!url.host.empty() || (!url.pathname.empty() && url.pathname[0] != '/')) {
+  if ((!url.host.empty() && !IsLocalhost(url.host)) ||
+      (!url.pathname.empty() && url.pathname[0] != '/')) {
     return std::nullopt;
   }
   return DecodePath(url.pathname, escapes);

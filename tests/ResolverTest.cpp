@@ -338,6 +338,8 @@ void TestResolve() {
       {"file:///data/app/h%23.mjs", main, Kind::kFile, "/data/app/h#.mjs"},
       {"file:///", main, Kind::kFile, "/.mjs"},
       {"app:///lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"app://localhost/lib/util.mjs", main, Kind::kFile,
+       "/data/app/lib/util.mjs"},
       {"app:x.mjs", main, Kind::kUnresolved, Missing("app:x.mjs", "app:x.mjs")},
       {"app:x/../../y.mjs", main, Kind::kUnresolved,
        Missing("app:x/../../y.mjs", "app:x/../../y.mjs")},

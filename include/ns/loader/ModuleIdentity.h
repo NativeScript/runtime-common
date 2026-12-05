@@ -100,16 +100,17 @@ ImportMetaStrings ImportMetaFor(std::string_view key, std::string_view filePath,
 // The canonical path that an origin ModuleOrigin wrote names, the query and
 // fragment dropped; nullopt for a string it could not have written. Under
 // legacyOrigins the path is read verbatim, so a '#' or '%' in a file name
-// survives; otherwise it is percent-decoded. An app:/// URL always names a
-// path under appRoot; an app: URL whose path does not start with '/' names
-// none.
+// survives; otherwise it is percent-decoded. An app:/// or app://localhost/
+// URL always names a path under appRoot; an app: URL whose path does not
+// start with '/' names none.
 std::optional<std::string> OriginToPath(std::string_view origin,
                                         const LoaderConfig& config);
 
 // The canonical path that a file: or app: URL from outside the runtime (an
 // import specifier, an ns:module argument) names, parsed and percent-decoded
-// by the URL parser: app:/// URLs, appRootOrigin and virtualFileRoots name
-// paths under appRoot, and any other file: URL names its absolute path.
+// by the URL parser: app:/// (or app://localhost/) URLs, appRootOrigin and
+// virtualFileRoots name paths under appRoot, and any other file: URL names
+// its absolute path.
 // nullopt for another scheme, a URL the parser rejects, a host other than
 // localhost, an app: URL whose path does not start with '/' (`app:x.mjs`),
 // and an encoded '/', '\\' or NUL in the path.

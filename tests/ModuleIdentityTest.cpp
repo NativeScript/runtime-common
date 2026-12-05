@@ -279,6 +279,8 @@ void TestAppSchemeOrigins() {
   Expect(OriginToPath("file:///etc/x.mjs", config), std::string("/etc/x.mjs"),
          "file: origin");
   Expect(OriginToPath("app://h/x.mjs", config), std::nullopt, "app: host");
+  Expect(OriginToPath("app://localhost/sub/x.mjs", config),
+         std::string("/root/app/sub/x.mjs"), "app: localhost");
   Expect(OriginToPath("app:x.mjs", config), std::nullopt, "app: opaque path");
   Expect(OriginToPath("app:x/../../y.mjs", config), std::nullopt,
          "app: opaque path with dot segments");
@@ -395,6 +397,11 @@ void TestFileUrlToPath() {
       {&app, "file:///app/x.mjs", "/root/app/x.mjs"},
       {&app, "app:///x.mjs", "/root/app/x.mjs"},
       {&app, "app:/x.mjs", "/root/app/x.mjs"},
+      // As for file:, localhost is no host.
+      {&app, "app://localhost/x.mjs", "/root/app/x.mjs"},
+      {&app, "app://LocalHost/x.mjs", "/root/app/x.mjs"},
+      {&app, "app://localhost", "/root/app"},
+      {&app, "app://localhostx/x.mjs", std::nullopt},
       {&app, "app:", "/root/app"},
       // A10: app: names a path under appRoot, so a path that does not start
       // with '/' (an opaque path, which the parser leaves unnormalized) names
