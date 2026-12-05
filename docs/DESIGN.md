@@ -791,30 +791,35 @@ revisiting once the core is most of the code.
 
 ## 8. Bugs found while comparing (independent of unification)
 
-Each one exists on one side only. Fixing them in place first shrinks the
-reconciliation.
+Each one existed on one side only. Rechecked on 2026-12-05 against both
+runtimes' `main` and the draft adoption PRs (iOS #625, Android #2179); line
+numbers refer to those. "Fixed by" names the §9 step that retires the code
+when the fix does not come sooner: fixing it once in the core beats fixing it
+twice in place.
 
-"Read" means I read the cited lines. "Reported" means an investigation report
-found it and I did not re-read it. Treat "reported" items as leads to confirm,
-not as facts.
+**Open**
 
-| Side | Bug | Where | Status |
+| Side | Bug | Where | Fixed by |
 |---|---|---|---|
-| Android | Pumped graph wait reports success for a terminating isolate, so the caller instantiates and evaluates more JS. Regression of the agreed terminate rule | `ModuleInternalCallbacks.cpp:2427-2433` (iOS: `.mm:2401-2415`) | read |
-| Android | `LoadESModule` returns the namespace after the pump reported termination, instead of throwing as the agreed rule says | `ModuleInternal.cpp:1344-1350, 1611` | reported |
-| Android | Sync HTTP fallback has no total-wait bound (no counterpart to iOS `waitExpired`), so a trickling body could hold the JS thread past the deadline | `HttpLoader.cpp:579-612` vs iOS `HttpLoader.mm:477-486` | read (absence); the consequence is reported |
-| Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache` `HashMap`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 71-91` | read; concurrent callers are reported |
-| Android | `~/x` builds `app//x` | `ModuleInternal.cpp:692` (fixed by #2104) | reported (#2104 says so too) |
-| Android | URL `hash` accessor registered twice | `URLImpl.cpp:69-71, 75-77` | reported (spot-checked by report D) |
-| iOS | Writes ES-module code caches in Debug builds; never republishes a rejected cache | `ModuleInternal.mm:1045-1049, 1963-1976` (fixed by #622) | reported |
-| iOS | `ReadModule` ignores `read()`'s result, so a short read compiles uninitialized bytes | `Helpers.mm:81` | read |
-| iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm:1999-2016` | read (naming); the consequence is unproven |
-| iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:545-548` | read |
-| iOS | File `import()` evaluation failure rejects with a generic `Error` and drops the V8 exception (still in #622) | `ModuleInternalCallbacks.mm:3852-3858` | read |
-| iOS | Module-load deadlines use wall-clock `CFAbsoluteTime` | `ModuleInternalCallbacks.mm:2386, 2419`, `HttpLoader.mm:1141, 1189`, `ModuleInternal.mm:1366, 1412` | read (2419); the rest from the review |
-| both | The remote-module gate and allowlist are not re-checked after a redirect | report C §2 | reported |
+| Android | When the pumped graph wait reports termination it returns `*done`, so a walk that finished still counts as success and the caller goes on to instantiate. The agreed rule is that termination outranks settlement | `ModuleInternalCallbacks.cpp:3002` | step 3/6: one shared `PumpUntil` caller |
+| Android | The sync HTTP fallback has no total-wait bound. The core passes `waitBound`, but the transport cannot cancel an attempt, so a trickling body can hold the JS thread | `HttpLoader.cpp` transport | in place: OkHttp `callTimeout` or a watchdog calling `Call.cancel()` / `disconnect()` (D7) |
+| Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
+| Android | URL `hash` accessor registered twice | `URLImpl.cpp:70, 76` | in place (not loader code) |
+| iOS | `ReadModule` ignores `read()`'s result, so a short read compiles uninitialized bytes | `Helpers.mm:85` | in place (file reads stay a platform function) |
+| iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4: hashed cache names in the core |
+| iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
+| iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3797` | step 6 |
+| iOS | The top-level-await evaluation deadline is wall-clock (`NSDate`) | `ModuleInternal.mm:1371` | step 3 |
 
-Line numbers refer to the baseline commits above.
+**Fixed**
+
+| Side | Bug | Fixed in |
+|---|---|---|
+| Android | `LoadESModule` returned the namespace after the pump reported termination | `main`: returns empty (`ModuleInternal.cpp:1358`) |
+| Android | `~/x` built `app//x` | `main` (`ModuleInternal.cpp:698`) |
+| iOS | Wrote ES-module code caches in Debug builds; never republished a rejected cache | #622 |
+| iOS | Graph-walk and HTTP fetch deadlines used wall-clock `CFAbsoluteTime` | iOS #625 (`steady_clock`) |
+| both | The remote-module gate and allowlist were not re-checked after a redirect | core #2, adopted by iOS #625 and Android #2179 |
 
 ---
 
