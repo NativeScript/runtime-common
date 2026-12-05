@@ -363,6 +363,9 @@ void TestResolve() {
       // blob: and http(s) URLs.
       {"blob:nativescript/2#frag", main, Kind::kBlob, "blob:nativescript/2"},
       {"https://h.example/x.mjs", main, Kind::kHttp, "https://h.example/x.mjs"},
+      {"HTTPS://h.example/x.mjs", main, Kind::kHttp, "https://h.example/x.mjs"},
+      {"Http://h.example/x.mjs", main, Kind::kHttp, "http://h.example/x.mjs"},
+      {"BLOB:nativescript/3", main, Kind::kBlob, "blob:nativescript/3"},
       // An http(s) importer: a browser's rules.
       {"./x.mjs", http, Kind::kHttp, "https://h.example/app/x.mjs"},
       {"../x.mjs", http, Kind::kHttp, "https://h.example/x.mjs"},
@@ -401,6 +404,15 @@ void TestResolve() {
     }
   }
 
+#if defined(NS_TEST_URL_PARSER_ADA)
+  // The parser reads a scheme after leading C0 controls and spaces, with
+  // tabs and newlines anywhere dropped; the blob: test must too.
+  Expect(
+      ResolveSpecifier(" \tbL\nob:nativescript/4#f", main, vocabulary, config)
+          .url,
+      "blob:nativescript/4", "a blob: URL as the parser reads it");
+#endif
+
   const ModuleResolution mapped =
       ResolveSpecifier("alias", main, vocabulary, config);
   Expect(mapped.specifier, "./lib/util.mjs", "specifier after the map");
@@ -411,14 +423,22 @@ void TestResolve() {
 // What one resolve allocates, beyond the fake platform::Stat (which copies
 // its argument into a std::string). Each Stat above builds its argument
 // (the "- 1").
-void ReportAllocations() {
+//
+// The counts are pinned under libc++, both runtimes' standard library: its
+// short-string buffer holds 22 bytes, and a string that fits allocates
+// nothing. Rows that parse a URL are pinned only against ada: the fake
+// parser allocates differently. Every lane, ada's included, uses the fake
+// platform's NormalizeHttpModuleUrl.
+void CheckAllocations() {
   // An app root as long as a real one, so no path fits a short-string buffer.
   const std::string root =
       "/private/var/containers/Bundle/Application/"
       "0F5C7E2A-1B3D-4E5F-8A9B-0C1D2E3F4A5B/App.app/app";
   fake_platform::ClearFiles();
   for (const char* file :
-       {"/main.mjs", "/lib/util.mjs", "/lib/plain.js", "/legacy/index.js"}) {
+       {"/main.mjs", "/lib/util.mjs", "/lib/plain.js", "/legacy/index.js",
+        "/app/under.mjs", "/helpers/with-a-long-name/h.mjs",
+        "/buffer/with-a-long-name/b.mjs"}) {
     fake_platform::SetFile(root + file, "export {}", "t");
   }
   LoaderConfig config = Config();
@@ -437,40 +457,81 @@ void ReportAllocations() {
   const long statHit = allocations - beforeHit - 1;
 
   const ResolveReferrer http{"https://h.example/app/main.mjs", ""};
-  struct Probe {
+  struct Row {
     const char* label;
     std::string specifier;
     const LoaderVocabulary* vocabulary;
     const ResolveReferrer* referrer;
+    long expected;
+    bool parsesUrl = false;
   };
-  const std::vector<Probe> probes = {
-      {"relative, exact hit, no map", "./lib/util.mjs", &empty, &main},
-      {"relative, exact hit, map present", "./lib/util.mjs", &vocabulary,
-       &main},
-      {"relative, .mjs probe", "./lib/util", &empty, &main},
-      {"relative, index.js probe", "./legacy", &empty, &main},
-      {"mapped exact", "alias", &vocabulary, &main},
-      {"mapped prefix", "pre/plain", &vocabulary, &main},
-      {"relative with a query", "./lib/util.mjs?v=1", &empty, &main},
-      {"file: URL", "file://" + root + "/lib/util.mjs", &empty, &main},
-      {"builtin", "ns:fs", &vocabulary, &main},
-      {"http URL", "https://h.example/x.mjs", &empty, &main},
-      {"relative from an http importer", "./x.mjs", &empty, &http},
+  const std::vector<Row> rows = {
+      // The candidate, which becomes `path`, and `key`.
+      {"relative hit, no map", "./lib/util.mjs", &empty, &main, 2},
+      {"relative hit, map present", "./lib/util.mjs", &vocabulary, &main, 2},
+      {"bare hit", "lib/util.mjs", &empty, &main, 2},
+      {"~/ hit on the first candidate", "~/lib/util.mjs", &empty, &main, 2},
+      {"root-absolute hit", "/lib/util.mjs", &empty, &main, 2},
+      // One buffer shared by every extension and index probe.
+      {"relative, .mjs probe", "./lib/util", &empty, &main, 3},
+      {"relative, index.js probe", "./legacy", &empty, &main, 3},
+      // The second "~/" candidate, built after the first misses.
+      {"~/ hit on the second candidate", "~/under.mjs", &empty, &main, 4},
+      // A miss keeps the last candidate as `attempted`.
+      {"relative miss", "./nope.mjs", &empty, &main, 2},
+      {"bare miss", "lodash", &empty, &main, 2},
+      // The import-map target fits the short-string buffer.
+      {"mapped exact", "alias", &vocabulary, &main, 2},
+      {"mapped prefix", "pre/plain", &vocabulary, &main, 3},
+      // A specifier past the short-string buffer is copied into
+      // `specifier`; so is a query into `query`.
+      {"relative, short query", "./lib/util.mjs?v=1", &empty, &main, 2},
+      {"relative, long specifier", "./lib/util.mjs?t=1700000000000&v=1", &empty,
+       &main, 3},
+      {"relative, long query", "./lib/util.mjs?t=1700000000000&hot=12", &empty,
+       &main, 4},
+      {"root-absolute under appRoot", root + "/lib/util.mjs", &empty, &main, 3},
+      // A long name starting with 'h' or 'b' is not copied for the http(s)
+      // and blob: tests.
+      {"bare, long, starting with h", "helpers/with-a-long-name/h.mjs", &empty,
+       &main, 3},
+      {"bare, long, starting with b", "buffer/with-a-long-name/b.mjs", &empty,
+       &main, 3},
+      {"builtin", "ns:fs", &vocabulary, &main, 0},
+      {"file: URL", "file://" + root + "/lib/util.mjs", &empty, &main, 7, true},
+      {"file:///app URL", "file:///app/lib/util.mjs", &empty, &main, 5, true},
+      {"app: URL", "app:///lib/util.mjs", &empty, &main, 3, true},
+      {"http URL", "https://h.example/x.mjs", &empty, &main, 3, true},
+      {"relative from an http importer", "./x.mjs", &empty, &http, 3, true},
   };
+#if defined(_LIBCPP_VERSION)
+  const bool pinned = true;
+#else
+  const bool pinned = false;
+#endif
+#if defined(NS_TEST_URL_PARSER_ADA)
+  const bool parserPinned = pinned;
+#else
+  const bool parserPinned = false;
+#endif
   std::printf("allocations per resolve, tracing off (fake Stat excluded):\n");
-  for (const Probe& probe : probes) {
+  for (const Row& row : rows) {
     // Warm once: the first call may initialise statics.
-    (void)ResolveSpecifier(probe.specifier, *probe.referrer, *probe.vocabulary,
+    (void)ResolveSpecifier(row.specifier, *row.referrer, *row.vocabulary,
                            config);
     const int statsBefore = fake_platform::statCalls;
     const long before = allocations;
-    const ModuleResolution r = ResolveSpecifier(
-        probe.specifier, *probe.referrer, *probe.vocabulary, config);
+    const ModuleResolution r =
+        ResolveSpecifier(row.specifier, *row.referrer, *row.vocabulary, config);
     const long total = allocations - before;
     const int stats = fake_platform::statCalls - statsBefore;
     const int hits = r.kind == Kind::kFile ? 1 : 0;
     const long own = total - (stats - hits) * statMiss - hits * statHit;
-    std::printf("  %-34s %ld (%d stat)\n", probe.label, own, stats);
+    std::printf("  %-34s %ld (%d stat)\n", row.label, own, stats);
+    if (row.parsesUrl ? parserPinned : pinned) {
+      Expect(std::to_string(own), std::to_string(row.expected),
+             std::string("allocations: ") + row.label);
+    }
   }
 }
 
@@ -479,7 +540,7 @@ void ReportAllocations() {
 int main() {
   TestResolve();
   TestKeySpellings();
-  ReportAllocations();
+  CheckAllocations();
   if (failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);
     return 1;

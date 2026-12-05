@@ -1,6 +1,5 @@
 #include "ns/loader/Resolver.h"
 
-#include <array>
 #include <initializer_list>
 #include <optional>
 #include <utility>
@@ -44,15 +43,34 @@ std::string Concat(std::initializer_list<std::string_view> parts) {
   return out;
 }
 
-// Whether the URL parser could read `spec` as an http(s) URL: it drops
-// leading C0 controls and spaces, after which the scheme starts with 'h'.
-bool MayBeHttpUrl(std::string_view spec) {
-  size_t first = 0;
-  while (first < spec.size() &&
-         static_cast<unsigned char>(spec[first]) <= 0x20) {
-    first++;
+// Whether `spec` starts with the scheme `scheme` (lowercase, ':' included)
+// as the URL parser reads one: after leading C0 controls and spaces, in any
+// ASCII case, with tabs and newlines anywhere ignored.
+bool StartsWithScheme(std::string_view spec, std::string_view scheme) {
+  size_t i = 0;
+  while (i < spec.size() && static_cast<unsigned char>(spec[i]) <= 0x20) {
+    i++;
   }
-  return first < spec.size() && (spec[first] == 'h' || spec[first] == 'H');
+  for (const char want : scheme) {
+    while (i < spec.size() &&
+           (spec[i] == '\t' || spec[i] == '\n' || spec[i] == '\r')) {
+      i++;
+    }
+    if (i == spec.size()) {
+      return false;
+    }
+    const char c = spec[i++];
+    if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c) !=
+        want) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether the URL parser could read `spec` as an http(s) URL.
+bool MayBeHttpUrl(std::string_view spec) {
+  return StartsWithScheme(spec, "http:") || StartsWithScheme(spec, "https:");
 }
 
 // The file `candidate` (canonical) names, probed as written, with .mjs and
@@ -303,23 +321,31 @@ ModuleResolution ResolveSpecifier(std::string_view rawSpec,
     return result;
   }
 
-  // At most two candidates, each canonical.
-  std::array<std::string, 2> candidates;
-  size_t candidateCount = 0;
-  auto addCandidate = [&](std::string candidate) {
+  // Each candidate is canonicalized and probed as soon as it is built, so a
+  // second one is built only when the first misses. The last one tried is
+  // what `attempted` reports.
+  std::optional<std::string> found;
+  std::string tried;
+  auto probe = [&](std::string candidate) {
     CanonicalizeFilePath(candidate, config);
-    if (candidateCount == 0 || candidate != candidates[0]) {
-      candidates[candidateCount++] = std::move(candidate);
+    if (!tried.empty() && candidate == tried) {
+      return false;
     }
+    NS_TRACE(TraceCategory::kEsm, "[resolver] probing %s", candidate.c_str());
+    found = Probe(candidate);
+    if (!found) {
+      tried = std::move(candidate);
+    }
+    return found.has_value();
   };
 
   if (fileUrlPath) {
-    candidates[candidateCount++] = std::move(*fileUrlPath);
+    probe(std::move(*fileUrlPath));
   } else if (relative) {
     const std::string_view rest =
         StartsWith(path, "./") ? path.substr(2) : path;
     if (referrer.key.empty()) {
-      addCandidate(Concat({config.appRoot, "/", rest}));
+      probe(Concat({config.appRoot, "/", rest}));
     } else {
       const std::string_view base =
           referrer.path.empty() ? KeyPath(referrer.key) : referrer.path;
@@ -327,51 +353,44 @@ ModuleResolution ResolveSpecifier(std::string_view rawSpec,
       if (base.empty() || base[0] != '/') {
         return result;
       }
-      addCandidate(
-          Concat({base.substr(0, base.find_last_of("/\\") + 1), rest}));
+      probe(Concat({base.substr(0, base.find_last_of("/\\") + 1), rest}));
     }
   } else if (path[0] == '~') {
     std::string storage;
     const std::string_view tail = BelowRoot(
         path.size() >= 2 && path[1] == '/' ? path.substr(2) : path.substr(1),
         storage);
-    addCandidate(UnderRoot(config.appRoot, {}, tail));
-    addCandidate(UnderRoot(config.appRoot, "/app", tail));
+    probe(UnderRoot(config.appRoot, {}, tail)) ||
+        probe(UnderRoot(config.appRoot, "/app", tail));
   } else if (rootAbsolute) {
     std::string asIs(path);
     CanonicalizeFilePath(asIs, config);
     if (IsUnder(asIs, config.appRoot)) {
-      candidates[candidateCount++] = std::move(asIs);
+      probe(std::move(asIs));
     } else {
       // From the path as written: the alias asIs took is not appRoot's.
       std::string storage;
       const std::string_view tail = BelowRoot(path, storage);
-      addCandidate(UnderRoot(config.appRoot, {}, tail));
-      if (StartsWith(tail, "/app/")) {
-        addCandidate(UnderRoot(config.appRoot, {}, tail.substr(4)));
-      }
+      probe(UnderRoot(config.appRoot, {}, tail)) ||
+          (StartsWith(tail, "/app/") &&
+           probe(UnderRoot(config.appRoot, {}, tail.substr(4))));
     }
   } else {
     std::string storage;
-    addCandidate(UnderRoot(config.appRoot, {}, BelowRoot(path, storage)));
+    probe(UnderRoot(config.appRoot, {}, BelowRoot(path, storage)));
   }
 
-  for (size_t i = 0; i < candidateCount; i++) {
-    NS_TRACE(TraceCategory::kEsm, "[resolver] probing %s",
-             candidates[i].c_str());
-    std::optional<std::string> found = Probe(candidates[i]);
-    if (found) {
-      NS_TRACE(TraceCategory::kEsm, "[resolver] -> %s", found->c_str());
-      result.kind = ModuleResolution::Kind::kFile;
-      result.path = std::move(*found);
-      result.key.reserve(result.path.size() + query.size());
-      result.key.append(result.path).append(query);
-      result.query = std::move(query);
-      return result;
-    }
+  if (found) {
+    NS_TRACE(TraceCategory::kEsm, "[resolver] -> %s", found->c_str());
+    result.kind = ModuleResolution::Kind::kFile;
+    result.path = std::move(*found);
+    result.key.reserve(result.path.size() + query.size());
+    result.key.append(result.path).append(query);
+    result.query = std::move(query);
+    return result;
   }
   NS_TRACE(TraceCategory::kEsm, "[resolver] -> missing");
-  result.attempted = std::move(candidates[candidateCount - 1]);
+  result.attempted = std::move(tried);
   return result;
 }
 

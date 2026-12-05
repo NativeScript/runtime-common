@@ -1414,8 +1414,7 @@ These are cheap and catch most port-style regressions without a device.
      - `SetRegisteredModule(isolate, key, module, filePath)` is the only
        write. The previous occupant leaves the index under that key, and
        loses its facades once no other key holds it. The path record
-       follows the occupant: an empty `filePath` clears
-       it.
+       follows the occupant: an empty `filePath` clears it.
      - Reads: `FindRegisteredModule`, `IsModuleRegistered`,
        `RegisteredModuleCount`, `FindKeyForModule`, `ModuleFilePathForKey`
        and `GetLoadedModuleUrls`.
@@ -1509,23 +1508,37 @@ These are cheap and catch most port-style regressions without a device.
        second time with that extension.
      - Platform: `ParseModuleUrl` (authority as written) and `BlobStoreUrl`.
        `tests/AdaUrl.cpp` is their reference implementation.
-   - **Allocations per resolve,** measured with ada and tracing off against
-     a realistic app root (`tests/ResolverTest.cpp` prints them; the
-     platform's `Stat` is not counted):
-     - a relative or bare file hit: 2, the candidate, which becomes
-       `path`, and `key`;
+   - **Allocations per resolve,** under libc++ (both runtimes' standard
+     library; its short-string buffer holds 22 bytes) with tracing off,
+     against a realistic app root. `tests/ResolverTest.cpp` pins each count
+     under libc++, the rows that parse a URL against ada only; the
+     platform's `Stat` is not counted. Debug with ASan and Release agree:
+     - a relative, bare, `~/` or root-absolute file hit: 2, the candidate,
+       which becomes `path`, and `key`;
      - each probe past the first: 1 more in total, since every extension
        and index probe shares one buffer;
-     - an import-map hit: the target string as well;
-     - a specifier longer than the short-string buffer: 1 more, for
-       `ModuleResolution::specifier`;
-     - a query (`?t=…`): 1 more for `query`. `ModuleQuery` returns the text
-       as written when the parser would copy it unchanged, and parses only
-       when a byte needs encoding or stripping;
-     - an http(s) URL, or a relative specifier from an http(s) importer: 3,
-       most of them in the URL parser;
-     - a `file:` URL: 7, most of them in `FileUrlToPath`'s parse and
-       decode;
+     - a miss: 2, the probe buffer and the last candidate, kept as
+       `attempted`;
+     - a `~/` hit on its second candidate (`<appRoot>/app/…`): 4. The
+       second candidate is built only once the first has missed;
+     - an import-map hit: the target string as well, when it is longer than
+       the short-string buffer;
+     - a specifier longer than the buffer: 1 more, for
+       `ModuleResolution::specifier`; a query longer than it, 1 more for
+       `query`. `ModuleQuery` returns the text as written when the parser
+       would copy it unchanged, and parses only when a byte needs encoding
+       or stripping;
+     - a name that starts with `h` or `b`: nothing more. The http(s) and
+       `blob:` tests read the whole scheme, as the parser does, before
+       anything is copied or parsed;
+     - a path with dot segments: `NormalizePath`'s segment list, which grows
+       as it fills, and its output (11 in all for
+       `./lib/../lib/./../lib/util.mjs`);
+     - an http(s) URL: 3, with the host tests' stand-in
+       `NormalizeHttpModuleUrl`; a relative specifier from an http(s)
+       importer: 3, most of them in the URL parser;
+     - a `file:` URL: 7, a `file:///app/…` URL: 5, an `app:///…` URL: 3,
+       most of them in `FileUrlToPath`'s parse and decode;
      - a builtin: none.
    - **Host tests:** `tests/ImportMapTest.cpp` pins entry validation and
      its errors, scope prefixes and lookup precedence.
