@@ -57,14 +57,20 @@ class JsError : public std::exception {
   std::shared_ptr<v8::Global<v8::Value>> value_;
 };
 
-// Work cut short by isolate termination. It carries no V8 value and never
-// builds one. Each boundary decides what it means (nothing at a worker
-// boundary, fatal at boot); it is never reported as a JS error.
+// Work cut short by isolate termination. It carries no captured V8 value.
+// Each non-JS boundary decides what it means (nothing at a worker boundary,
+// fatal at boot).
 class Terminated : public std::exception {
  public:
   const char* what() const noexcept override {
     return "interrupted by isolate termination";
   }
+
+  // For a V8 callback that catches it. Termination is requested before V8
+  // starts unwinding, so JS can still be running: the callback must not
+  // return as if the work had finished. Throws an Error with what() while
+  // the isolate is not yet terminating; does nothing once it is.
+  void ThrowToV8(v8::Isolate* isolate) const;
 };
 
 }  // namespace nativescript::common

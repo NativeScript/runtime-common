@@ -54,6 +54,9 @@ set(NS_RUNTIME_COMMON_WARNINGS
         -Wshorten-64-to-32
         -Wdeprecated-declarations
 )
+# Both runtimes build without RTTI. Catching a thrown type still works: the
+# compiler emits type info for every type that is thrown.
+set(NS_RUNTIME_COMMON_FLAGS ${NS_RUNTIME_COMMON_WARNINGS} -fno-rtti)
 
 if (NS_RUNTIME_COMMON_HOST_TESTS)
     add_library(ns_runtime_common STATIC ${NS_RUNTIME_COMMON_V8_FREE_SOURCES})
@@ -78,7 +81,7 @@ target_include_directories(ns_runtime_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_include_directories(ns_runtime_common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(ns_runtime_common PRIVATE cxx_std_20)
 set_target_properties(ns_runtime_common PROPERTIES CXX_EXTENSIONS OFF)
-target_compile_options(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
+target_compile_options(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
 
 if (NS_RUNTIME_COMMON_HOST_TESTS)
     enable_testing()
@@ -97,7 +100,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
         target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(${test} PRIVATE cxx_std_20)
         set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)
-        target_compile_options(${test} PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
+        target_compile_options(${test} PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
         add_test(NAME ${test} COMMAND ${test})
     endforeach ()
 endif ()

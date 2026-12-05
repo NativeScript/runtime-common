@@ -57,6 +57,12 @@ v8::Local<v8::Value> JsError::ToV8(v8::Isolate* isolate) const {
   return v8::Exception::Error(text);
 }
 
+void Terminated::ThrowToV8(v8::Isolate* isolate) const {
+  if (!isolate->IsExecutionTerminating()) {
+    isolate->ThrowException(v8::Exception::Error(ToV8String(isolate, what())));
+  }
+}
+
 void JsError::ThrowToV8(v8::Isolate* isolate) const {
   v8::Local<v8::Value> value = ToV8(isolate);
   if (!value.IsEmpty()) {

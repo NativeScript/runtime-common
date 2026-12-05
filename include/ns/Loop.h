@@ -14,7 +14,8 @@ namespace nativescript::common {
 enum class PumpMode {
   // Nestable V8 tasks only, with microtasks suppressed. Between slices the
   // pump calls `idle(waitMs)`, which must return within waitMs even if
-  // nothing signals it.
+  // nothing signals it. Without `idle`, the loop waits for its own work for
+  // at most a few milliseconds.
   kNestableOnly,
   // Nestable V8 tasks plus a microtask checkpoint per slice. No timers. The
   // idle wait between slices is the loop's own and lasts at most 10 ms.
