@@ -4,7 +4,7 @@
 
 #include "ns/Base64.h"
 
-namespace ns::base64 {
+namespace nativescript::common::base64 {
 
 namespace {
 
@@ -22,8 +22,7 @@ bool GetLatin1Bytes(v8::Isolate* isolate, v8::Local<v8::Value> value,
   const int length = str->Length();
   out->resize(static_cast<size_t>(length));
   if (length > 0) {
-    str->WriteOneByteV2(isolate, 0, static_cast<uint32_t>(length),
-                        out->data());
+    str->WriteOneByteV2(isolate, 0, static_cast<uint32_t>(length), out->data());
   }
   return true;
 }
@@ -52,8 +51,7 @@ void Btoa(const v8::FunctionCallbackInfo<v8::Value>& info) {
     return;
   }
   const std::string out = Encode(input.data(), input.size());
-  ReturnOneByte(info, reinterpret_cast<const uint8_t*>(out.data()),
-                out.size());
+  ReturnOneByte(info, reinterpret_cast<const uint8_t*>(out.data()), out.size());
 }
 
 void Atob(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -71,4 +69,4 @@ void Atob(const v8::FunctionCallbackInfo<v8::Value>& info) {
   ReturnOneByte(info, out->data(), out->size());
 }
 
-}  // namespace ns::base64
+}  // namespace nativescript::common::base64

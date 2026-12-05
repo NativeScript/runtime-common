@@ -12,7 +12,13 @@ depend on the platform. The plan and its open decisions are in
 - `include/ns/`: public headers. Include them as `"ns/<Name>.h"`, never by a bare
   file name: Xcode header maps resolve bare names project-wide, so a shared
   header and a runtime header with the same name would collide silently.
+- Namespace: `nativescript::common`, subdivided by component
+  (`nativescript::common::base64`, …). Never name a nested namespace `v8`: it
+  would hide `::v8` inside `nativescript::common`.
 - `src/`: implementation. Plain C++20, with no Objective-C and no JNI.
+- Formatting: `.clang-format` is the iOS runtime's style and CI enforces it
+  (clang-format 22.1.8). A file moved from a runtime and kept comparable with
+  its copy goes in `.clang-format-ignore` until the migration ends.
 - `tests/`: host unit tests for the sources that do not need V8.
 
 Core code includes only its own headers, V8 and the standard library. Anything

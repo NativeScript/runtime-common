@@ -10,6 +10,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install clang-format==22.1.8
+      - name: Check
+        run: git ls-files -z '*.h' '*.cpp' | xargs -0 clang-format --dry-run --Werror
+
   host-tests:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
