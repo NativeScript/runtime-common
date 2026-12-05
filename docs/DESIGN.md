@@ -668,8 +668,8 @@ the #383/#444 ↔ android#1965/#2021 work):
 | A5 | `node_modules` walk on iOS | none (5 shared specs `xit`) | yes | Turn on through `walkNodeModules`; the `xit`s become the acceptance list |
 | A6 | Package `main` pointing at nothing | returns the missing path | falls back to `index` | Android (Node) |
 | A7 | CJS wrapper prologue | 61 chars `) { ` | 60 chars `){ ` (stack columns corrected by length) | Pick one. Invalidates one platform's classic caches once, which is safe only after B3 |
-| A8 | `import.meta.dirname` | file modules only (#614) | always | iOS |
-| A9 | Import-map targets naming builtins, `blob:` resolution kind | yes | no | iOS |
+| A8 | `import.meta.dirname` | file modules only (#614) | always | **Decided 2026-12-05:** iOS (file modules only, as in Node) |
+| A9 | Import-map targets naming builtins, `blob:` resolution kind | yes | no | **Decided 2026-12-05:** iOS |
 
 ### B. Code cache
 
@@ -678,6 +678,7 @@ the #383/#444 ↔ android#1965/#2021 work):
 | B1 | Cache on by default in release? iOS yes, Android opt-in (`android.codeCache`) | Keep it per platform as `LoaderConfig.codeCacheEnabled`. Note that unification makes it trivial to flip Android's default later |
 | B2 | Freshness: mtime stamp (main, #622) vs source length + crc32 header (#2104) | **Decided 2026-12-05:** a header with a version and source length on both, plus a per-source freshness token from `Stat` (mtime on disk, APK version for assets) instead of crc. #2104 adapts to it |
 | B3 | Land the cache in #622's shape (deferred creation, off-thread write, republish on reject) | Yes, as both investigations concluded |
+| B5 | Re-check freshness after reading the source (Android's `cacheMatchesBody`) | **Decided 2026-12-05:** yes. V8 checks a cache only against the source's length, so a same-length change between the dispatch-time `Stat` and the read would consume a cache that describes other bytes. One extra `Stat` per cached load, on the pool thread |
 | B4 | Naming: flattened (iOS) / beside the source (Android main) / hashed (#2104) | **Decided 2026-12-05:** hashed under `codeCacheDir` |
 
 ### C. Evaluation and loop
@@ -688,7 +689,7 @@ the #383/#444 ↔ android#1965/#2021 work):
 | C2 | `LoadESModule` after a terminated pump | iOS throws "interrupted by isolate termination"; Android returns the namespace | Same rule: "the termination path always throws". Android regressed |
 | C3 | Deadline clock | iOS wall clock; Android `steady_clock` | `steady_clock` |
 | C4 | File `import()` pumping | #622: async; Android main: sync pump | #622 |
-| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | Android |
+| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | **Decided 2026-12-05:** Android |
 
 ### D. HTTP (report C §3 D1–D10): decided 2026-12-05
 
