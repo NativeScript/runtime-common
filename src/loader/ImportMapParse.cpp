@@ -123,6 +123,8 @@ bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
   }
   v8::Local<v8::Value> imports;
   v8::Local<v8::Value> scopes;
+  // Built aside: a rejection leaves `out` as the caller had it.
+  ParsedImportMap map;
   for (uint32_t i = 0; i < sections->Length(); i++) {
     v8::Local<v8::Value> key;
     const std::string name =
@@ -147,7 +149,7 @@ bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
       return false;
     }
     if (!ParseSection(isolate, context, imports.As<v8::Object>(), "imports",
-                      &out->imports, error)) {
+                      &map.imports, error)) {
       return false;
     }
   }
@@ -187,12 +189,13 @@ bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
                         "scope '" + *scopeKey + "'", &section, error)) {
         return false;
       }
-      out->scopes.emplace_back(ImportMapScopePrefix(*scopeKey),
-                               std::move(section));
+      map.scopes.emplace_back(ImportMapScopePrefix(*scopeKey),
+                              std::move(section));
     }
   }
 
-  FinishImportMap(*out);
+  FinishImportMap(map);
+  *out = std::move(map);
   return true;
 }
 

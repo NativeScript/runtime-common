@@ -54,7 +54,8 @@ void InstallLoaderVocabulary(v8::Isolate* isolate, LoaderVocabulary vocabulary);
 
 // Parses and validates a whole import map ({"imports": {...}, "scopes":
 // {...}}) with v8::JSON::Parse in `isolate`'s current context. Installs
-// nothing. On a rejection, `error` says which section or key is wrong.
+// nothing. On a rejection, `error` says which section or key is wrong and
+// `out` is unchanged.
 bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
                     ParsedImportMap* out, std::string* error);
 
