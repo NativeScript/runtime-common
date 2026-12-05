@@ -17,6 +17,10 @@ option(NS_RUNTIME_COMMON_HOST_TESTS "Build the V8-free sources and their host un
 if (NOT DEFINED NS_V8_INCLUDE_DIR)
     set(NS_V8_INCLUDE_DIR "" CACHE PATH "V8's public include directory (the one holding v8.h)")
 endif ()
+# Host tests only: a folder holding ada.h and ada.cpp (either runtime's vendored
+# ada). With it, platform::ParseUrl is the real WHATWG parser; without it, a
+# hand-written stand-in (tests/FakeUrl.cpp).
+set(NS_ADA_DIR "" CACHE PATH "ada's folder, for the host tests' URL parser")
 
 # The core sees its own headers and V8's, nothing from the including runtime.
 # Directory include paths are inherited by add_subdirectory(), and a runtime's
@@ -98,9 +102,19 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             HttpFetchTest
             HttpPolicyTest
     )
+    if (NS_ADA_DIR)
+        add_library(ns_test_url STATIC tests/AdaUrl.cpp ${NS_ADA_DIR}/ada.cpp)
+        target_include_directories(ns_test_url SYSTEM PRIVATE ${NS_ADA_DIR})
+        target_include_directories(ns_test_url PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    else ()
+        add_library(ns_test_url STATIC tests/FakeUrl.cpp)
+        target_include_directories(ns_test_url PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(ns_test_url PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
+    endif ()
+    target_compile_features(ns_test_url PRIVATE cxx_std_20)
     foreach (test ${NS_RUNTIME_COMMON_TESTS})
         add_executable(${test} tests/${test}.cpp tests/FakePlatform.cpp)
-        target_link_libraries(${test} PRIVATE ns_runtime_common Threads::Threads)
+        target_link_libraries(${test} PRIVATE ns_runtime_common ns_test_url Threads::Threads)
         target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(${test} PRIVATE cxx_std_20)
         set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)

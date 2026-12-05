@@ -1,0 +1,224 @@
+// platform::ParseUrl for host tests built without ada (see NS_ADA_DIR in
+// CMakeLists.txt): enough of the WHATWG URL parser for the URLs the tests use.
+// Hierarchical URLs only; no IDNA, IPv6, or opaque paths.
+
+#include <cctype>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ns/Platform.h"
+
+namespace {
+
+using nativescript::common::platform::UrlParts;
+
+bool IsSpecial(const std::string& scheme) {
+  return scheme == "file" || scheme == "http" || scheme == "https" ||
+         scheme == "ws" || scheme == "wss" || scheme == "ftp";
+}
+
+void Encode(std::string& out, char ch, bool inPath) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  const auto c = static_cast<unsigned char>(ch);
+  bool encode = c < 0x20 || c >= 0x7F || c == ' ' || c == '"' || c == '<' ||
+                c == '>' || c == '#';
+  if (inPath) {
+    encode = encode || c == '?' || c == '^' || c == '`' || c == '{' || c == '}';
+  }
+  if (encode) {
+    out += '%';
+    out += kHex[c >> 4];
+    out += kHex[c & 0xF];
+  } else {
+    out += ch;
+  }
+}
+
+// `path` (starting with '/') with its dot segments removed and its bytes
+// percent-encoded.
+std::string SerializePath(std::string_view path) {
+  std::vector<std::string> segments;
+  size_t start = 1;
+  while (start <= path.size()) {
+    size_t end = path.find('/', start);
+    if (end == std::string_view::npos) {
+      end = path.size();
+    }
+    const std::string_view segment = path.substr(start, end - start);
+    const bool last = end == path.size();
+    if (segment == "..") {
+      if (!segments.empty()) {
+        segments.pop_back();
+      }
+      if (last) {
+        segments.emplace_back();
+      }
+    } else if (segment == ".") {
+      if (last) {
+        segments.emplace_back();
+      }
+    } else {
+      segments.emplace_back(segment);
+    }
+    start = end + 1;
+  }
+  std::string out;
+  for (const std::string& segment : segments) {
+    out += '/';
+    for (const char c : segment) {
+      Encode(out, c, true);
+    }
+  }
+  return out.empty() ? "/" : out;
+}
+
+struct Pieces {
+  std::string scheme;
+  bool hasAuthority = false;
+  std::string host;
+  std::string path;
+  std::optional<std::string> query;
+};
+
+std::optional<Pieces> ParseAbsolute(std::string_view input) {
+  const size_t colon = input.find(':');
+  if (colon == std::string_view::npos || colon == 0 ||
+      !std::isalpha(static_cast<unsigned char>(input[0]))) {
+    return std::nullopt;
+  }
+  Pieces pieces;
+  for (size_t i = 0; i < colon; i++) {
+    const char c = input[i];
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '+' && c != '-' &&
+        c != '.') {
+      return std::nullopt;
+    }
+    pieces.scheme +=
+        static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  std::string rest(input.substr(colon + 1));
+  const bool special = IsSpecial(pieces.scheme);
+  if (special) {
+    for (char& c : rest) {
+      if (c == '\\') {
+        c = '/';
+      }
+    }
+  }
+  rest = rest.substr(0, rest.find('#'));
+  const size_t q = rest.find('?');
+  if (q != std::string::npos) {
+    pieces.query = rest.substr(q + 1);
+    rest = rest.substr(0, q);
+  }
+  if (rest.rfind("//", 0) == 0) {
+    pieces.hasAuthority = true;
+    const size_t slash = rest.find('/', 2);
+    pieces.host =
+        rest.substr(2, slash == std::string::npos ? slash : slash - 2);
+    rest = slash == std::string::npos ? std::string() : rest.substr(slash);
+    for (char& c : pieces.host) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (pieces.scheme == "file" &&
+        (pieces.host.find(':') != std::string::npos)) {
+      return std::nullopt;
+    }
+    if (pieces.scheme == "file" && pieces.host == "localhost") {
+      pieces.host.clear();
+    }
+  } else if (special && pieces.scheme != "file") {
+    return std::nullopt;
+  }
+  if (rest.empty() || rest[0] != '/') {
+    if (!special && !pieces.hasAuthority && !rest.empty()) {
+      return std::nullopt;
+    }
+    rest = "/" + rest;
+  }
+  pieces.path = rest;
+  return pieces;
+}
+
+UrlParts Serialize(const Pieces& pieces) {
+  UrlParts parts;
+  parts.protocol = pieces.scheme + ":";
+  parts.host = pieces.host;
+  const bool emptyPath =
+      !IsSpecial(pieces.scheme) && pieces.path == "/" && pieces.hasAuthority;
+  parts.pathname = emptyPath ? std::string() : SerializePath(pieces.path);
+  if (pieces.query) {
+    std::string query;
+    for (const char c : *pieces.query) {
+      Encode(query, c, false);
+    }
+    parts.query = query;
+  }
+  parts.href = parts.protocol;
+  if (pieces.hasAuthority || pieces.scheme == "file") {
+    parts.href += "//" + parts.host;
+  }
+  parts.href += parts.pathname;
+  if (parts.query) {
+    parts.href += "?" + *parts.query;
+  }
+  return parts;
+}
+
+}  // namespace
+
+namespace nativescript::common::platform {
+
+std::optional<UrlParts> ParseUrl(std::string_view input,
+                                 std::string_view base) {
+  std::optional<Pieces> absolute = ParseAbsolute(input);
+  if (absolute || base.empty()) {
+    if (!absolute) {
+      return std::nullopt;
+    }
+    return Serialize(*absolute);
+  }
+  std::optional<Pieces> resolved = ParseAbsolute(base);
+  if (!resolved) {
+    return std::nullopt;
+  }
+  std::string relative(input.substr(0, input.find('#')));
+  if (IsSpecial(resolved->scheme)) {
+    for (char& c : relative) {
+      if (c == '\\') {
+        c = '/';
+      }
+    }
+  }
+  if (relative.rfind("//", 0) == 0) {
+    const std::optional<Pieces> pieces =
+        ParseAbsolute(resolved->scheme + ":" + relative);
+    if (!pieces) {
+      return std::nullopt;
+    }
+    return Serialize(*pieces);
+  }
+  std::optional<std::string> query;
+  const size_t q = relative.find('?');
+  if (q != std::string::npos) {
+    query = relative.substr(q + 1);
+    relative = relative.substr(0, q);
+  }
+  if (relative.empty()) {
+    if (!query) {
+      query = resolved->query;
+    }
+  } else if (relative[0] == '/') {
+    resolved->path = relative;
+  } else {
+    resolved->path =
+        resolved->path.substr(0, resolved->path.find_last_of('/') + 1) +
+        relative;
+  }
+  resolved->query = query;
+  return Serialize(*resolved);
+}
+
+}  // namespace nativescript::common::platform

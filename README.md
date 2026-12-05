@@ -55,6 +55,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+`platform::ParseUrl` is a hand-written stand-in by default. Add
+`-DNS_ADA_DIR=<folder holding ada.h and ada.cpp>` (either runtime's vendored
+ada) to run the tests against the real WHATWG parser.
+
 ## License
 
 Apache 2.0, the same as both runtimes. See [LICENSE](LICENSE).

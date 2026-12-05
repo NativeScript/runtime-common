@@ -1,6 +1,7 @@
 #ifndef NATIVESCRIPT_COMMON_PLATFORM_H_
 #define NATIVESCRIPT_COMMON_PLATFORM_H_
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -30,6 +31,21 @@ std::string NormalizeHttpModuleUrl(const std::string& input);
 
 // The WHATWG origin of an absolute http(s) URL; empty for anything else.
 std::string HttpUrlOrigin(const std::string& url);
+
+// A URL record's components, as the WHATWG URL parser serializes them.
+struct UrlParts {
+  std::string href;
+  std::string protocol;  // the scheme and ':', lowercased: "file:"
+  std::string host;      // host[:port]; empty when the URL has none
+  std::string pathname;  // percent-encoded
+  // The query without its '?'; empty for "?", nullopt when there is none.
+  std::optional<std::string> query;
+};
+
+// `input` parsed by the WHATWG URL parser (the one behind JS `new URL()`), as
+// an absolute URL when `base` is empty, otherwise against `base`. nullopt when
+// either fails to parse. Any thread.
+std::optional<UrlParts> ParseUrl(std::string_view input, std::string_view base);
 
 }  // namespace nativescript::common::platform
 
