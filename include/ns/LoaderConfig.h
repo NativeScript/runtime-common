@@ -1,6 +1,7 @@
 #ifndef NATIVESCRIPT_COMMON_LOADER_CONFIG_H_
 #define NATIVESCRIPT_COMMON_LOADER_CONFIG_H_
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,9 +47,11 @@ struct LoaderConfig {
 
 namespace platform {
 
-// Filled before the first isolate starts and left unchanged while any isolate
-// is live; a runtime may rewrite it between runs. Any thread.
-const LoaderConfig& Loader();
+// The configuration a new main runtime loads with (loader::InstallLoader).
+// Each snapshot is immutable: a runtime that changes its configuration between
+// runs publishes a new one, and isolates of an earlier run keep theirs. Any
+// thread.
+std::shared_ptr<const LoaderConfig> LoaderSnapshot();
 
 }  // namespace platform
 

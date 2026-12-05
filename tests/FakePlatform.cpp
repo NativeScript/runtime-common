@@ -1,6 +1,7 @@
 #include "FakePlatform.h"
 
 #include <cctype>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -269,7 +270,9 @@ http::ModuleTransport& HttpTransport() { return fake_platform::Transport(); }
 
 namespace nativescript::common::platform {
 
-const LoaderConfig& Loader() { return LoaderConfigStorage(); }
+std::shared_ptr<const LoaderConfig> LoaderSnapshot() {
+  return std::make_shared<const LoaderConfig>(LoaderConfigStorage());
+}
 
 std::optional<FileInfo> Stat(std::string_view logicalPath) {
   fake_platform::statCalls++;

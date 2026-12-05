@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "ns/AppFiles.h"
+#include "ns/LoaderConfig.h"
 
 // The on-disk V8 code cache: where a source's cache lives, whether it is
 // fresh, and reading and writing it. V8-free; the deferred creation queue is
@@ -56,11 +57,11 @@ std::string CodeCacheFileName(std::string_view key, CodeCacheKind kind);
 // The entry for the source at `logicalPath` as `source` describes it, whether
 // or not a cache file exists yet; nullopt when caching is off: the loader
 // config has codeCacheEnabled false or no codeCacheDir, `source` is not a
-// file, or it has no freshness token. Reads platform::Loader(), so call it on
-// the isolate thread and hand the entry to other threads.
+// file, or it has no freshness token. Any thread.
 std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
                                                 CodeCacheKind kind,
-                                                const FileInfo& source);
+                                                const FileInfo& source,
+                                                const LoaderConfig& config);
 
 // Whether entry.file holds a cache for exactly entry.source. Reads the header
 // only, never the payload or the source. Any thread.

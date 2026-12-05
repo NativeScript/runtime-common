@@ -273,8 +273,8 @@ std::string CodeCacheFileName(std::string_view key, CodeCacheKind kind) {
 
 std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
                                                 CodeCacheKind kind,
-                                                const FileInfo& source) {
-  const LoaderConfig& config = platform::Loader();
+                                                const FileInfo& source,
+                                                const LoaderConfig& config) {
   if (!config.codeCacheEnabled || config.codeCacheDir.empty() ||
       !source.isFile || source.freshnessToken.empty()) {
     return std::nullopt;

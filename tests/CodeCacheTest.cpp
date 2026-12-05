@@ -110,7 +110,8 @@ FileInfo Info(uint64_t size, const std::string& token) {
 
 CodeCacheEntry EntryFor(const std::string& path, CodeCacheKind kind,
                         const FileInfo& info) {
-  std::optional<CodeCacheEntry> entry = CodeCacheEntryFor(path, kind, info);
+  std::optional<CodeCacheEntry> entry =
+      CodeCacheEntryFor(path, kind, info, fake_platform::MutableLoaderConfig());
   if (!entry) {
     std::fprintf(stderr, "no entry for %s\n", path.c_str());
     std::exit(1);
@@ -177,20 +178,24 @@ void TestNaming() {
 void TestEntryFor() {
   const FileInfo info = Info(10, "t1");
   Configure(false, tempRoot + "/cache");
-  Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info),
+  Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info,
+                           fake_platform::MutableLoaderConfig()),
         "entry: off when disabled");
   Configure(true, "");
-  Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info),
+  Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info,
+                           fake_platform::MutableLoaderConfig()),
         "entry: off without a directory");
   Configure(true, tempRoot + "/cache");
   Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule,
-                           Info(10, "")),
+                           Info(10, ""), fake_platform::MutableLoaderConfig()),
         "entry: off without a freshness token");
   Check(!CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule,
-                           FileInfo{false, 0, "t1"}),
+                           FileInfo{false, 0, "t1"},
+                           fake_platform::MutableLoaderConfig()),
         "entry: off for a non-file");
   std::optional<CodeCacheEntry> entry =
-      CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info);
+      CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info,
+                        fake_platform::MutableLoaderConfig());
   Check(entry.has_value(), "entry: on");
   if (entry) {
     Check(entry->key == "a.mjs", "entry: relative key");

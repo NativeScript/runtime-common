@@ -31,7 +31,8 @@ void SetTraceEnabled(bool enabled);
 // Returned by platform::ReadHttpLoaderConfig() from the next read on.
 void SetConfig(const http::HttpLoaderConfig& config);
 
-// What platform::Loader() returns. Set it before the code under test runs.
+// What platform::LoaderSnapshot() copies. Set it before the code under test
+// runs.
 nativescript::common::LoaderConfig& MutableLoaderConfig();
 
 // The app files platform::Stat and platform::ReadFile serve, by logical path.

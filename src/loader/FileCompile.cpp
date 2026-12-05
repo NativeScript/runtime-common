@@ -8,6 +8,7 @@
 #include "ns/JsError.h"
 #include "ns/LoaderConfig.h"
 #include "ns/loader/CodeCacheQueue.h"
+#include "ns/loader/LoaderState.h"
 
 namespace nativescript::common::loader {
 
@@ -64,13 +65,14 @@ PreparedSource Prepare(v8::Isolate* isolate, const std::string& logicalPath,
   }
   prepared.origin =
       NewString(isolate, scriptOrigin, originFailure + logicalPath);
-  prepared.cache = CodeCacheEntryFor(logicalPath, kind, *info);
+  const LoaderConfig& config = LoaderConfigFor(isolate);
+  prepared.cache = CodeCacheEntryFor(logicalPath, kind, *info, config);
   if (prepared.cache) {
     std::optional<CodeCacheBytes> bytes = LoadCodeCache(*prepared.cache);
     // The cache matches the Stat taken before the read. Only a debug build
     // pays a second Stat to confirm the bytes read still match it; V8 checks
     // a cache against the source's length alone.
-    if (bytes && (!platform::Loader().isDebug ||
+    if (bytes && (!config.isDebug ||
                   SourceUnchanged(logicalPath, prepared.cache->source))) {
       prepared.cached = ToCachedData(std::move(*bytes));
     }
