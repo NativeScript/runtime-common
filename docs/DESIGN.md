@@ -793,29 +793,29 @@ twice in place.
 
 | Side | Bug | Where | Fixed by |
 |---|---|---|---|
-| Android | When the pumped graph wait reports termination it returns `*done`, so a walk that finished still counts as success and the caller goes on to instantiate. The agreed rule is that termination outranks settlement. Its two callers (`ModuleInternal.cpp:1478, 1555`) re-check only `IsExecutionTerminating()`, not the loop's flag, and then return empty without throwing | `ModuleInternalCallbacks.cpp:3002` | step 3/6: one shared `PumpUntil` caller |
-| Android | When the top-level-await pump reports termination, `EvaluateModuleGraph` returns empty without throwing, and `LoadESModule` ignores that and returns the namespace; its CJS caller then caches the module | `ModuleInternal.cpp:1357-1361`, `1628-1630` | step 7 |
-| Android | The entry `Load` discards an empty `LoadESModule` result silently | `ModuleInternal.cpp:605` | step 7 |
 | Android | The sync HTTP fallback has no total-wait bound. The core passes `waitBound`, but the transport cannot cancel an attempt, so a trickling body can hold the JS thread | `HttpLoader.cpp` transport | in place: OkHttp `callTimeout` or a watchdog calling `Call.cancel()` / `disconnect()` (D7) |
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4: hashed cache names in the core |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3797` | step 6 |
-| iOS | The top-level-await evaluation deadline is wall-clock (`NSDate`) | `ModuleInternal.mm:1371` | step 3 |
-| iOS | The boot backstop deadline is wall-clock (`CFAbsoluteTime`) | `NativeScript.mm:155-156` | step 3 |
 | iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4: `ReadFile` is all-or-nothing and the caller throws |
 
 **Fixed**
 
 | Side | Bug | Fixed in |
 |---|---|---|
-| Android | `LoadESModule` returned the namespace after the graph-walk pump reported termination (the top-level-await path is still open, above) | `main`: returns empty (`ModuleInternal.cpp:1479, 1557`) |
+| Android | `LoadESModule` returned the namespace after the graph-walk pump reported termination | `main`: returns empty (`ModuleInternal.cpp:1479, 1557`) |
 | Android | URL `hash` accessor registered twice | android#2180 |
 | iOS | `ReadModule` ignored `read()`'s result, so a short read compiled uninitialized bytes | ios#626 |
 | Android | `~/x` built `app//x` | `main` (`ModuleInternal.cpp:698`) |
 | iOS | Wrote ES-module code caches in Debug builds; never republished a rejected cache | #622 |
 | iOS | Graph-walk and HTTP fetch deadlines used wall-clock `CFAbsoluteTime` | iOS #625 (`steady_clock`) |
 | both | The remote-module gate and allowlist were not re-checked after a redirect | core #2, adopted by iOS #625 and Android #2179 |
+| Android | The pumped graph wait returned `*done` on termination, and its callers returned empty without throwing | android#2179 |
+| Android | A terminated top-level-await pump let `LoadESModule` return the namespace | android#2179 |
+| Android | The entry `Load` discarded an empty `LoadESModule` result | android#2179 |
+| iOS | The top-level-await deadline was wall-clock (`NSDate`) | ios#625 (`Loop::PumpUntil`) |
+| iOS | The boot backstop deadline was wall-clock (`CFAbsoluteTime`) | ios#625 (`Loop::PumpUntil`) |
 
 ---
 
@@ -886,6 +886,16 @@ These are cheap and catch most port-style regressions without a device.
    - `LoadESModule`, the evaluation entry for require(esm).
 
    Name them in a `transitional.h` so they are deleted on purpose.
+
+   Open before the core posts work that outlives a call:
+   - `platform::IsRuntimeAlive(isolate)` needs a key that is safe after the
+     isolate is disposed. Reading its data slot then is a use-after-free,
+     and a registry keyed by isolate address breaks when V8 reuses the
+     address. A gate id, or a liveness token the posted work holds, avoids
+     both.
+   - `platform::Loader()` may be rewritten by iOS `restartWithConfig` while
+     workers of the previous run are still alive. Each isolate should copy
+     the values it needs when it starts, as the loader vocabulary already is.
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
