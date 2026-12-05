@@ -1,6 +1,6 @@
 #include "ns/Base64.h"
 
-namespace ns::base64 {
+namespace nativescript::common::base64 {
 
 namespace {
 
@@ -106,4 +106,4 @@ std::optional<std::vector<uint8_t>> ForgivingDecode(const uint8_t* data,
   return out;
 }
 
-}  // namespace ns::base64
+}  // namespace nativescript::common::base64

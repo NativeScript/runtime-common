@@ -16,12 +16,12 @@ void Check(bool ok, const char* what, const std::string& input) {
 }
 
 std::string Encode(const std::string& in) {
-  return ns::base64::Encode(reinterpret_cast<const uint8_t*>(in.data()),
-                            in.size());
+  return nativescript::common::base64::Encode(
+      reinterpret_cast<const uint8_t*>(in.data()), in.size());
 }
 
 std::optional<std::string> Decode(const std::string& in) {
-  auto out = ns::base64::ForgivingDecode(
+  auto out = nativescript::common::base64::ForgivingDecode(
       reinterpret_cast<const uint8_t*>(in.data()), in.size());
   if (!out) {
     return std::nullopt;
