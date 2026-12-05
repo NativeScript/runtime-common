@@ -9,10 +9,11 @@
 #include <utility>
 #include <vector>
 
+#include "ns/LoaderConfig.h"
 #include "ns/http/ModuleTransport.h"
 
 // The host tests' stand-in for a runtime's platform functions (ns/Platform.h,
-// ns/http/ModuleTransport.h).
+// ns/AppFiles.h, ns/LoaderConfig.h, ns/http/ModuleTransport.h).
 namespace fake_platform {
 
 namespace http = nativescript::common::http;
@@ -29,6 +30,17 @@ void SetTraceEnabled(bool enabled);
 
 // Returned by platform::ReadHttpLoaderConfig() from the next read on.
 void SetConfig(const http::HttpLoaderConfig& config);
+
+// What platform::Loader() returns. Set it before the code under test runs.
+nativescript::common::LoaderConfig& MutableLoaderConfig();
+
+// The app files platform::Stat and platform::ReadFile serve, by logical path.
+// A file set unreadable stats normally and fails every read.
+void SetFile(const std::string& path, std::string contents,
+             std::string freshnessToken, bool readable = true);
+void RemoveFile(const std::string& path);
+void ClearFiles();
+extern std::atomic<int> statCalls;
 
 class FakeTransport : public http::ModuleTransport {
  public:

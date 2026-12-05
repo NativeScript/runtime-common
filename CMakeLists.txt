@@ -36,6 +36,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/http/ModuleFetch.cpp
         src/http/ModuleResponse.cpp
         src/http/RemoteModuleAllowlist.cpp
+        src/loader/CodeCache.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -44,6 +45,8 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/JsError.cpp
         src/Loop.cpp
         src/V8Helpers.cpp
+        src/loader/CodeCacheQueue.cpp
+        src/loader/FileCompile.cpp
 )
 
 # Written to the stricter of the two runtimes, so code that builds here builds
@@ -90,6 +93,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
     # link; tests/FakePlatform.cpp stands in for a runtime's.
     set(NS_RUNTIME_COMMON_TESTS
             Base64Test
+            CodeCacheTest
             FoundationTest
             HttpFetchTest
             HttpPolicyTest

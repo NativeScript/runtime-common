@@ -5,9 +5,11 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "ns/AppFiles.h"
 #include "ns/LoaderConfig.h"
 #include "ns/Platform.h"
 #include "ns/Thread.h"
@@ -37,6 +39,22 @@ nativescript::common::http::HttpLoaderConfig& Config() {
   return *config;
 }
 
+struct FakeFile {
+  std::string contents;
+  std::string freshnessToken;
+  bool readable = true;
+};
+
+std::unordered_map<std::string, FakeFile>& Files() {
+  static auto* files = new std::unordered_map<std::string, FakeFile>();
+  return *files;
+}
+
+nativescript::common::LoaderConfig& LoaderConfigStorage() {
+  static auto* config = new nativescript::common::LoaderConfig();
+  return *config;
+}
+
 bool StartsWith(const std::string& s, const char* prefix) {
   return s.rfind(prefix, 0) == 0;
 }
@@ -47,6 +65,28 @@ namespace fake_platform {
 
 std::atomic<int> threadPriorityCalls{0};
 std::atomic<int> runJobCalls{0};
+std::atomic<int> statCalls{0};
+
+nativescript::common::LoaderConfig& MutableLoaderConfig() {
+  return LoaderConfigStorage();
+}
+
+void SetFile(const std::string& path, std::string contents,
+             std::string freshnessToken, bool readable) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Files()[path] =
+      FakeFile{std::move(contents), std::move(freshnessToken), readable};
+}
+
+void RemoveFile(const std::string& path) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Files().erase(path);
+}
+
+void ClearFiles() {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Files().clear();
+}
 
 std::vector<std::string> LoggedMessages() {
   std::lock_guard<std::mutex> lock(Mutex());
@@ -229,9 +269,26 @@ http::ModuleTransport& HttpTransport() { return fake_platform::Transport(); }
 
 namespace nativescript::common::platform {
 
-const LoaderConfig& Loader() {
-  static auto* config = new LoaderConfig();
-  return *config;
+const LoaderConfig& Loader() { return LoaderConfigStorage(); }
+
+std::optional<FileInfo> Stat(std::string_view logicalPath) {
+  fake_platform::statCalls++;
+  std::lock_guard<std::mutex> lock(Mutex());
+  auto it = Files().find(std::string(logicalPath));
+  if (it == Files().end()) {
+    return std::nullopt;
+  }
+  return FileInfo{true, it->second.contents.size(), it->second.freshnessToken};
+}
+
+bool ReadFile(std::string_view logicalPath, std::string& out) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  auto it = Files().find(std::string(logicalPath));
+  if (it == Files().end() || !it->second.readable) {
+    return false;
+  }
+  out = it->second.contents;
+  return true;
 }
 
 void ApplyThreadPriority(ThreadPriority) {
