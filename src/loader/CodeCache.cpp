@@ -8,6 +8,7 @@
 #include <climits>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -97,22 +98,25 @@ bool IsDirectory(const std::string& path) {
   return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-// mkdir -p. Another thread or process may create a component concurrently.
+// mkdir -p, creating only the missing tail: an app may not be allowed to
+// mkdir, or even stat, the ancestors it was given. Another thread or process
+// may create a component concurrently.
 bool MakeDirectories(const std::string& dir) {
-  if (dir.empty() || IsDirectory(dir)) {
+  if (dir.empty() || mkdir(dir.c_str(), 0700) == 0) {
     return true;
   }
-  for (size_t slash = dir.find('/', 1); slash != std::string::npos;
-       slash = dir.find('/', slash + 1)) {
-    const std::string prefix = dir.substr(0, slash);
-    if (mkdir(prefix.c_str(), 0700) != 0 && errno != EEXIST) {
-      return false;
-    }
+  if (errno == EEXIST) {
+    return IsDirectory(dir);
   }
-  if (mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+  if (errno != ENOENT) {
     return false;
   }
-  return IsDirectory(dir);
+  const size_t slash = dir.rfind('/');
+  if (slash == std::string::npos || slash == 0 ||
+      !MakeDirectories(dir.substr(0, slash))) {
+    return false;
+  }
+  return (mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST) && IsDirectory(dir);
 }
 
 // The open cache file positioned at its payload, or -1 when it is not a cache
