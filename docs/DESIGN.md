@@ -1503,6 +1503,10 @@ These are cheap and catch most port-style regressions without a device.
        `appRoot` `/data/app`, `/data/appx/y.mjs` is not under it and is
        looked up as `/data/app/data/appx/y.mjs`. Android's raw string
        prefix used it as is.
+     - A `file:///app/x` specifier names `<appRoot>/x` only. iOS also tried
+       `<appRoot>/app/x`, a leftover of reading every `file://` URL as
+       app-relative, which A3 retires. Decided 2026-12-05: it stays
+       dropped.
      - An http(s) importer can now reach an `app:` URL as well as a `file:`
        one, because A10 says `app:///` always resolves.
      - Probes: as written, `.mjs`, `.js`, `/index.mjs`, `/index.js`. A
