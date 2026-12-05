@@ -1063,23 +1063,25 @@ These are cheap and catch most port-style regressions without a device.
      evaluating, because such an entry is neither reused nor removed. This
      is from reading the code, not a reproduction.
 
-   **6.3 Vocabulary, import maps and the resolver.** Policy is V8-free; the
-   JSON parse is in a V8 file.
+   **6.3 Vocabulary, import maps and the resolver.** Built (see "Built: 6.3"
+   below). Policy is V8-free; the JSON parse is in a V8 file.
    - Core API:
      - `LoaderVocabulary`;
      - `ParseImportMap` through `v8::JSON::Parse`, validated in full before
        install;
-     - `LookupImportMap(vocabulary, spec, referrerPath)`, which takes the
-       vocabulary explicitly (Android's shape);
+     - `LookupImportMap(map, spec, referrerPath)`, which takes the map
+       explicitly (Android's shape);
      - `CaptureLoaderVocabulary` and `InstallLoaderVocabulary`, which
        `Worker.mm` and `WorkerWrapper` call;
-     - `ResolveSpecifier(spec, referrerKey, ImportMapLookup)`, returning
+     - `ResolveSpecifier(spec, referrer, vocabulary, config,
+       ImportMapLookup)`, returning
        `ModuleResolution` with `kBuiltin`, `kHttp`, `kFile`, `kBlob` or
        `kUnresolved`. It probes files only, through `platform::Stat`, and
        builds the same `attempted` text, which the tests pin.
    - Platform:
-     - `platform::IsBuiltinModuleSpecifier(spec)`. Each runtime keeps its
-       `NsBuiltinModules` rows;
+     - none for builtins: `IsBuiltinModuleSpecifier(spec)` is a core prefix
+       check, since both runtimes' scheme tests are the same. Each runtime
+       keeps its `NsBuiltinModules` rows;
      - the ada-backed helpers the resolver calls, `ParseModuleUrl`
        (authority as written) and `BlobStoreUrl`. They move from `ModuleUrl`
        to platform functions beside `NormalizeHttpModuleUrl` until Q12.
@@ -1396,18 +1398,19 @@ These are cheap and catch most port-style regressions without a device.
      - Reads: `FindRegisteredModule`, `IsModuleRegistered`,
        `RegisteredModuleCount`, `FindKeyForModule`, `ModuleFilePathForKey`
        and `GetLoadedModuleUrls`.
-     - `RegistryKeyFor(isolate, keyOrUrl, vocabulary)` is
-       `CanonicalizeModuleKey` under the isolate's config, except that a
-       registered file module's key is kept as it is (Q6).
-     - `RemoveModuleFromRegistry(isolate, keyOrUrl, vocabulary)` returns
-       the key it removed.
-     - `InvalidateModules(isolate, urls, vocabulary, beforeRemove)`: each
-       key once, `beforeRemove(key)` just before it goes.
+     - `RegistryKeyFor(isolate, keyOrUrl)` is `CanonicalizeModuleKey`
+       under the isolate's config, except that a registered file module's
+       key is kept as it is (Q6), and a legacy origin that reads back
+       verbatim as a registered key names it (Q1).
+     - `RemoveModuleFromRegistry(isolate, keyOrUrl)` returns the key it
+       removed.
+     - `InvalidateModules(isolate, urls, beforeRemove)`: each key once,
+       `beforeRemove(key)` just before it goes.
      - `FindRequireFacade` and `AddRequireFacade`: the facade table moves
        now, because it has to empty as the registry does. Building a facade
        stays local until 6.6.
-     - The vocabulary is a parameter until 6.3 moves it into the loader
-       state.
+     - 6.3 moved the vocabulary into the loader state, and these functions
+       lost their vocabulary parameter.
    - **Still local, reached through the API above:**
      - Superseding a file job on removal. The runtime's
        `RemoveModuleFromRegistry` wrapper marks the job for the key the core
@@ -1426,6 +1429,86 @@ These are cheap and catch most port-style regressions without a device.
      (`src/loader/ModuleRegistry.cpp`, `LoaderState.cpp`) is only
      syntax-checked, against iOS's and Android's V8 headers, until a runtime
      adopts it.
+   **Built: 6.3.**
+   - **Vocabulary** (`ns/loader/ImportMap.h`, `ns/loader/LoaderState.h`):
+     - `LoaderVocabulary` (import map, canonicalization config and whether
+       one was supplied, volatile patterns) lives in the core
+       `ModuleLoaderState`.
+     - `CaptureLoaderVocabulary(parent)` and
+       `InstallLoaderVocabulary(worker, copy)` replace the runtimes' worker
+       inheritance.
+     - `InstallImportMap`, `SetVolatilePatterns`,
+       `SetCanonicalizationConfig`, `CanonicalizationConfigFor`,
+       `IsVolatileModuleUrl` and `VocabularyFor` are the per-isolate
+       accessors. `InstallImportMap` fails with "the isolate is shutting
+       down" once the state is gone.
+   - **Import maps:**
+     - `ParseImportMap(isolate, json, out, error)` is Android's parser over
+       `v8::JSON::Parse`, with its error texts, in the isolate's current
+       context, which must be entered. It reads own keys only and installs
+       nothing. It reads an index-like key ("404") as the string it is in
+       the JSON. Android's parser kept it a number and rejected it as "every
+       key must be a string"; iOS accepted it.
+     - `AddImportMapEntry`, `ImportMapScopePrefix` (Q9), `FinishImportMap`
+       and `LookupImportMap` are V8-free. A map built by hand needs
+       `FinishImportMap` before its first lookup, or its prefix keys never
+       match.
+     - A section keeps its exact keys in a hash map with transparent lookup
+       and its '/'-terminated keys in a vector, longest first. A lookup
+       allocates only on a hit, and scans only the prefix keys.
+     - Scopes are sorted most specific first, and every matching scope is
+       tried before "imports".
+   - **Resolver** (`ns/loader/Resolver.h`):
+     - `ResolveSpecifier(spec, {key, path}, vocabulary, config, lookup)` is
+       V8-free. `ResolveModuleSpecifier(isolate, spec, referrerKey, lookup)`
+       reads the referrer's recorded file from the registry.
+     - The order: builtins; the import map (unless `kSkip`), whose target
+       may be a builtin (A9); `blob:` as `kBlob` (A9); an http(s)
+       importer's browser rules; http(s) URLs; `file:` and `app:` URLs
+       through `FileUrlToPath` (A3, A10, Q3, Q10); then paths: relative
+       (lexical join, A1), `~/`, root-absolute (Q7, then without `/app`),
+       and bare names under `appRoot`. A specifier that is empty before
+       its query or fragment resolves to nothing (Q8).
+     - Q7's "already under `appRoot`" is a path-segment test: with
+       `appRoot` `/data/app`, `/data/appx/y.mjs` is not under it and is
+       looked up as `/data/app/data/appx/y.mjs`. Android's raw string
+       prefix used it as is.
+     - An http(s) importer can now reach an `app:` URL as well as a `file:`
+       one, because A10 says `app:///` always resolves.
+     - Probes: as written, `.mjs`, `.js`, `/index.mjs`, `/index.js`. A
+       candidate that already ends in `.mjs` or `.js` is not probed a
+       second time with that extension.
+     - Platform: `ParseModuleUrl` (authority as written) and `BlobStoreUrl`.
+       `tests/AdaUrl.cpp` is their reference implementation.
+   - **Allocations per resolve,** measured with ada and tracing off against
+     a realistic app root (`tests/ResolverTest.cpp` prints them; the
+     platform's `Stat` is not counted):
+     - a relative or bare file hit: 2, the candidate, which becomes
+       `path`, and `key`;
+     - each probe past the first: 1 more in total, since every extension
+       and index probe shares one buffer;
+     - an import-map hit: the target string as well;
+     - a specifier longer than the short-string buffer: 1 more, for
+       `ModuleResolution::specifier`;
+     - a query (`?t=…`): 1 more for `query`. `ModuleQuery` returns the text
+       as written when the parser would copy it unchanged, and parses only
+       when a byte needs encoding or stripping;
+     - an http(s) URL, or a relative specifier from an http(s) importer: 3,
+       most of them in the URL parser;
+     - a `file:` URL: 7, most of them in `FileUrlToPath`'s parse and
+       decode;
+     - a builtin: none.
+   - **Host tests:** `tests/ImportMapTest.cpp` pins entry validation and
+     its errors, scope prefixes and lookup precedence.
+     `tests/ResolverTest.cpp` pins every branch above against fake files,
+     including the `attempted` and blocked texts. `ParseImportMap` is only
+     syntax-checked, like the other V8 files.
+   - **Deviations from the plan:** `IsBuiltinModuleSpecifier` is in the
+     core, not the platform. The import map's JSON errors now come from V8
+     on iOS too (the plan's `v8::JSON::Parse`), so iOS's detail text
+     changes, and a lone surrogate in a key or target is rejected as "must
+     be a string", as on Android. `ParseModuleUrl`'s authority-as-written
+     branch is ported from iOS but no host test reaches it.
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
