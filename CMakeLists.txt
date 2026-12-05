@@ -31,6 +31,7 @@ set_property(DIRECTORY PROPERTY INCLUDE_DIRECTORIES "")
 set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/Base64.cpp
         src/IsolateStateBag.cpp
+        src/RuntimeLiveness.cpp
         src/Thread.cpp
         src/Trace.cpp
         src/Utf8.cpp
@@ -41,6 +42,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/http/ModuleResponse.cpp
         src/http/RemoteModuleAllowlist.cpp
         src/loader/CodeCache.cpp
+        src/loader/CompilePool.cpp
         src/loader/ImportMap.cpp
         src/loader/ModuleIdentity.cpp
         src/loader/Resolver.cpp
@@ -104,6 +106,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
     set(NS_RUNTIME_COMMON_TESTS
             Base64Test
             CodeCacheTest
+            CompilePoolTest
             FoundationTest
             HttpFetchTest
             HttpPolicyTest

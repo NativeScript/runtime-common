@@ -3,6 +3,7 @@
 
 #include <v8.h>
 
+#include "ns/RuntimeLiveness.h"
 #include "ns/loader/CodeCache.h"
 
 // Deferred code-cache creation, one queue per isolate.
@@ -24,8 +25,13 @@ void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::UnboundScript> script,
                     CodeCacheEntry entry);
 
 // The app moved to the background, where the deferred tasks may never run:
-// creates every cache queued for `isolate` in one event-loop task. The
-// platform calls it for each runtime it wants flushed. Any thread.
+// creates every cache queued for the runtime in one event-loop task. The
+// platform calls it for each runtime it wants flushed, with the token it took
+// from loader::LivenessFor on the isolate's thread. Any thread.
+void NotifyAppBackgrounded(RuntimeLiveness& liveness);
+
+// The same through the isolate, for a caller that keeps the runtime alive
+// across the call (its own thread, or a pin on its teardown). Any thread.
 void NotifyAppBackgrounded(v8::Isolate* isolate);
 
 }  // namespace nativescript::common::loader
