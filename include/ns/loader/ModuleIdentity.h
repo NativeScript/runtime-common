@@ -107,7 +107,7 @@ std::optional<std::string> OriginToPath(std::string_view origin,
 // by the URL parser: app:/// URLs, appRootOrigin and virtualFileRoots name
 // paths under appRoot, and any other file: URL names its absolute path.
 // nullopt for another scheme, a URL the parser rejects, a host other than
-// localhost, and an encoded '/' or NUL in the path.
+// localhost, and an encoded '/', '\\' or NUL in the path.
 std::optional<std::string> FileUrlToPath(std::string_view url,
                                          const LoaderConfig& config);
 

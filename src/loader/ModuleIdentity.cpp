@@ -94,10 +94,20 @@ int HexValue(char c) {
   return -1;
 }
 
+enum class Escapes {
+  // A URL from outside the runtime: an encoded '/' or '\\' would be a
+  // separator the URL did not spell, so it names no path (Node's ESM resolver
+  // rejects both too).
+  kNoSeparators,
+  // An origin the runtime wrote, which encodes a '\\' in a file name.
+  kAnyButNul,
+};
+
 // A '%' not followed by two hex digits stays as it is, as in the URL
-// standard's percent-decode. nullopt when the result would hold a '/' that
-// was not one in the URL, or a NUL.
-std::optional<std::string> DecodePath(std::string_view pathname) {
+// standard's percent-decode. nullopt when the result would hold a NUL, which
+// no path API can open, or a separator `escapes` refuses.
+std::optional<std::string> DecodePath(std::string_view pathname,
+                                      Escapes escapes) {
   std::string out;
   out.reserve(pathname.size());
   for (size_t i = 0; i < pathname.size(); i++) {
@@ -106,7 +116,8 @@ std::optional<std::string> DecodePath(std::string_view pathname) {
       const int lo = HexValue(pathname[i + 2]);
       if (hi >= 0 && lo >= 0) {
         const char c = static_cast<char>(hi * 16 + lo);
-        if (c == '/' || c == '\0') {
+        if (c == '\0' || c == '/' ||
+            (c == '\\' && escapes == Escapes::kNoSeparators)) {
           return std::nullopt;
         }
         out += c;
@@ -120,11 +131,12 @@ std::optional<std::string> DecodePath(std::string_view pathname) {
 }
 
 // The decoded path of a file: or app: URL with an empty host.
-std::optional<std::string> ParsedPath(const platform::UrlParts& url) {
+std::optional<std::string> ParsedPath(const platform::UrlParts& url,
+                                      Escapes escapes) {
   if (!url.host.empty()) {
     return std::nullopt;
   }
-  return DecodePath(url.pathname);
+  return DecodePath(url.pathname, escapes);
 }
 
 std::string DirName(std::string_view path) {
@@ -182,7 +194,8 @@ std::optional<std::string> PathBelowAppRootOrigin(std::string_view origin,
     }
     below = *rest;
   }
-  const std::optional<std::string> decoded = DecodePath(below);
+  const std::optional<std::string> decoded =
+      DecodePath(below, Escapes::kAnyButNul);
   if (!decoded) {
     return std::nullopt;
   }
@@ -420,7 +433,7 @@ std::optional<std::string> OriginToPath(std::string_view origin,
     if (!app && url->protocol != "file:") {
       return std::nullopt;
     }
-    path = ParsedPath(*url);
+    path = ParsedPath(*url, Escapes::kAnyButNul);
     if (!path) {
       return std::nullopt;
     }
@@ -447,7 +460,8 @@ std::optional<std::string> FileUrlToPath(std::string_view url,
   if (!app && parsed->protocol != "file:") {
     return std::nullopt;
   }
-  const std::optional<std::string> path = ParsedPath(*parsed);
+  const std::optional<std::string> path =
+      ParsedPath(*parsed, Escapes::kNoSeparators);
   if (!path) {
     return std::nullopt;
   }

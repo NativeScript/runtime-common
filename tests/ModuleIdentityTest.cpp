@@ -112,7 +112,7 @@ void TestSchemesAndQueries() {
       {"/x?a/../b", "?a/../b"},
       {"file:///x.mjs?v=1", "?v=1"},
       // The parser rejects a file URL with a port; the written query still
-      // keeps two imports apart (Q4, provisional).
+      // keeps two imports apart (Q4).
       {"//host:9/x.mjs?v=1#f", "?v=1"},
       {"//host:9/x.mjs#f?v=1", ""},
   };
@@ -143,14 +143,14 @@ void TestCanonicalizeModuleKey() {
       {&ios, "a_b:c/d", "a_b:c/d"},
       // A2: the URL parser reads file: keys, so '#' starts the fragment and
       // escapes are decoded.
-      // Q18 (provisional): a virtual root names the app root, as it does in
+      // Q18: a virtual root names the app root, as it does in
       // the resolver.
       {&ios, "file:///app/x.mjs?v=1#h", "/b/App.app/app/x.mjs?v=1"},
       {&ios, "file:///app/a%20b.mjs", "/b/App.app/app/a b.mjs"},
       {&ios, "file:///app/a#b/x.mjs", "/b/App.app/app/a"},
       // A3: an absolute file: path names that file.
       {&ios, "file:///etc/x.mjs", "/etc/x.mjs"},
-      // Q3 (provisional): a host names no path, so the key stays verbatim.
+      // Q3: a host names no path, so the key stays verbatim.
       {&ios, "file://host/x.mjs", "file://host/x.mjs"},
       // A10: app:/// always names the app root.
       {&ios, "app:///sub/x.mjs?v=1", "/b/App.app/app/sub/x.mjs?v=1"},
@@ -290,9 +290,12 @@ void TestRoundTrip() {
         if (!config.legacyOrigins) {
           const ImportMetaStrings meta =
               ImportMetaFor(path + "?v=1", path, config);
-          Expect(FileUrlToPath(meta.url, config), path,
-                 "FileUrlToPath(import.meta.url) is import.meta.filename for " +
-                     name);
+          // Q3: an encoded '\\' names no path, as in Node, so such a file
+          // cannot be imported through its own import.meta.url.
+          const bool backslash = name.find('\\') != std::string::npos;
+          Expect(FileUrlToPath(meta.url, config),
+                 backslash ? std::nullopt : std::optional<std::string>(path),
+                 "FileUrlToPath(import.meta.url) for " + name);
         }
       }
     }
@@ -309,7 +312,7 @@ void TestLegacyOriginToPath() {
   };
   const std::vector<Case> cases = {
       {&ios, "file:///app/sub/x.mjs?v=1", "/b/App.app/app/sub/x.mjs"},
-      // Q1 (provisional): an origin the runtime wrote is read verbatim.
+      // Q1: an origin the runtime wrote is read verbatim.
       {&ios, "file:///app/a#b.mjs", "/b/App.app/app/a#b.mjs"},
       {&ios, "file:///app/a%20b.mjs", "/b/App.app/app/a%20b.mjs"},
       {&ios, "file:///app", "/b/App.app/app"},
@@ -350,10 +353,13 @@ void TestFileUrlToPath() {
       {&ios, "app:///x.mjs", "/b/App.app/app/x.mjs"},
       {&ios, "http://h/x.mjs", std::nullopt},
       {&ios, "node:fs", std::nullopt},
-      // Q3 (provisional): Node's fileURLToPath rejects these too.
+      // Q3: Node's ESM resolver rejects a host, %2F and %5C; NUL is refused
+      // as well, since no path API can open it.
       {&ios, "file://host/x.mjs", std::nullopt},
       {&ios, "file:///a%2Fb", std::nullopt},
       {&ios, "file:///a%2fb", std::nullopt},
+      {&ios, "file:///a%5Cb", std::nullopt},
+      {&ios, "file:///a%5cb", std::nullopt},
       {&ios, "file:///a%00b", std::nullopt},
       {&ios, "app://host/x.mjs", std::nullopt},
       {&android, "file:///android_asset/app/x.mjs",
