@@ -839,8 +839,8 @@ using the core's flags, for the pure parts:
 
 These are cheap and catch most port-style regressions without a device.
 
-0. **Fix the §8 bugs in place**, one small PR per side, after confirming each
-   "reported" item. No dependency on anything else.
+0. **Fix the §8 bugs marked "in place"**, one small PR per side. The others
+   go away with the step named in their row.
 1. **Plumbing, proven on leaves.**
    - Create the core repo and wire both builds: an Android CMake subproject and
      an iOS static-lib target.
