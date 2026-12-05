@@ -99,9 +99,10 @@ class RegistryTable {
 
   size_t Size() const { return entries_.size(); }
 
-  // The only write. The module that held `key` before leaves the index and
-  // loses its facades, even when it is `module` itself. `filePath` is the
-  // file a file module was read from; empty for any other module.
+  // The only write. The module that held `key` before leaves the index under
+  // `key`, and loses its facades unless another key still holds it, even
+  // when it is `module` itself. `filePath` is the file a file module was
+  // read from; empty for any other module.
   void Set(Env env, const std::string& key, const Ref& module,
            std::string filePath) {
     auto it = entries_.find(key);
@@ -221,8 +222,8 @@ class RegistryTable {
     return Ref();
   }
 
-  // Caches `facade` for `target` until `target` stops being the module
-  // registered under its key.
+  // Caches `facade` for `target` until a key that holds `target` is removed
+  // or registered again (even with `target`) while no other key holds it.
   void AddFacade(Env env, const Ref& target, const Ref& facade) {
     if (Traits::IsEmpty(target)) {
       return;
@@ -271,22 +272,39 @@ class RegistryTable {
   }
 
   // Must run while `entry` still holds the outgoing module: its hash is
-  // unrecoverable once the handle is gone.
+  // unrecoverable once the handle is gone. The module keeps its facades
+  // while another key still holds it.
   void Unindex(Env env, const std::string& key, const Entry& entry) {
     if (Traits::IsStoredEmpty(entry.module)) {
       return;
     }
     const int hash = Traits::StoredHash(env, entry.module);
-    DropFacades(entry.module, hash);
     auto bucket = keysByHash_.find(hash);
-    if (bucket == keysByHash_.end()) {
-      return;
+    if (bucket != keysByHash_.end()) {
+      std::vector<std::string>& keys = bucket->second;
+      keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
+      if (HeldUnderAnyOf(keys, entry.module)) {
+        return;
+      }
+      if (keys.empty()) {
+        keysByHash_.erase(bucket);
+      }
     }
-    std::vector<std::string>& keys = bucket->second;
-    keys.erase(std::remove(keys.begin(), keys.end(), key), keys.end());
-    if (keys.empty()) {
-      keysByHash_.erase(bucket);
+    DropFacades(entry.module, hash);
+  }
+
+  // Whether one of `keys` (an index bucket, whose hashes collide) holds
+  // `module`.
+  bool HeldUnderAnyOf(const std::vector<std::string>& keys,
+                      const Stored& module) const {
+    for (const std::string& key : keys) {
+      auto entry = entries_.find(key);
+      if (entry != entries_.end() &&
+          Traits::SameStored(entry->second.module, module)) {
+        return true;
+      }
     }
+    return false;
   }
 
   void DropFacades(const Stored& target, int hash) {

@@ -24,10 +24,10 @@ bool IsModuleRegistered(v8::Isolate* isolate, const std::string& key);
 size_t RegisteredModuleCount(v8::Isolate* isolate);
 
 // The only way to register a module. The module that held `key` before leaves
-// the module -> key index and loses its require(esm) facades, even when it is
-// `module` itself. `filePath` is the file a file module was read from: a key
-// is that path plus a query, and the path may itself contain '?'. Empty for
-// any other module.
+// the module -> key index under `key`, and loses its require(esm) facades
+// unless another key still holds it, even when it is `module` itself.
+// `filePath` is the file a file module was read from: a key is that path plus a
+// query, and the path may itself contain '?'. Empty for any other module.
 void SetRegisteredModule(v8::Isolate* isolate, const std::string& key,
                          v8::Local<v8::Module> module,
                          std::string filePath = std::string());
@@ -39,8 +39,9 @@ void SetRegisteredModule(v8::Isolate* isolate, const std::string& key,
 // that key.
 std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl);
 
-// Drops the module RegistryKeyFor(keyOrUrl) names, with its index entry and
-// facades. Returns that key, whether or not a module was registered there.
+// Drops the module RegistryKeyFor(keyOrUrl) names, with its index entry, and
+// its facades when no other key holds it. Returns that key, whether or not a
+// module was registered there.
 std::string RemoveModuleFromRegistry(v8::Isolate* isolate,
                                      const std::string& keyOrUrl);
 
@@ -68,8 +69,8 @@ void InvalidateModules(
 v8::Local<v8::Module> FindRequireFacade(v8::Isolate* isolate,
                                         v8::Local<v8::Module> target);
 
-// Caches `facade` for `target` until `target` stops being the module
-// registered under its key.
+// Caches `facade` for `target` until a key that holds `target` is removed
+// or registered again (even with `target`) while no other key holds it.
 void AddRequireFacade(v8::Isolate* isolate, v8::Local<v8::Module> target,
                       v8::Local<v8::Module> facade);
 

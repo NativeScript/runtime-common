@@ -152,6 +152,29 @@ void TestWritePath() {
   Check(liveHandles == 0, "every handle released");
 }
 
+// A module keeps its facades while any key still holds it.
+void TestFacadesFollowTheLastKey() {
+  // a and b collide, so their keys share an index bucket.
+  FakeModule a{7}, b{7}, c{9}, facade{100};
+  Table table;
+  table.Set(kEnv, "/r/a.mjs", &a, "");
+  table.Set(kEnv, "/r/b1.mjs", &b, "");
+  table.Set(kEnv, "/r/b2.mjs", &b, "");
+  table.AddFacade(kEnv, &b, &facade);
+
+  Check(table.Erase(kEnv, "/r/b1.mjs"), "erase b's first key");
+  Check(table.FindFacade(kEnv, &b) == &facade,
+        "b keeps its facade under its second key");
+  table.Set(kEnv, "/r/b1.mjs", &b, "");
+  table.Set(kEnv, "/r/b2.mjs", &c, "");
+  Check(table.FindFacade(kEnv, &b) == &facade,
+        "b keeps its facade when one key is replaced");
+  Check(table.Erase(kEnv, "/r/b1.mjs"), "erase b's last key");
+  Check(table.FindFacade(kEnv, &b) == nullptr,
+        "b loses its facade with its last key, though a shares its bucket");
+  Check(table.FacadeCount() == 0, "facade released");
+}
+
 // Only the reads that return a module make a Ref: the writes and FindKey
 // return none, so the handles they would make pile up in the caller's
 // HandleScope across a large invalidation.
@@ -326,6 +349,7 @@ void TestLoadedUrls() {
 
 int main() {
   TestWritePath();
+  TestFacadesFollowTheLastKey();
   TestNoRefsOutsideReads();
   TestFilePaths();
   TestCanonicalKey();

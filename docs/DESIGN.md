@@ -1412,8 +1412,9 @@ These are cheap and catch most port-style regressions without a device.
      only new work checks the flag.
    - **Registry** (`ns/loader/ModuleRegistry.h`):
      - `SetRegisteredModule(isolate, key, module, filePath)` is the only
-       write. The previous occupant leaves the index and loses its facades,
-       and the path record follows the occupant: an empty `filePath` clears
+       write. The previous occupant leaves the index under that key, and
+       loses its facades once no other key holds it. The path record
+       follows the occupant: an empty `filePath` clears
        it.
      - Reads: `FindRegisteredModule`, `IsModuleRegistered`,
        `RegisteredModuleCount`, `FindKeyForModule`, `ModuleFilePathForKey`
