@@ -239,12 +239,10 @@ void TestJobAfterCloseSkipsWork() {
     token->Leave();
   });
   started.Wait();
-  std::thread closer([&] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    release.Open();
-  });
-  Check(liveness->CloseAndDrain(nullptr), "waited for the running job");
-  closer.join();
+  // The service runs only once the token is closed, so the job sees it
+  // closed whatever the scheduling.
+  Check(liveness->CloseAndDrain([&] { release.Open(); }),
+        "waited for the running job");
   Check(work.load() == 0, "no work once closed");
 }
 
