@@ -121,19 +121,33 @@ std::string ImportMapScopePrefix(std::string_view scopeKey) {
 }
 
 void FinishImportMap(ParsedImportMap& map) {
+  // Scope keys spelled differently can name one prefix: the last one
+  // written replaces the others, as a later duplicate key does in JSON.
+  std::vector<std::pair<std::string, ImportMapSection>> scopes;
+  scopes.reserve(map.scopes.size());
+  for (auto it = map.scopes.rbegin(); it != map.scopes.rend(); ++it) {
+    const bool replaced =
+        std::any_of(scopes.begin(), scopes.end(),
+                    [&](const auto& kept) { return kept.first == it->first; });
+    if (!replaced) {
+      scopes.push_back(std::move(*it));
+    }
+  }
+  map.scopes = std::move(scopes);
+
   IndexPrefixes(map.imports);
   for (auto& [prefix, section] : map.scopes) {
     IndexPrefixes(section);
   }
   // A longer prefix is the more specific scope; the key keeps equal lengths
   // in a fixed order.
-  std::sort(map.scopes.begin(), map.scopes.end(),
-            [](const auto& a, const auto& b) {
-              if (a.first.size() != b.first.size()) {
-                return a.first.size() > b.first.size();
-              }
-              return a.first > b.first;
-            });
+  std::stable_sort(map.scopes.begin(), map.scopes.end(),
+                   [](const auto& a, const auto& b) {
+                     if (a.first.size() != b.first.size()) {
+                       return a.first.size() > b.first.size();
+                     }
+                     return a.first > b.first;
+                   });
 }
 
 std::optional<std::string> LookupImportMap(const ParsedImportMap& map,

@@ -72,8 +72,9 @@ bool AddImportMapEntry(ImportMapSection& section, std::string_view label,
 // written.
 std::string ImportMapScopePrefix(std::string_view scopeKey);
 
-// Orders the scopes most specific first and indexes each section's prefix
-// entries. Call once every entry is in.
+// Keeps one scope per prefix, the last one added, orders the scopes most
+// specific first and indexes each section's prefix entries. Call once every
+// entry is in.
 void FinishImportMap(ParsedImportMap& map);
 
 // `specifier` as the import map rewrites it for a module whose scope-matching

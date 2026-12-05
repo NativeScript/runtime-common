@@ -174,6 +174,31 @@ void TestLookup() {
   Check(ParsedImportMap().empty() && !map.empty(), "empty()");
 }
 
+// Scope keys that name one prefix are one scope, and the last one written
+// replaces the others, as later JSON keys do.
+void TestDuplicateScopes() {
+  ParsedImportMap map;
+  for (const std::string key : {"HTTPS://h.example/a/", "https://h.example/a/",
+                                "https://H.example/a/"}) {
+    ImportMapSection section;
+    Add(section, "dep", "./from-" + key);
+    if (key == "HTTPS://h.example/a/") {
+      Add(section, "only-first", "./only-first.mjs");
+    }
+    map.scopes.emplace_back(ImportMapScopePrefix(key), std::move(section));
+  }
+  ImportMapSection other;
+  Add(other, "dep", "./other.mjs");
+  map.scopes.emplace_back(ImportMapScopePrefix("https://h.example/b/"),
+                          std::move(other));
+  FinishImportMap(map);
+  Check(map.scopes.size() == 2, "one scope per prefix");
+  Expect(LookupImportMap(map, "dep", "https://h.example/a/x.mjs"),
+         std::string("./from-https://H.example/a/"), "the last one wins");
+  Expect(LookupImportMap(map, "only-first", "https://h.example/a/x.mjs"),
+         std::nullopt, "the last one replaces the whole scope");
+}
+
 void TestVolatile() {
   LoaderVocabulary vocabulary;
   Check(!IsVolatileUrl(vocabulary, "https://h/x.mjs"), "no patterns");
@@ -190,6 +215,7 @@ int main() {
   TestEntryValidation();
   TestScopePrefix();
   TestLookup();
+  TestDuplicateScopes();
   TestVolatile();
   if (failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);
