@@ -75,7 +75,7 @@ void PostCreationTask(v8::Isolate* isolate, double delayMs);
 // Creates one cache once loading has been quiet for kQuietPeriod, then posts
 // the next.
 void RunCreationTask(v8::Isolate* isolate) {
-  auto* queue = IsolateState::For<CodeCacheQueueState>(isolate);
+  auto* queue = IsolateState::ForExisting<CodeCacheQueueState>(isolate);
   if (queue == nullptr) {
     return;
   }
@@ -97,7 +97,7 @@ void RunCreationTask(v8::Isolate* isolate) {
 }
 
 void PostCreationTask(v8::Isolate* isolate, double delayMs) {
-  auto* queue = IsolateState::For<CodeCacheQueueState>(isolate);
+  auto* queue = IsolateState::ForExisting<CodeCacheQueueState>(isolate);
   if (queue == nullptr || queue->taskPosted) {
     return;
   }
