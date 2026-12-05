@@ -4,7 +4,7 @@ Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
 repository and its build wiring) is done, step 4 (the app-file seam and the
 code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
 HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
-as six units; unit 6.1, module identity, is built in
+as six units with its questions decided; unit 6.1, module identity, is built in
 `ns/loader/ModuleIdentity.h`. F3 (a submodule repository), F7 (the
 `nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
 open. iOS #622 has since merged (052675a1); its Android port is
@@ -1032,7 +1032,7 @@ These are cheap and catch most port-style regressions without a device.
      - `RemoveModuleFromRegistry`, `FindKeyForModule`,
        `ModuleFilePathForKey`, `GetLoadedModuleUrls` and
        `InvalidateModules`;
-     - the per-isolate config snapshot (see "Open before" below);
+     - the per-isolate config snapshot (see "Liveness and config snapshot" below);
      - a `closing` flag that `loader::Quiesce` sets first. This is F1's
        "stop accepting new work", owned by the core, which replaces iOS's
        `Caches::IsTearingDown` test in `ModuleLoaderStateFor`.
@@ -1103,7 +1103,7 @@ These are cheap and catch most port-style regressions without a device.
        eager option from `V8FlagsDisableLazyCompile`;
      - file jobs, through `CodeCacheEntryFor`, `HasFreshCodeCache`,
        `SourceUnchanged`, `LoadCodeCache` and `QueueCodeCache`;
-     - the liveness token (see "Open before").
+     - the liveness token (see "Liveness and config snapshot").
    - Platform: none new. Q15 settles the external memory charge.
    - Transitional: if Q13 is still open, `CompileFileEsModule`'s `SourceWrap`
      for a `.js` reached through `import` comes from a `Transitional.h`
@@ -1157,8 +1157,10 @@ These are cheap and catch most port-style regressions without a device.
      - wiring the `appSchemeOrigins` app-config flag on both platforms;
      - Q11, Q16 and Q17.
 
-   **Open before the core posts work that outlives a call.** Both are
-   needed from 6.2 and 6.4; 6.1 needs neither.
+   **Liveness and config snapshot.** Decided 2026-12-05: both are accepted
+   as written here. The core needs them before it posts work that outlives a
+   call, so the snapshot lands with 6.2 and the token with 6.4. 6.1 needs
+   neither.
    - **Liveness (6.4).** Today both `IsRuntimeAlive` implementations read
      the isolate's data slot. That read is itself a use-after-free once the
      isolate is disposed, and Android never clears its slot. The core never
@@ -1200,91 +1202,101 @@ These are cheap and catch most port-style regressions without a device.
      previous run then keeps that run's values, and no thread reads a
      struct that is being rewritten.
 
-   **Open questions.** Each lists the options, then a recommendation. Q1–Q5,
-   Q12 and Q18 affect 6.1. In 6.1, the provisional answer to each is confined to
-   one function, and the host tests label it.
+   **Decisions.** Every question below was decided on 2026-12-05. Q1–Q5,
+   Q12 and Q18 shape 6.1 and are built. The others are applied by the unit
+   named in each.
    - **Q1. Legacy round trip.** Legacy origins spell the path verbatim, so a
      file whose name contains `#` or a `%XX` sequence does not survive A2's
-     ada parse.
-     - (a) Accept it while the override exists.
-     - (b) Percent-encode legacy origins too. That changes today's stack
-       text for such names.
-     - (c) Read strings the runtime minted (the `import()` referrer, inspector
-       URLs) with a verbatim inverse, and use ada for everything else.
+     ada parse. The options were to accept that, to percent-encode legacy
+     origins too (which changes today's stack text), or to read the
+     runtime's own strings back verbatim.
 
-     Rec (c): `OriginToPath` is verbatim in legacy mode and ada otherwise.
-   - **Q2. Encoding in opt-in mode.** Should opt-in origins and
-     `import.meta.url` be percent-encoded as Node's `pathToFileURL` does?
-     A10's `fileURLToPath(import.meta.url) === import.meta.filename` holds
-     only if they are. Rec: yes. It is provisional in `ModuleOrigin`.
+     Decided (c): strings the runtime minted (the `import()` referrer,
+     inspector URLs) are read back verbatim in legacy mode, and everything
+     else goes through ada. `OriginToPath` is that inverse. Node never parses
+     its CommonJS frame paths as URLs either, and a legacy origin is a path
+     written in `file://` syntax, not a URL.
+   - **Q2. Encoding in opt-in mode.** Decided: opt-in origins and
+     `import.meta.url` are percent-encoded as Node's `pathToFileURL` does,
+     and `import.meta.filename` is the decoded path. A10's
+     `fileURLToPath(import.meta.url) === import.meta.filename` holds only
+     this way. `ModuleOrigin` does it.
    - **Q3. Hosts and encoded separators in a `file://` URL.** Today Android
      drops the host, and iOS's resolver reads it as a path segment under the
      app root.
-     - (a) Drop the host.
-     - (b) Reject a host other than empty or `localhost`, and `%2F` or `%00`
-       in the path, as Node does.
 
-     Rec (b). The runtime's own `node:url` `fileURLToPath` already behaves
-     that way. It is provisional in `FileUrlToPath`.
-   - **Q4. `ModuleQuery` when the parser rejects the specifier.** iOS keeps
-     the text from `?` to `#`, so two queries stay two modules. Android
-     returns no query. Rec: iOS. That is #621's stated intent, and the #2176
-     port dropped it.
+     Decided (b), strict. `FileUrlToPath` rejects:
+     - a host other than empty or `localhost`;
+     - `%2F` and `%5C`, in either case. Node's ESM resolver rejects both with
+       `ERR_INVALID_MODULE_SPECIFIER`;
+     - `%00`. This is stricter than Node, which does not reject NUL by name
+       but can never load such a path.
+
+     The runtime's own `node:url` `fileURLToPath` already rejects hosts and
+     `%2F`. `OriginToPath` reads strings the runtime minted, so it still
+     decodes `%5C`: a file whose name contains `\` keeps its inspector URL
+     and `import()` referrer, but, as in Node, it cannot be imported through
+     its own opt-in `import.meta.url`.
+   - **Q4. `ModuleQuery` when the parser rejects the specifier.** Decided:
+     iOS's fallback, which keeps the text from `?` to `#`, so two queries
+     stay two modules. That is #621's stated intent, and the #2176 port
+     dropped it. Android changes.
    - **Q5. iOS files in the bundle but outside the app root.** Under the iOS
      override, their origin changes from `file:///<path relative to the
      bundle>` to `file://<abs>`, which is what A10 says for files outside
      the app root. No ES module can live there today (A3), so only classic
      scripts outside `app/` see it, and iOS's stack-text `BaseDir` stripping
-     hides it there. Rec: accept, and drop `reportedPathPrefix`.
+     hides it there. Decided: accept it, and drop `reportedPathPrefix`.
    - **Q6. File names containing `?`.** iOS's key → path record reads them
-     correctly. Android cuts the key at the first `?`. Rec: the record (6.2).
+     correctly. Android cuts the key at the first `?`. Decided: the record
+     (6.2).
    - **Q7. A root-absolute specifier already under the app root.** iOS
-     prefixes the app root again. Android uses it as is. Rec: Android.
+     prefixes the app root again. Android uses it as is. Decided: Android
+     (6.3).
    - **Q8. A specifier that is empty after the query is stripped.** Android
-     returns unresolved early; iOS falls through. Rec: Android.
+     returns unresolved early; iOS falls through. Decided: Android (6.3).
    - **Q9. The import-map scope prefix.** iOS trims the trailing `/` whenever
      the key has none. Android trims it only for a key written with no path
-     (#2169). Rec: Android.
-   - **Q10. Virtual roots under the opt-in.** Should `file:///app/` (both
-     platforms) and `file:///android_asset/app/` (Android) keep naming the
-     app root once `appSchemeOrigins` is on? Rec: keep both as
-     `virtualFileRoots` in both modes. No such device path exists on either
-     OS, and the shared tests use `file:///app/…` throughout. Retiring them
-     is its own deprecation.
-   - **Q11. `import.meta.filename`.** Neither runtime sets it today. Rec: set
-     it only under the opt-in, as A10 lists. In legacy mode, iOS's
-     `dirname` is not a real path, so a `filename` there would be one too.
-   - **Q12. Ada in the core.** Either vendor ada into the core, or keep it
-     behind `platform::ParseUrl`. Both runtimes link their own ada today
-     (iOS hides its symbols, #589). Rec: keep the seam for step 6, and move
-     ada into the core with the URL follow-on. That also retires the
-     `NormalizeHttpModuleUrl` and `HttpUrlOrigin` platform functions.
+     (#2169). Decided: Android (6.3).
+   - **Q10. Virtual roots under the opt-in.** Decided: `file:///app/` (both
+     platforms) and `file:///android_asset/app/` (Android) stay
+     `virtualFileRoots` in both modes (6.3). No such device path exists on
+     either OS, and the shared tests use `file:///app/…` throughout. Retiring
+     them is its own deprecation.
+   - **Q11. `import.meta.filename`.** Neither runtime sets it today.
+     Decided: set it only under the opt-in, as A10 lists (6.6). In legacy
+     mode, iOS's `dirname` is not a real path, so a `filename` there would
+     not be one either.
+   - **Q12. Ada in the core.** Decided: keep ada behind `platform::ParseUrl`
+     for step 6, and move it into the core with the URL follow-on. Both
+     runtimes link their own ada today (iOS hides its symbols, #589). The
+     move also retires the `NormalizeHttpModuleUrl` and `HttpUrlOrigin`
+     platform functions.
    - **Q13. A `.js` file reached through `import`** (carried over from step
      4). iOS wraps it in the CommonJS wrapper; Android compiles it as is.
-     Decide with the require(esm) interop rules. `CompileFileEsModule`
-     keeps `SourceWrap` until then.
+     Still settled in 6.4, with the require(esm) interop rules.
+     `CompileFileEsModule` keeps `SourceWrap` until then.
    - **Q14. When the off-thread consume did not run** (carried over from
      step 4). Android loads the cache synchronously; iOS compiles without
-     it. Rec: Android, since a consume is cheaper than a compile, but
-     measure on a large `.mjs` first.
+     it. Decided: Android, since a consume is cheaper than a compile, once a
+     measurement on a large `.mjs` confirms it. Settled in 6.4.
    - **Q15. External memory charge.** iOS uses its gate-id charge; Android
-     uses `v8::ExternalMemoryAccounter`. Rec: the plain accounter on both,
-     after a check against #507's backoff (§4.8).
+     uses `v8::ExternalMemoryAccounter`. Decided: the plain accounter on
+     both, after a check against #507's backoff (§4.8), in 6.4.
    - **Q16. `createRequire`'s JS signature.** The headers disagree:
-     `(baseDir, pumping)` vs `(path)`. Reconcile in 6.6.
+     `(baseDir, pumping)` vs `(path)`. Decided: reconcile in 6.6.
    - **Q17. Android-only `ns:module` debug calls.** These are
      `httpFetchDiagnostics`, `streamedCompileStats` and
-     `forcePlatformHttpTransport`. Rec: the first two become core and
-     debug-only. The third stays a platform row.
+     `forcePlatformHttpTransport`. Decided: the first two become core and
+     debug-only, and the third stays a platform row (6.6).
    - **Q18. Virtual roots in key canonicalization.** Both runtimes key
      `file:///app/x.mjs` as `/app/x.mjs` today. That matches no module, so
      `invalidateModules` with an app file's legacy `import.meta.url`
      misses. The resolver, meanwhile, maps the same URL to the app root,
      which gives one file two spellings (invariant 16).
-     - (a) Map it in canonicalization too.
-     - (b) Keep the literal path.
 
-     Rec (a). It is JS-visible: such an invalidation starts to hit.
+     Decided (a): canonicalization maps virtual roots onto the app root too.
+     It is JS-visible: such an invalidation starts to hit.
 
    **Built: 6.1.**
    - **Normalization and keys:**
@@ -1320,18 +1332,19 @@ These are cheap and catch most port-style regressions without a device.
        legacy mode and ada in opt-in mode (Q1), and it always accepts
        `app:///`.
      - `FileUrlToPath` serves URLs from outside the runtime. It parses with
-       ada and percent-decodes. Then:
+       ada, refuses what Q3 rejects, and percent-decodes. Then:
        - `app:` names the app root;
        - an `appRootOrigin` prefix and the `virtualFileRoots` map onto the
          app root;
        - anything else is the absolute path (A3).
-   - **Provisional.** The code answers Q1–Q4 and Q18 with the recommendation
-     given for each, and the host tests label every such row. Nothing reaches
-     JS before adoption, which waits on those decisions.
+   - **Decided behaviour.** The code follows the decisions for Q1–Q4 and
+     Q18, and the host tests pin each one. Nothing reaches JS before the
+     runtimes adopt it.
    - **Legacy spellings.** A scratch harness linked the core against each
      runtime's own `ModuleUrl.cpp` and ada. It compared `ReportedModuleUrl`,
      the path read back from each origin, and `ModuleQuery` over the same
-     inputs. iOS showed no difference. Android showed one, Q4. The
+     inputs. iOS showed no difference. Android showed one, Q4, which is
+     decided in iOS's favour. The
      `import.meta` strings were checked against both callbacks by reading.
    - **Host tests:** `tests/ModuleIdentityTest.cpp`, against
      `tests/FakeUrl.cpp`, a hand-written parser. With `-DNS_ADA_DIR=<a
