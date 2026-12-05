@@ -1,10 +1,15 @@
 #ifndef NATIVESCRIPT_COMMON_HTTP_MODULE_FETCH_H_
 #define NATIVESCRIPT_COMMON_HTTP_MODULE_FETCH_H_
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "ns/http/ModuleTransport.h"
 
 // The HTTP module loader's policy: which URLs may be fetched, what a response
 // means, and the module registry key of an HTTP URL. The transport is the
@@ -93,6 +98,63 @@ enum class ModuleFetchHostClass { kLoopback, kRemote };
 
 ModuleFetchHostClass ModuleFetchHostClassOf(const std::string& url);
 const char* ModuleFetchHostClassName(ModuleFetchHostClass hostClass);
+
+// The fetch thread cap for `hostClass`: the platform's configured value, or
+// the default (loopback 6, remote 32). Unused while the transport schedules
+// itself.
+size_t ModuleFetchConcurrency(ModuleFetchHostClass hostClass);
+
+// ─── Gate ───────────────────────────────────────────────────────────────────
+
+// Debug builds always allow remote modules; release builds only when the app
+// config enables them.
+bool IsRemoteModulesAllowed();
+
+// Whether `url` (NormalizeHttpModuleUrl spelling) may be fetched: in debug
+// builds always, otherwise when remote modules are enabled and the allowlist
+// passes it.
+bool IsRemoteUrlAllowed(const std::string& url);
+
+// ─── Fetching ───────────────────────────────────────────────────────────────
+//
+// `url` is gated, fetched and reported in NormalizeHttpModuleUrl spelling;
+// nothing here canonicalizes. Both primitives judge responses alike and share
+// the cache. Either retries once, only for a transport error and never for an
+// HTTP status.
+
+// Blocks the calling thread for one module. The wait is bounded by the
+// attempt timeout plus a margin when the transport can cancel an attempt.
+// Returns `result.ok`.
+bool HttpFetchModule(const std::string& url, ModuleFetchResult& result);
+
+// The graph load's fetch budget; nullopt is unbounded. Each attempt's timeout
+// is clamped to what remains when it starts, so time spent queued counts, and
+// no attempt starts past it. A response that lands late is still reported.
+using ModuleFetchDeadline =
+    std::optional<std::chrono::steady_clock::time_point>;
+
+// Never blocks. `completion` runs exactly once, on any thread, possibly
+// before this returns (a blocked URL, a deadline already passed). It must not
+// touch the engine.
+void FetchModuleBodyAsync(const std::string& url, ModuleFetchDeadline deadline,
+                          std::function<void(ModuleFetchResult)> completion);
+
+// ─── HTTP cache ─────────────────────────────────────────────────────────────
+//
+// Process-wide, from any thread. Each fetch reads the switch once, when it is
+// issued, so a change never affects a fetch already in flight.
+
+// The setting, and no holder disabling it.
+bool ModuleHttpCacheEnabled();
+
+void SetModuleHttpCacheEnabled(bool enabled);
+
+// Holders (an inspector connection) disable the cache for as long as any
+// holds it. Idempotent per id; a holder going away passes false.
+void SetModuleHttpCacheDisabledBy(uint64_t holderId, bool disabled);
+
+// Everything the module cache stores, durably before returning.
+CacheOpResult ClearModuleHttpCache();
 
 }  // namespace nativescript::common::http
 

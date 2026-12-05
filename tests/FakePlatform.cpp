@@ -2,10 +2,14 @@
 
 #include <cctype>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "ns/Platform.h"
+#include "ns/http/ModuleTransport.h"
 
 namespace {
 
@@ -25,6 +29,11 @@ std::vector<std::string>& Traced() {
 }
 
 bool traceEnabled = true;
+
+nativescript::common::http::HttpLoaderConfig& Config() {
+  static auto* config = new nativescript::common::http::HttpLoaderConfig();
+  return *config;
+}
 
 bool StartsWith(const std::string& s, const char* prefix) {
   return s.rfind(prefix, 0) == 0;
@@ -53,6 +62,99 @@ void ClearMessages() {
 void SetTraceEnabled(bool enabled) {
   std::lock_guard<std::mutex> lock(Mutex());
   traceEnabled = enabled;
+}
+
+void SetConfig(const http::HttpLoaderConfig& config) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Config() = config;
+}
+
+http::AttemptOutcome Ok(const std::string& url, const std::string& body) {
+  http::AttemptOutcome outcome;
+  outcome.arrived = true;
+  outcome.status = 200;
+  outcome.contentType = "text/javascript";
+  outcome.body = body;
+  outcome.finalUrl = url;
+  return outcome;
+}
+
+http::AttemptOutcome FakeTransport::Respond(
+    const http::AttemptRequest& request) {
+  Responder responder;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    requests_.push_back(request);
+    responder = responder_;
+  }
+  return responder(request);
+}
+
+http::AttemptOutcome FakeTransport::FetchBlocking(
+    const http::AttemptRequest& request) {
+  return Respond(request);
+}
+
+void FakeTransport::FetchAsync(http::AttemptRequest request,
+                               std::function<void(http::AttemptOutcome)> done) {
+  if (throwFromFetchAsync) {
+    throw std::runtime_error("refused");
+  }
+  std::thread([this, request = std::move(request), done = std::move(done)] {
+    done(Respond(request));
+  }).detach();
+}
+
+http::CacheOpResult FakeTransport::ClearAll() {
+  clearAllCalls++;
+  if (!clearResult.ok && clearResult.error == "throw") {
+    throw std::runtime_error("disk full");
+  }
+  return clearResult;
+}
+
+http::CacheOpResult FakeTransport::ClearOrigin(const std::string& origin) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  clearedOrigins_.push_back(origin);
+  return http::CacheOpResult{};
+}
+
+void FakeTransport::Reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  requests_.clear();
+  clearedOrigins_.clear();
+  responder_ = [](const http::AttemptRequest& request) {
+    return Ok(request.url, "export {}");
+  };
+  schedulesItself = false;
+  throwFromFetchAsync = false;
+  clearAllCalls = 0;
+  postDelayedCalls = 0;
+  clearResult = http::CacheOpResult{};
+}
+
+std::vector<http::AttemptRequest> FakeTransport::Requests() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return requests_;
+}
+
+std::vector<std::string> FakeTransport::ClearedOrigins() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return clearedOrigins_;
+}
+
+void FakeTransport::SetResponder(Responder responder) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  responder_ = std::move(responder);
+}
+
+FakeTransport& Transport() {
+  static auto* transport = [] {
+    auto* t = new FakeTransport();
+    t->Reset();
+    return t;
+  }();
+  return *transport;
 }
 
 }  // namespace fake_platform
@@ -106,5 +208,16 @@ std::string HttpUrlOrigin(const std::string& url) {
   const size_t hostEnd = normalized.find_first_of("/?#", schemeEnd + 3);
   return normalized.substr(0, hostEnd);
 }
+
+}  // namespace nativescript::common::platform
+
+namespace nativescript::common::platform {
+
+http::HttpLoaderConfig ReadHttpLoaderConfig() {
+  std::lock_guard<std::mutex> lock(Mutex());
+  return Config();
+}
+
+http::ModuleTransport& HttpTransport() { return fake_platform::Transport(); }
 
 }  // namespace nativescript::common::platform

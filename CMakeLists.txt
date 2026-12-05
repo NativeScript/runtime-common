@@ -29,6 +29,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/Trace.cpp
         src/http/Canonicalize.cpp
         src/http/HostClass.cpp
+        src/http/ModuleFetch.cpp
         src/http/ModuleResponse.cpp
         src/http/RemoteModuleAllowlist.cpp
 )
@@ -73,15 +74,17 @@ target_compile_options(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_WARNINGS})
 
 if (NS_RUNTIME_COMMON_HOST_TESTS)
     enable_testing()
+    find_package(Threads REQUIRED)
     # The core resolves its platform functions (ns/Platform.h) at the final
     # link; tests/FakePlatform.cpp stands in for a runtime's.
     set(NS_RUNTIME_COMMON_TESTS
             Base64Test
+            HttpFetchTest
             HttpPolicyTest
     )
     foreach (test ${NS_RUNTIME_COMMON_TESTS})
         add_executable(${test} tests/${test}.cpp tests/FakePlatform.cpp)
-        target_link_libraries(${test} PRIVATE ns_runtime_common)
+        target_link_libraries(${test} PRIVATE ns_runtime_common Threads::Threads)
         target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(${test} PRIVATE cxx_std_20)
         set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)
