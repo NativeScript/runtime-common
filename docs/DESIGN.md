@@ -5,7 +5,8 @@ repository and its build wiring) is done, step 4 (the app-file seam and the
 code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
 HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
 as six units with its questions decided; unit 6.1, module identity, is built in
-`ns/loader/ModuleIdentity.h`. F3 (a submodule repository), F7 (the
+`ns/loader/ModuleIdentity.h`, and unit 6.2, loader state and the registry, in
+`ns/loader/LoaderState.h` and `ns/loader/ModuleRegistry.h`. F3 (a submodule repository), F7 (the
 `nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
 open. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
@@ -214,7 +215,7 @@ runtime.
 
 ### 4.2 Config, logging, failure
 
-Built: `ns/LoaderConfig.h` (`LoaderConfig`, `platform::Loader()`),
+Built: `ns/LoaderConfig.h` (`LoaderConfig`, `platform::LoaderSnapshot()`),
 `ns/Platform.h` (`Log`, `TraceEnabled`, `Trace`), `ns/Trace.h` (`Tracef`,
 `Logf`, `NS_TRACE`) and `ns/V8Flags.h`. `LoaderConfig` holds only fields the
 loader reads today: `appRoot`, `reportedPathPrefix`, `isDebug`,
@@ -318,7 +319,8 @@ Built: the code cache, in `nativescript::common::loader`.
   - **`CodeCacheEntryFor(path, kind, stat)`** names the file and records the
     `Stat` it was decided on. It returns nullopt when caching is off:
     `codeCacheEnabled` false, no `codeCacheDir`, or no freshness token. It
-    reads `platform::Loader()`, so call it on the isolate thread.
+    takes the `LoaderConfig` it applies (6.2), the isolate's
+    `LoaderConfigFor`.
   - **`HasFreshCodeCache`** reads the header only (decide-before-read).
     **`LoadCodeCache`** returns the whole payload or nothing, checking the
     header again. **`WriteCodeCache`** creates the directory and renames into
@@ -1023,7 +1025,7 @@ These are cheap and catch most port-style regressions without a device.
      Under each platform's override (`legacyOrigins`), every origin and
      `import.meta` string stays byte-identical to today, except Q5.
 
-   **6.2 Loader state and the registry.**
+   **6.2 Loader state and the registry.** Built (see "Built: 6.2" below).
    - Core API:
      - a core `ModuleLoaderState` in `IsolateState`, holding the registry,
        the module → key index and iOS's key → path record;
@@ -1042,9 +1044,16 @@ These are cheap and catch most port-style regressions without a device.
      `ModuleInternal`s call `SetRegisteredModule` and
      `RemoveModuleFromRegistry`.
    - Runtimes delete:
-     - the registry fields and the `Index`/`Unindex` helpers;
+     - the registry, `keysByModuleHash`, `filePathByKey` and
+       `requireFacadesByTargetHash` fields, with the `Index`/`Unindex`
+       helpers, `DropRequireFacadesForTarget` and `ModuleRegistryFor`;
      - Android's open-coded unindex sites (seven);
-     - `IndexModuleForIsolate` and `UnindexModuleForIsolate`.
+     - `IndexModuleForIsolate`, `UnindexModuleForIsolate`,
+       `SetRegisteredFileModule` and the bodies of `FindKeyForModule`,
+       `GetLoadedModuleUrls` and `InvalidateModules`.
+
+     `RemoveModuleFromRegistry` shrinks to the file-job step around the
+     core's.
    - Settles:
      - the write-path shape (iOS's);
      - Q6.
@@ -1194,7 +1203,9 @@ These are cheap and catch most port-style regressions without a device.
    - **Config snapshot (6.2).** `platform::Loader()` becomes
      `std::shared_ptr<const LoaderConfig> platform::LoaderSnapshot()`. iOS's
      `RefreshLoaderConfig` publishes a new snapshot with `std::atomic_store`
-     instead of rewriting the static in place. The core copies the snapshot
+     instead of rewriting the static in place. (The free functions compile
+     clean under C++20 on Apple clang 17 and NDK 27 and 29; libc++ has no
+     `std::atomic<std::shared_ptr>`.) The core copies the snapshot
      into the isolate's loader state when the loader is installed. A worker
      takes its parent's snapshot, as it does the vocabulary. Every core
      reader uses the per-isolate copy: `CodeCacheEntryFor`, `FileCompile`'s
@@ -1351,6 +1362,58 @@ These are cheap and catch most port-style regressions without a device.
      runtime's ada folder>` they run against the real ada instead
      (`tests/AdaUrl.cpp`). That file is also the reference implementation
      of `platform::ParseUrl`.
+   **Built: 6.2.**
+   - **Config snapshot** (`ns/loader/LoaderState.h`):
+     - `platform::LoaderSnapshot()` replaces `platform::Loader()`.
+     - `InstallLoader(isolate, config)` gives an isolate the snapshot it
+       keeps for its life: `platform::LoaderSnapshot()` for a main runtime,
+       `CaptureLoaderConfig(parent)`, taken on the parent's thread, for a
+       worker.
+     - `LoaderConfigFor(isolate)` is the per-isolate read. It aborts when
+       `InstallLoader` never ran, rather than guessing at a config that may
+       belong to another run.
+     - `CodeCacheEntryFor` takes the config it applies, and `FileCompile`
+       passes `LoaderConfigFor`.
+   - **Closing:** `loader::Quiesce(isolate)` sets the flag and, for now, does
+     nothing else; 6.4 adds the kills and the drain behind it.
+     `IsClosing(isolate)` is the gate for work that would outlive the call.
+     Under F1, the registry stays readable and writable through teardown;
+     only new work checks the flag.
+   - **Registry** (`ns/loader/ModuleRegistry.h`):
+     - `SetRegisteredModule(isolate, key, module, filePath)` is the only
+       write. The previous occupant leaves the index and loses its facades,
+       and the path record follows the occupant: an empty `filePath` clears
+       it.
+     - Reads: `FindRegisteredModule`, `IsModuleRegistered`,
+       `RegisteredModuleCount`, `FindKeyForModule`, `ModuleFilePathForKey`
+       and `GetLoadedModuleUrls`.
+     - `RegistryKeyFor(isolate, keyOrUrl, vocabulary)` is
+       `CanonicalizeModuleKey` under the isolate's config, except that a
+       registered file module's key is kept as it is (Q6).
+     - `RemoveModuleFromRegistry(isolate, keyOrUrl, vocabulary)` returns
+       the key it removed.
+     - `InvalidateModules(isolate, urls, vocabulary, beforeRemove)`: each
+       key once, `beforeRemove(key)` just before it goes.
+     - `FindRequireFacade` and `AddRequireFacade`: the facade table moves
+       now, because it has to empty as the registry does. Building a facade
+       stays local until 6.6.
+     - The vocabulary is a parameter until 6.3 moves it into the loader
+       state.
+   - **Still local, reached through the API above:**
+     - Superseding a file job on removal. The runtime's
+       `RemoveModuleFromRegistry` wrapper marks the job for the key the core
+       returns, until 6.4.
+     - Rejecting HTTP waiters and clearing `modulesInFlight` on
+       invalidation. The runtime passes this as `beforeRemove`, together
+       with the file-job step, until 6.5.
+   - **Host tests:** `tests/ModuleRegistryTest.cpp` runs the V8-free table
+     (`src/loader/RegistryTable.h`) with fake handles whose identity hashes
+     collide. It pins the write path, facade release, the path record,
+     `ModuleFilePathForKey`'s fallback and `GetLoadedModuleUrls`' filter,
+     which match today's `FileModulePath` rows. The V8 instantiation
+     (`src/loader/ModuleRegistry.cpp`, `LoaderState.cpp`) is only
+     syntax-checked, against iOS's and Android's V8 headers, until a runtime
+     adopts it.
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
