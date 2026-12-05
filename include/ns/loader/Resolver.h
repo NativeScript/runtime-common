@@ -66,6 +66,7 @@ struct ResolveReferrer {
 // - ns: and node: are builtins, before anything else.
 // - The import map rewrites it next, unless `lookup` is kSkip. A target may
 //   name a builtin, and is never looked up again (A9).
+// - A specifier that then holds a NUL resolves to nothing.
 // - A blob: URL resolves as kBlob (A9).
 // - An http(s) importer resolves as a browser does: relative forms against
 //   its URL, bare names only through the import map. It reaches files only

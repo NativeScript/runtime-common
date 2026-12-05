@@ -182,6 +182,11 @@ ModuleResolution ResolveSpecifier(std::string_view rawSpec,
   }
   const bool mapped = target.has_value();
   result.specifier = std::string(spec);
+  // Every path and URL API downstream stops at a NUL, so the module would be
+  // read from one name and keyed by another (Q3).
+  if (spec.find('\0') != std::string_view::npos) {
+    return result;
+  }
 
   if (mapped && IsBuiltinModuleSpecifier(spec)) {
     result.kind = ModuleResolution::Kind::kBuiltin;

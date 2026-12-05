@@ -336,6 +336,12 @@ void TestLegacyOriginToPath() {
        "/data/user/0/pkg/files/app/x.mjs"},
       {&android, "file:///data/data/pkg/files/app/x.mjs",
        "/data/user/0/pkg/files/app/x.mjs"},
+      // Read verbatim, a NUL would reach a C-string path API.
+      {&ios, std::string("file:///app/x\0y.mjs", 19), std::nullopt},
+      {&ios, std::string("file:///etc/x\0y.mjs", 19), std::nullopt},
+      {&android, std::string("file:///data/user/0/pkg/files/app/x\0y", 37),
+       std::nullopt},
+      {&android, std::string("file:///sdcard/x\0y", 18), std::nullopt},
   };
   for (const Case& c : cases) {
     Expect(OriginToPath(c.origin, *c.config), c.expected,

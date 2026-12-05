@@ -178,6 +178,11 @@ std::string LegacyOriginPath(std::string_view path,
   return std::string(path);
 }
 
+// A verbatim path holding a NUL would end at it in every C-string path API.
+bool HasNul(std::string_view path) {
+  return path.find('\0') != std::string_view::npos;
+}
+
 // The path an origin that begins with appRootOrigin names, or nullopt when
 // it does not begin with it.
 std::optional<std::string> PathBelowAppRootOrigin(std::string_view origin,
@@ -188,10 +193,11 @@ std::optional<std::string> PathBelowAppRootOrigin(std::string_view origin,
   }
   const std::string_view rest = origin.substr(rootOrigin.size());
   if (config.legacyOrigins) {
-    if (!rest.empty() && rest[0] != '/' && rest[0] != '?') {
+    const std::string_view path = rest.substr(0, rest.find('?'));
+    if ((!rest.empty() && rest[0] != '/' && rest[0] != '?') || HasNul(path)) {
       return std::nullopt;
     }
-    return UnderAppRoot(rest.substr(0, rest.find('?')), config);
+    return UnderAppRoot(path, config);
   }
   const std::optional<platform::UrlParts> url =
       platform::ParseUrl(origin, std::string_view());
@@ -505,10 +511,11 @@ std::optional<std::string> OriginToPath(std::string_view origin,
     return std::nullopt;
   }
   const std::string_view rest = origin.substr(kFileScheme.size());
-  if (rest.empty() || rest[0] != '/') {
+  const std::string_view verbatim = rest.substr(0, rest.find('?'));
+  if (rest.empty() || rest[0] != '/' || HasNul(verbatim)) {
     return std::nullopt;
   }
-  return CanonicalFilePath(rest.substr(0, rest.find('?')), config);
+  return CanonicalFilePath(verbatim, config);
 }
 
 std::optional<std::string> FileUrlToPath(std::string_view url,

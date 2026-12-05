@@ -92,6 +92,9 @@ void SetFiles() {
        }) {
     fake_platform::SetFile(path, "export {}", "t");
   }
+  // Q3: no path API can open a name with a NUL in it.
+  fake_platform::SetFile(std::string("/data/app/lib/util.mjs\0x", 24),
+                         "export {}", "t");
 }
 
 LoaderVocabulary Vocabulary() {
@@ -199,6 +202,11 @@ void TestResolve() {
       {"./lib/util?v=1", main, Kind::kFile, "/data/app/lib/util.mjs?v=1"},
       {"?v=1", main, Kind::kUnresolved, Missing("?v=1", "")},
       {"#f", main, Kind::kUnresolved, Missing("#f", "")},
+      // A NUL, written or after the import map, names no file.
+      {std::string("./lib/util.mjs\0x", 16), main, Kind::kUnresolved,
+       Missing(std::string("./lib/util.mjs\0x", 16), "")},
+      {std::string("pre/util.mjs\0x", 14), main, Kind::kUnresolved,
+       Missing(std::string("./lib/util.mjs\0x", 16), "")},
       // "~/": appRoot, then appRoot/app.
       {"~/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
       {"~/under.mjs", main, Kind::kFile, "/data/app/app/under.mjs"},
