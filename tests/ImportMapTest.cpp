@@ -113,6 +113,13 @@ ParsedImportMap SampleMap() {
                           std::move(vendor));
   map.scopes.emplace_back(ImportMapScopePrefix("/r/vendor/deep/"),
                           std::move(vendorDeep));
+  ImportMapSection pkg;
+  Add(pkg, "a", "./pkg-a.mjs");
+  map.scopes.emplace_back(ImportMapScopePrefix("/r/pkg"), std::move(pkg));
+  ImportMapSection host;
+  Add(host, "a", "./host-a.mjs");
+  map.scopes.emplace_back(ImportMapScopePrefix("https://H.example"),
+                          std::move(host));
   FinishImportMap(map);
   return map;
 }
@@ -138,6 +145,13 @@ void TestLookup() {
       {"lib/x.mjs", "/r/vendor/deep/x.mjs", "./vendor-lib/x.mjs"},
       {"only-top", "/r/vendor/deep/x.mjs", "./top.mjs"},
       {"a", "/r/vendorish/x.mjs", "./a.mjs"},
+      // A scope key without a trailing '/' names one module, not a prefix.
+      {"a", "/r/pkg", "./pkg-a.mjs"},
+      {"a", "/r/pkgs/x.mjs", "./a.mjs"},
+      {"a", "/r/pkg/x.mjs", "./a.mjs"},
+      // Q9: an http(s) key written with no path scopes the whole origin.
+      {"a", "https://h.example/x.mjs", "./host-a.mjs"},
+      {"a", "https://h.example", "./host-a.mjs"},
       {"a", "", "./a.mjs"},
   };
   for (const Case& c : cases) {
@@ -145,8 +159,16 @@ void TestLookup() {
            c.specifier + " from " + c.referrer);
   }
 
-  Check(map.scopes.front().first == "/r/vendor/deep/",
-        "the most specific scope is first");
+  auto scopeIndex = [&map](const std::string& prefix) {
+    for (size_t i = 0; i < map.scopes.size(); i++) {
+      if (map.scopes[i].first == prefix) {
+        return i;
+      }
+    }
+    return map.scopes.size();
+  };
+  Check(scopeIndex("/r/vendor/deep/") < scopeIndex("/r/vendor/"),
+        "the more specific scope is first");
   Check(map.imports.prefixes.front().first == "lib/deep/",
         "the longest prefix is first");
   Check(ParsedImportMap().empty() && !map.empty(), "empty()");

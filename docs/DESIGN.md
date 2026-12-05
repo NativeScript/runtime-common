@@ -1477,7 +1477,10 @@ These are cheap and catch most port-style regressions without a device.
        and its '/'-terminated keys in a vector, longest first. A lookup
        allocates only on a hit, and scans only the prefix keys.
      - Scopes are sorted most specific first, and every matching scope is
-       tried before "imports".
+       tried before "imports". As in the import-map spec, a scope matches a
+       referrer equal to its key, or below a key that ends in `/`: the scope
+       `/data/app/pkg` does not apply to `/data/app/pkgs/x.mjs`. Q9's
+       path-less http(s) key still matches as a prefix.
    - **Resolver** (`ns/loader/Resolver.h`):
      - `ResolveSpecifier(spec, {key, path}, vocabulary, config, lookup)` is
        V8-free. `ResolveModuleSpecifier(isolate, spec, referrerKey, lookup)`

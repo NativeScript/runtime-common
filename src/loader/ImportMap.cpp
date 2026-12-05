@@ -4,6 +4,7 @@
 
 #include "ns/Platform.h"
 #include "ns/Trace.h"
+#include "ns/loader/ModuleIdentity.h"
 
 namespace nativescript::common::loader {
 
@@ -48,6 +49,25 @@ void IndexPrefixes(ImportMapSection& section) {
               }
               return a.first < b.first;
             });
+}
+
+// An http(s) scope prefix that ImportMapScopePrefix left with no path (Q9).
+// Its http(s) prefixes are spelled as registry keys are.
+bool IsPathlessHttpPrefix(std::string_view prefix) {
+  return IsHttpRegistryKey(prefix) &&
+         prefix.find('/', prefix.find("://") + 3) == std::string_view::npos;
+}
+
+// The import-map spec's scope match: the referrer itself, or below a
+// '/'-terminated prefix. A path-less http(s) prefix (Q9) matches as a prefix
+// too.
+bool ScopeMatches(std::string_view prefix, std::string_view referrer) {
+  if (referrer == prefix) {
+    return true;
+  }
+  return !prefix.empty() && referrer.size() > prefix.size() &&
+         referrer.compare(0, prefix.size(), prefix) == 0 &&
+         (prefix.back() == '/' || IsPathlessHttpPrefix(prefix));
 }
 
 }  // namespace
@@ -120,8 +140,7 @@ std::optional<std::string> LookupImportMap(const ParsedImportMap& map,
                                            std::string_view specifier,
                                            std::string_view referrer) {
   for (const auto& [prefix, section] : map.scopes) {
-    if (referrer.size() < prefix.size() ||
-        referrer.compare(0, prefix.size(), prefix) != 0) {
+    if (!ScopeMatches(prefix, referrer)) {
       continue;
     }
     std::optional<std::string> mapped = LookupInSection(section, specifier);

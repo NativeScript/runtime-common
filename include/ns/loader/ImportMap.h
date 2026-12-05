@@ -78,7 +78,10 @@ void FinishImportMap(ParsedImportMap& map);
 
 // `specifier` as the import map rewrites it for a module whose scope-matching
 // spelling is `referrer` (its file path, or its key when it has none);
-// nullopt when no entry applies. The most specific matching scope answers
+// nullopt when no entry applies. A scope matches a referrer equal to its
+// prefix, or one below a prefix that ends in '/'; a path-less http(s) prefix
+// (Q9) matches every referrer it prefixes. The most specific matching scope
+// answers
 // first, then less specific ones, then "imports"; within a section, an exact
 // key, then the longest '/'-terminated key that prefixes the specifier, with
 // the rest appended to its target.
