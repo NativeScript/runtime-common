@@ -144,10 +144,12 @@ std::optional<std::string> DecodePath(std::string_view pathname,
   return out;
 }
 
-// The decoded path of a file: or app: URL with an empty host.
+// The decoded path of a file: or app: URL with an empty host. An app: URL
+// whose path does not start with '/' (`app:x.mjs`) has an opaque path, which
+// the parser neither normalizes nor roots, so it names no path.
 std::optional<std::string> ParsedPath(const platform::UrlParts& url,
                                       Escapes escapes) {
-  if (!url.host.empty()) {
+  if (!url.host.empty() || (!url.pathname.empty() && url.pathname[0] != '/')) {
     return std::nullopt;
   }
   return DecodePath(url.pathname, escapes);

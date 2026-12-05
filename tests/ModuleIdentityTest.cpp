@@ -270,6 +270,11 @@ void TestAppSchemeOrigins() {
   Expect(OriginToPath("file:///etc/x.mjs", config), std::string("/etc/x.mjs"),
          "file: origin");
   Expect(OriginToPath("app://h/x.mjs", config), std::nullopt, "app: host");
+  Expect(OriginToPath("app:x.mjs", config), std::nullopt, "app: opaque path");
+  Expect(OriginToPath("app:x/../../y.mjs", config), std::nullopt,
+         "app: opaque path with dot segments");
+  Expect(OriginToPath("app:///%2e%2e/etc/x.mjs", config),
+         std::string("/root/app/etc/x.mjs"), "app: encoded dot segments");
 }
 
 // OriginToPath undoes ModuleOrigin for every file name it can spell.
@@ -374,6 +379,16 @@ void TestFileUrlToPath() {
        "/data/user/0/pkg/files/app/x.mjs"},
       {&app, "file:///app/x.mjs", "/root/app/x.mjs"},
       {&app, "app:///x.mjs", "/root/app/x.mjs"},
+      {&app, "app:/x.mjs", "/root/app/x.mjs"},
+      {&app, "app:", "/root/app"},
+      // A10: app: names a path under appRoot, so a path that does not start
+      // with '/' (an opaque path, which the parser leaves unnormalized) names
+      // none, and '..' never leaves appRoot.
+      {&app, "app:x.mjs", std::nullopt},
+      {&app, "app:x/../../y.mjs", std::nullopt},
+      {&app, "app:///../../etc/x.mjs", "/root/app/etc/x.mjs"},
+      {&app, "app:///%2e%2e/%2E%2e/etc/x.mjs", "/root/app/etc/x.mjs"},
+      {&app, "app:///.%2e/x.mjs", "/root/app/x.mjs"},
   };
   for (const Case& c : cases) {
     Expect(FileUrlToPath(c.url, *c.config), c.expected,
