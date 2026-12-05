@@ -1,0 +1,2 @@
+# Files moved from a runtime and kept byte-comparable with its copy until the
+# migration ends. They get formatted once both runtimes consume them from here.
