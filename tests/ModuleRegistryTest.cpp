@@ -181,6 +181,63 @@ void TestCanonicalKey() {
          "an unrecorded key is normalized");
 }
 
+// Legacy origins spell file names verbatim; the URL parser would read '#'
+// as a fragment and decode '%41'.
+void TestLegacyOriginKeys() {
+  LoaderConfig ios;
+  ios.appRoot = "/b/App.app/app";
+  ios.appRootOrigin = "file:///app";
+  ios.legacyOrigins = true;
+  ios.virtualFileRoots = {"/app"};
+  LoaderConfig android;
+  android.appRoot = "/data/user/0/pkg/files/app";
+  android.appRootOrigin = "file:///data/user/0/pkg/files/app";
+  android.legacyOrigins = true;
+  FakeModule a{1};
+  for (const LoaderConfig* config : {&ios, &android}) {
+    for (const std::string name : {"/h#.mjs", "/pct%41.mjs", "/d#/x%2F.mjs"}) {
+      for (const std::string query : {"", "?v=1"}) {
+        Table table;
+        const std::string key = config->appRoot + name + query;
+        table.Set(kEnv, key, &a, config->appRoot + name);
+        const std::string origin =
+            ModuleOrigin(config->appRoot + name, query, *config);
+        Expect(table.CanonicalKey(origin, *config, nullptr), key,
+               "legacy origin " + origin);
+      }
+    }
+  }
+  {
+    Table table;
+    table.Set(kEnv, "/etc/h#.mjs", &a, "/etc/h#.mjs");
+    Expect(table.CanonicalKey("file:///etc/h#.mjs", android, nullptr),
+           "/etc/h#.mjs", "legacy origin outside appRoot");
+  }
+  {
+    Table table;
+    Expect(table.CanonicalKey("file:///data/user/0/pkg/files/app/pct%41.mjs",
+                              android, nullptr),
+           "/data/user/0/pkg/files/app/pctA.mjs",
+           "unregistered: the URL parser reads it");
+    table.Set(kEnv, "/data/user/0/pkg/files/app/pctA.mjs", &a,
+              "/data/user/0/pkg/files/app/pctA.mjs");
+    Expect(table.CanonicalKey("file:///data/user/0/pkg/files/app/pct%41.mjs",
+                              android, nullptr),
+           "/data/user/0/pkg/files/app/pctA.mjs",
+           "the verbatim key is not registered: the URL parser reads it");
+  }
+  {
+    LoaderConfig optIn = android;
+    optIn.legacyOrigins = false;
+    Table table;
+    const std::string path = optIn.appRoot + "/h#%41.mjs";
+    table.Set(kEnv, path + "?v=1", &a, path);
+    Expect(
+        table.CanonicalKey(ModuleOrigin(path, "?v=1", optIn), optIn, nullptr),
+        path + "?v=1", "opt-in origins round-trip through the parser");
+  }
+}
+
 void TestLoadedUrls() {
   FakeModule a{1};
   Table table;
@@ -215,6 +272,7 @@ int main() {
   TestWritePath();
   TestFilePaths();
   TestCanonicalKey();
+  TestLegacyOriginKeys();
   TestLoadedUrls();
   if (failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -1227,6 +1227,15 @@ These are cheap and catch most port-style regressions without a device.
      else goes through ada. `OriginToPath` is that inverse. Node never parses
      its CommonJS frame paths as URLs either, and a legacy origin is a path
      written in `file://` syntax, not a URL.
+
+     A runtime-minted origin can also come back through JS, as
+     `invalidateModules(import.meta.url)` does. So under `legacyOrigins` the
+     registry reads a `file:` URL back verbatim first (`OriginToPath`, with
+     the query kept as written) and uses that key when it names a registered
+     module. Any other string still goes through ada. `RegistryKeyFor`,
+     `RemoveModuleFromRegistry` and `InvalidateModules` all go through this
+     (`RegistryTable::CanonicalKey`). Opt-in mode needs none of it: Q2
+     encodes its origins, and ada round-trips them.
    - **Q2. Encoding in opt-in mode.** Decided: opt-in origins and
      `import.meta.url` are percent-encoded as Node's `pathToFileURL` does,
      and `import.meta.filename` is the decoded path. A10's

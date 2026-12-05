@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +28,22 @@ inline std::string UnrecordedKeyPath(std::string_view key) {
     return std::string();
   }
   return std::string(KeyPath(key));
+}
+
+// The registry key a legacy origin names when read back verbatim: the path
+// OriginToPath gives and the query exactly as written. Empty when OriginToPath
+// rejects `origin`.
+inline std::string LegacyOriginKey(std::string_view origin,
+                                   const LoaderConfig& config) {
+  std::optional<std::string> path = OriginToPath(origin, config);
+  if (!path) {
+    return std::string();
+  }
+  const size_t query = origin.find('?');
+  if (query != std::string_view::npos) {
+    path->append(origin.substr(query));
+  }
+  return std::move(*path);
 }
 
 // Whether GetLoadedModuleUrls lists `key`: a blob: key, or a key spelled as
@@ -145,14 +162,24 @@ class RegistryTable {
     return it != entries_.end() && !it->second.filePath.empty();
   }
 
-  // CanonicalizeModuleKey, except that a registered file module's key is
-  // already canonical: its path may contain '?', which the key alone cannot
-  // tell from a query.
+  // CanonicalizeModuleKey, except for two spellings the URL parser would
+  // misread:
+  // - A registered file module's key is already canonical: its path may
+  //   contain '?', which the key alone cannot tell from a query.
+  // - Under legacyOrigins, a file: URL that reads back verbatim (Q1) as a
+  //   registered key names that module: the runtime wrote it with the path
+  //   unencoded, so a '#' or '%XX' in a file name is not URL syntax there.
   std::string CanonicalKey(
       const std::string& key, const LoaderConfig& config,
       const http::CanonicalizationConfig* vocabulary) const {
     if (!key.empty() && key.front() == '/' && HasRecordedPath(key)) {
       return key;
+    }
+    if (config.legacyOrigins && key.compare(0, 5, "file:") == 0) {
+      std::string verbatim = LegacyOriginKey(key, config);
+      if (!verbatim.empty() && entries_.count(verbatim) != 0) {
+        return verbatim;
+      }
     }
     return CanonicalizeModuleKey(key, config, vocabulary);
   }
