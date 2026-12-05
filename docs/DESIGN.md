@@ -1,9 +1,10 @@
 # A shared module-loader core for the iOS and Android runtimes
 
 Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
-repository and its build wiring) is under way. F3 (a private submodule
-repository) and F7 (the `nativescript::common` namespace) are decided; the
-rest of §7 is open. iOS #622 has since merged (052675a1); its Android port is
+repository and its build wiring) is done, and step 5 (the HTTP policy core)
+is built in `ns/http/`. F3 (a submodule repository), F7 (the
+`nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
+open. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
 
 Baseline: NativeScript/ios `origin/main` 73c99f9f, NativeScript/android
@@ -381,15 +382,17 @@ using Deadline = std::optional<std::chrono::steady_clock::time_point>;
 
 ### 4.5 HTTP transport (report C §3)
 
-The cut is at **one attempt**. The core owns:
-- the gate and allowlist;
-- the header set;
+Built: `ns/http/ModuleTransport.h` (the seam) and `ns/http/ModuleFetch.h` (the
+loader's API). The cut is at **one attempt**. The core owns:
+- the gate and allowlist, re-checked against the URL a redirect ended at;
+- the header set, `User-Agent: NativeScript-HTTP-ESM` included;
 - the timeout, retry and deadline policy;
 - classification;
-- the cache switch and its inspector holders;
-- Clear-Site-Data parsing.
+- the cache switch and its holders;
+- Clear-Site-Data parsing and scope;
+- the fetch threads for transports that block, capped per host class.
 
-The transport only performs attempts.
+The transport only performs attempts and stores the cache.
 
 ```cpp
 namespace nativescript::common::http {
@@ -397,42 +400,56 @@ namespace nativescript::common::http {
 struct AttemptRequest {
   std::string url;                  // gated, NormalizeHttpModuleUrl spelling, never canonicalized
   FetchPath path;                   // kGraphWalk | kSynchronousFallback (separate connections)
-  std::chrono::milliseconds timeout;
-  bool useCache;                    // sampled once per fetch by the core
-  const Headers* headers;
+  std::chrono::milliseconds timeout;    // idle bound, > 0, clamped to the deadline
+  std::chrono::milliseconds waitBound;  // sync only: timeout + 5 s, honoured if cancellable
+  bool useCache;                    // sampled once per fetch, when it is issued
+  std::vector<RequestHeader> headers;   // core-built, no-cache pair included when off
 };
 struct AttemptOutcome {
-  bool arrived; int status; std::string contentType, body, finalUrl;
+  bool arrived;                     // status line, and for a 2xx the whole body
+  int status; std::string contentType, body;
+  std::string finalUrl;             // after redirects, set whenever `arrived`
   std::vector<std::string> clearSiteData;   // raw; the core parses and applies
+  bool malformedUrl, waitExpired;   // neither is retried
   std::string errorDescription;
 };
 
 class ModuleTransport {
  public:
+  virtual const char* Name() const = 0;
   virtual AttemptOutcome FetchBlocking(const AttemptRequest&) = 0;
-  // Default (in core): FetchBlocking on per-host-class lanes (Android's lanes, moved).
-  virtual void FetchAsync(AttemptRequest, std::function<void(AttemptOutcome)> anyThreadOnce);
   virtual bool SchedulesItself() const { return false; }   // NSURLSession: true
+  // Only used when SchedulesItself(); otherwise the core runs FetchBlocking on its
+  // fetch threads (Android's lanes, moved).
+  virtual void FetchAsync(AttemptRequest, std::function<void(AttemptOutcome)> anyThreadOnce);
+  // The retry delay of a self-scheduling transport. Default: one core timer thread;
+  // iOS overrides it with dispatch_after so each task gets an autorelease pool.
+  virtual bool PostDelayed(std::chrono::milliseconds, std::function<void()>);
   virtual CacheOpResult ClearAll() = 0;
   virtual CacheOpResult ClearOrigin(const std::string& origin) = 0;
+  virtual void OnFetchThreadStart() {}   // Android: JVM attach
+  virtual void OnFetchThreadExit() {}    // Android: JVM detach
 };
 
 }  // namespace nativescript::common::http
 
 namespace nativescript::common::platform {
+http::HttpLoaderConfig ReadHttpLoaderConfig();   // once per process, before any cache setter
 http::ModuleTransport& HttpTransport();
-void OnLaneThreadStart();   // Android: JVM attach
-void OnLaneThreadExit();    // Android: JVM detach
 }
 ```
 
-- **iOS** keeps its NSURLSession partitions, NSURLCache generations and
-  delegate queues inside the transport.
+- **iOS** keeps its NSURLSession partitions, NSURLCache generations, launch
+  options and delegate queues inside the transport.
 - **Android** keeps OkHttp, HttpURLConnection, StrictMode and JNI frame
-  handling inside it.
+  handling inside it. Its transport cannot cancel a blocking attempt yet, so
+  its synchronous fallback still has no total-wait bound (D7).
 - Both already satisfy this contract (report C §2): completion exactly once, on
   any thread, possibly inline; never canonicalize; the sync path never shares
   the walk's connections.
+- The retry delay of a self-scheduling transport runs through its
+  `PostDelayed`, holding no connection. On the fetch threads it still sleeps,
+  holding the slot for 120 ms (D1, v1).
 
 ### 4.6 Threads
 
@@ -714,22 +731,25 @@ the #383/#444 ↔ android#1965/#2021 work):
 | C4 | File `import()` pumping | #622: async; Android main: sync pump | #622 |
 | C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | Android |
 
-### D. HTTP (report C §3 D1–D10, condensed)
+### D. HTTP (report C §3 D1–D10): decided 2026-12-05
 
-- **Sync fallback total wait bound:** take iOS's timeout + 5 s. Android needs a
-  cancellable call for it.
-- **What counts as a transport error:** take Android's rule; a status-bearing
-  response is never one.
-- **Clear-Site-Data scope:** take iOS's rule, response origin plus requesting
-  origin.
-- **Failed cache clears:** report them, as Android does. JS throws and the
-  inspector answers `-32000`.
-- **Inspector bookkeeping:** take iOS's shape, a holder set keyed by connection
-  id.
-- **User-Agent:** one value on both. iOS sends none today.
-- **Queue time counts against the deadline,** as on Android.
-- **Open, neither side does it:** re-check the gate after redirects. Expose
-  `finalUrl` now so the check can be added.
+All ten as report C recommends, built in `ns/http/`:
+
+| # | Decision |
+|---|---|
+| D1 | The retry delay runs off-thread on a core timer for self-scheduling transports. Fetch threads sleep through it for now. |
+| D2 | Queue time counts against the deadline: each attempt's timeout is computed when it starts. |
+| D3 | The cache switch is sampled once per fetch, when it is issued; a retry reuses it. |
+| D4 | Clear-Site-Data clears the response's origin plus the fetching origin, each once, before the fetch is reported. |
+| D5 | Failed cache clears are reported (`CacheOpResult`). JS throws and the inspector answers `-32000`. |
+| D6 | Cache holders are a set keyed by an opaque id (`SetModuleHttpCacheDisabledBy`), idempotent per id. |
+| D7 | The sync fallback's total wait is the attempt timeout + 5 s. Android cannot cancel an attempt yet, so its wait stays unbounded until its transport can. |
+| D8 | `User-Agent: NativeScript-HTTP-ESM` on both. |
+| D9 | Deadlines are `optional<steady_clock::time_point>` everywhere. |
+| D10 | The gate is re-checked against the final URL after redirects. A transport that does not report it fails closed while an allowlist is in force. The redirect is still followed first, so the request reaches the target before the check. |
+
+Also: a transport error is a response that did not arrive (Android's rule): a
+status-bearing answer never is, unless it is a 2xx whose body failed.
 
 ### E. Error policy
 
