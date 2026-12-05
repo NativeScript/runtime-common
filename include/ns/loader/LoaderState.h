@@ -11,6 +11,7 @@
 #include "ns/LoaderConfig.h"
 #include "ns/http/ModuleFetch.h"
 #include "ns/loader/ImportMap.h"
+#include "ns/loader/Resolver.h"
 
 // The module loader's per-isolate state: the configuration an isolate loads
 // with, the point from which it accepts no new loading work, and the
@@ -78,6 +79,14 @@ const http::CanonicalizationConfig* CanonicalizationConfigFor(
 
 // Whether `url` matches one of `isolate`'s volatile patterns.
 bool IsVolatileModuleUrl(v8::Isolate* isolate, std::string_view url);
+
+// ResolveSpecifier from the importer registered under `referrerKey` (empty
+// when unknown), with `isolate`'s vocabulary, config and registry. Unresolved
+// once the runtime has closed its state.
+ModuleResolution ResolveModuleSpecifier(
+    v8::Isolate* isolate, std::string_view specifier,
+    std::string_view referrerKey,
+    ImportMapLookup lookup = ImportMapLookup::kApply);
 
 }  // namespace nativescript::common::loader
 

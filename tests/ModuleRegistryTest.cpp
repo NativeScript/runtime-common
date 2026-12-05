@@ -137,12 +137,14 @@ void TestFilePaths() {
   FakeModule a{1};
   Table table;
   table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "/r/q?x.mjs");
-  Expect(table.FilePathFor("/r/q?x.mjs?v=1"), "/r/q?x.mjs", "recorded path");
+  Expect(std::string(table.FilePathFor("/r/q?x.mjs?v=1")), "/r/q?x.mjs",
+         "recorded path");
   Check(table.HasRecordedPath("/r/q?x.mjs?v=1"), "has a record");
 
   // The record belongs to the module that holds the key.
   table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "");
-  Expect(table.FilePathFor("/r/q?x.mjs?v=1"), "/r/q", "record cleared");
+  Expect(std::string(table.FilePathFor("/r/q?x.mjs?v=1")), "/r/q",
+         "record cleared");
   table.Set(kEnv, "/r/q?x.mjs?v=1", &a, "/r/q?x.mjs");
   table.Erase(kEnv, "/r/q?x.mjs?v=1");
   Check(!table.HasRecordedPath("/r/q?x.mjs?v=1"), "record erased");
@@ -159,7 +161,8 @@ void TestFilePaths() {
       {"app:///a.mjs", ""},        {"", ""},
   };
   for (const Case& c : unrecorded) {
-    Expect(table.FilePathFor(c.key), c.path, "unrecorded path of " + c.key);
+    Expect(std::string(table.FilePathFor(c.key)), c.path,
+           "unrecorded path of " + c.key);
   }
 }
 

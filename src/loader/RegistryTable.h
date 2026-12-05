@@ -12,6 +12,7 @@
 
 #include "ns/LoaderConfig.h"
 #include "ns/http/ModuleFetch.h"
+#include "ns/loader/ImportMap.h"
 #include "ns/loader/ModuleIdentity.h"
 
 namespace nativescript::common::loader {
@@ -19,15 +20,15 @@ namespace nativescript::common::loader {
 // The path a file module's key names when the registry recorded none: the key
 // up to its first '?' (after "file://" for a file: URL key). Empty for an
 // empty key, an http(s) key and any other key with a URL scheme.
-inline std::string UnrecordedKeyPath(std::string_view key) {
+inline std::string_view UnrecordedKeyPath(std::string_view key) {
   constexpr std::string_view kFile = "file://";
   if (key.substr(0, kFile.size()) == kFile) {
-    return std::string(KeyPath(key.substr(kFile.size())));
+    return KeyPath(key.substr(kFile.size()));
   }
   if (key.empty() || HasUrlScheme(key) || IsHttpRegistryKey(key)) {
-    return std::string();
+    return std::string_view();
   }
-  return std::string(KeyPath(key));
+  return KeyPath(key);
 }
 
 // The registry key a legacy origin names when read back verbatim: the path
@@ -149,7 +150,8 @@ class RegistryTable {
   }
 
   // The file recorded for `key`, or, when there is none, UnrecordedKeyPath.
-  std::string FilePathFor(const std::string& key) const {
+  // A view into the record or into `key`.
+  std::string_view FilePathFor(std::string_view key) const {
     auto it = entries_.find(key);
     if (it != entries_.end() && !it->second.filePath.empty()) {
       return it->second.filePath;
@@ -157,7 +159,7 @@ class RegistryTable {
     return UnrecordedKeyPath(key);
   }
 
-  bool HasRecordedPath(const std::string& key) const {
+  bool HasRecordedPath(std::string_view key) const {
     auto it = entries_.find(key);
     return it != entries_.end() && !it->second.filePath.empty();
   }
@@ -299,7 +301,8 @@ class RegistryTable {
     }
   }
 
-  std::unordered_map<std::string, Entry> entries_;
+  std::unordered_map<std::string, Entry, StringViewHash, std::equal_to<>>
+      entries_;
   std::unordered_map<int, std::vector<std::string>> keysByHash_;
   std::unordered_map<int, std::vector<Facade>> facadesByTargetHash_;
 };

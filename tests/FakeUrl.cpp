@@ -1,4 +1,5 @@
-// platform::ParseUrl for host tests built without ada (see NS_ADA_DIR in
+// platform::ParseUrl, ParseModuleUrl and BlobStoreUrl for host tests built
+// without ada (see NS_ADA_DIR in
 // CMakeLists.txt): enough of the WHATWG URL parser for the URLs the tests use.
 // Hierarchical URLs only; no IDNA, IPv6, or opaque paths.
 
@@ -227,6 +228,36 @@ std::optional<UrlParts> ParseUrl(std::string_view rawInput,
   }
   resolved->query = query;
   return Serialize(*resolved);
+}
+
+}  // namespace nativescript::common::platform
+
+namespace nativescript::common::platform {
+
+ModuleUrl ParseModuleUrl(std::string_view input, std::string_view base) {
+  ModuleUrl result;
+  const std::optional<UrlParts> parts = ParseUrl(input, base);
+  if (!parts) {
+    return result;
+  }
+  result.parsed = true;
+  result.http = parts->protocol == "http:" || parts->protocol == "https:";
+  result.href = parts->href;
+  return result;
+}
+
+std::string BlobStoreUrl(std::string_view input) {
+  if (input.size() < 5) {
+    return std::string();
+  }
+  std::string scheme(input.substr(0, 5));
+  for (char& c : scheme) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (scheme != "blob:") {
+    return std::string();
+  }
+  return scheme + std::string(input.substr(5, input.find('#') - 5));
 }
 
 }  // namespace nativescript::common::platform

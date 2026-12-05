@@ -134,4 +134,20 @@ bool IsVolatileModuleUrl(v8::Isolate* isolate, std::string_view url) {
   return state != nullptr && IsVolatileUrl(state->vocabulary, url);
 }
 
+ModuleResolution ResolveModuleSpecifier(v8::Isolate* isolate,
+                                        std::string_view specifier,
+                                        std::string_view referrerKey,
+                                        ImportMapLookup lookup) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    ModuleResolution unresolved;
+    unresolved.specifier = std::string(specifier);
+    return unresolved;
+  }
+  const ResolveReferrer referrer{referrerKey,
+                                 state->registry.FilePathFor(referrerKey)};
+  return ResolveSpecifier(specifier, referrer, state->vocabulary,
+                          LoaderConfigFor(isolate), lookup);
+}
+
 }  // namespace nativescript::common::loader

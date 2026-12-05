@@ -43,6 +43,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/loader/CodeCache.cpp
         src/loader/ImportMap.cpp
         src/loader/ModuleIdentity.cpp
+        src/loader/Resolver.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -109,6 +110,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
+            ResolverTest
     )
     if (NS_ADA_DIR)
         add_library(ns_test_url STATIC tests/AdaUrl.cpp ${NS_ADA_DIR}/ada.cpp)

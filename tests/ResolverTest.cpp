@@ -1,0 +1,374 @@
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "FakePlatform.h"
+#include "ns/AppFiles.h"
+#include "ns/LoaderConfig.h"
+#include "ns/Platform.h"
+#include "ns/loader/ImportMap.h"
+#include "ns/loader/Resolver.h"
+
+namespace {
+std::atomic<long> allocations{0};
+}  // namespace
+
+void* operator new(size_t size) {
+  allocations++;
+  void* p = std::malloc(size == 0 ? 1 : size);
+  if (p == nullptr) {
+    throw std::bad_alloc();
+  }
+  return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+
+using namespace nativescript::common;
+using namespace nativescript::common::loader;
+using Kind = ModuleResolution::Kind;
+
+namespace {
+
+int failures = 0;
+
+void Expect(const std::string& actual, const std::string& expected,
+            const std::string& what) {
+  if (actual != expected) {
+    failures++;
+    std::fprintf(stderr, "FAIL %s\n  expected: %s\n  actual:   %s\n",
+                 what.c_str(), expected.c_str(), actual.c_str());
+  }
+}
+
+const char* KindName(Kind kind) {
+  switch (kind) {
+    case Kind::kUnresolved:
+      return "unresolved";
+    case Kind::kBuiltin:
+      return "builtin";
+    case Kind::kHttp:
+      return "http";
+    case Kind::kFile:
+      return "file";
+    case Kind::kBlob:
+      return "blob";
+  }
+  return "?";
+}
+
+constexpr const char* kRoot = "/data/app";
+
+LoaderConfig Config() {
+  LoaderConfig config;
+  config.appRoot = kRoot;
+  config.virtualFileRoots = {"/app"};
+  config.appRootAliases = {{"/data/alias", "/data"}};
+  return config;
+}
+
+void SetFiles() {
+  fake_platform::ClearFiles();
+  for (const char* path : {
+           "/data/app/main.mjs",
+           "/data/app/lib/util.mjs",
+           "/data/app/lib/plain.js",
+           "/data/app/pkg/index.mjs",
+           "/data/app/legacy/index.js",
+           "/data/app/app/under.mjs",
+           "/data/app/dual",
+           "/data/app/dual.mjs",
+           "/data/app/h#.mjs",
+           "/etc/outside.mjs",
+           "/data/appx/y.mjs",
+           "/data/app/data/appx/y.mjs",
+           "/.mjs",
+       }) {
+    fake_platform::SetFile(path, "export {}", "t");
+  }
+}
+
+LoaderVocabulary Vocabulary() {
+  LoaderVocabulary vocabulary;
+  std::string error;
+  auto add = [&](ImportMapSection& section, const char* key,
+                 const char* target) {
+    if (!AddImportMapEntry(section, "imports", key, target, &error)) {
+      failures++;
+      std::fprintf(stderr, "FAIL add %s: %s\n", key, error.c_str());
+    }
+  };
+  ParsedImportMap& map = vocabulary.importMap;
+  add(map.imports, "alias", "./lib/util.mjs");
+  add(map.imports, "fs-alias", "node:fs");
+  add(map.imports, "pre/", "./lib/");
+  add(map.imports, "remote", "https://h.example/r.mjs");
+  add(map.imports, "rooted", "/lib/plain");
+  add(map.imports, "blobbed", "blob:nativescript/1#x");
+  ImportMapSection scoped;
+  add(scoped, "alias", "./scoped.mjs");
+  map.scopes.emplace_back(ImportMapScopePrefix("https://h.example/app/"),
+                          std::move(scoped));
+  ImportMapSection pkgScope;
+  add(pkgScope, "alias", "../lib/plain.js");
+  map.scopes.emplace_back(ImportMapScopePrefix("/data/app/pkg/"),
+                          std::move(pkgScope));
+  FinishImportMap(map);
+  return vocabulary;
+}
+
+struct Case {
+  std::string specifier;
+  ResolveReferrer referrer;
+  Kind kind;
+  // kFile: the key; kHttp, kBlob: the url; kBuiltin: the specifier;
+  // kUnresolved: UnresolvedModuleMessage.
+  std::string expected;
+  ImportMapLookup lookup = ImportMapLookup::kApply;
+};
+
+std::string Answer(const ModuleResolution& r) {
+  switch (r.kind) {
+    case Kind::kFile:
+      return r.key;
+    case Kind::kHttp:
+    case Kind::kBlob:
+      return r.url;
+    case Kind::kBuiltin:
+      return r.specifier;
+    case Kind::kUnresolved:
+      return UnresolvedModuleMessage(r);
+  }
+  return std::string();
+}
+
+std::string Missing(const std::string& specifier, const std::string& tried) {
+  return "Cannot find module '" + specifier + "' (tried " + tried + ")";
+}
+
+std::string Blocked(const std::string& specifier, const std::string& importer,
+                    const std::string& reason) {
+  return "Cannot resolve module specifier \"" + specifier +
+         "\" imported from " + importer + ": " + reason;
+}
+
+void TestResolve() {
+  SetFiles();
+  const LoaderConfig config = Config();
+  const LoaderVocabulary vocabulary = Vocabulary();
+  const ResolveReferrer main{"/data/app/main.mjs", "/data/app/main.mjs"};
+  const ResolveReferrer pkg{"/data/app/pkg/index.mjs",
+                            "/data/app/pkg/index.mjs"};
+  const ResolveReferrer queried{"/data/app/lib/util.mjs?v=1",
+                                "/data/app/lib/util.mjs"};
+  const ResolveReferrer none{"", ""};
+  const std::string httpKey = "https://h.example/app/main.mjs";
+  const ResolveReferrer http{httpKey, ""};
+  const std::string bareReason =
+      "it is not in the import map (bare specifiers from an HTTP module must "
+      "be mapped).";
+
+  const std::vector<Case> cases = {
+      // Builtins, before the import map.
+      {"ns:fs", main, Kind::kBuiltin, "ns:fs"},
+      {"node:path", http, Kind::kBuiltin, "node:path"},
+      {"ns:", main, Kind::kBuiltin, "ns:"},
+      // Relative, joined lexically against the importer's file.
+      {"./lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"./lib/../lib/./util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"../app/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"./plain", queried, Kind::kFile, "/data/app/lib/plain.js"},
+      {"./lib/util.mjs", none, Kind::kFile, "/data/app/lib/util.mjs"},
+      // Probe order: as written, .mjs, .js, index.mjs, index.js.
+      {"./lib/util", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"./lib/plain", main, Kind::kFile, "/data/app/lib/plain.js"},
+      {"./dual", main, Kind::kFile, "/data/app/dual"},
+      {"./pkg", main, Kind::kFile, "/data/app/pkg/index.mjs"},
+      {"./pkg/", main, Kind::kFile, "/data/app/pkg/index.mjs"},
+      {"./legacy", main, Kind::kFile, "/data/app/legacy/index.js"},
+      {"./nope", main, Kind::kUnresolved, Missing("./nope", "/data/app/nope")},
+      // The query is part of the key; the fragment is not (Q8: nothing
+      // before them resolves to nothing).
+      {"./lib/util.mjs?v=1#f", main, Kind::kFile, "/data/app/lib/util.mjs?v=1"},
+      {"./lib/util?v=1", main, Kind::kFile, "/data/app/lib/util.mjs?v=1"},
+      {"?v=1", main, Kind::kUnresolved, Missing("?v=1", "")},
+      {"#f", main, Kind::kUnresolved, Missing("#f", "")},
+      // "~/": appRoot, then appRoot/app.
+      {"~/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"~/under.mjs", main, Kind::kFile, "/data/app/app/under.mjs"},
+      {"~/nope", main, Kind::kUnresolved,
+       Missing("~/nope", "/data/app/app/nope")},
+      // Root-absolute: under appRoot, then without a leading /app; a path
+      // already under appRoot as is (Q7).
+      {"/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"/app/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"/app/under.mjs", main, Kind::kFile, "/data/app/app/under.mjs"},
+      {"/data/app/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"/data/alias/app/lib/util.mjs", main, Kind::kFile,
+       "/data/app/lib/util.mjs"},
+      {"/etc/outside.mjs", main, Kind::kUnresolved,
+       Missing("/etc/outside.mjs", "/data/app/etc/outside.mjs")},
+      {"/data/appx/y.mjs", main, Kind::kFile, "/data/app/data/appx/y.mjs"},
+      // Bare, unmapped: under appRoot.
+      {"lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"lodash", main, Kind::kUnresolved,
+       Missing("lodash", "/data/app/lodash")},
+      // file: and app: URLs (A3, A10, Q3, Q10).
+      {"file:///data/app/lib/util.mjs", main, Kind::kFile,
+       "/data/app/lib/util.mjs"},
+      {"file:///data/app/lib/util", main, Kind::kFile,
+       "/data/app/lib/util.mjs"},
+      {"file:///data/app/lib/util.mjs?v=2#f", main, Kind::kFile,
+       "/data/app/lib/util.mjs?v=2"},
+      {"file:///etc/outside.mjs", main, Kind::kFile, "/etc/outside.mjs"},
+      {"file:///app/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"file://localhost/etc/outside.mjs", main, Kind::kFile,
+       "/etc/outside.mjs"},
+      {"file:///data/app/h%23.mjs", main, Kind::kFile, "/data/app/h#.mjs"},
+      {"file:///", main, Kind::kFile, "/.mjs"},
+      {"app:///lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"file://host/etc/outside.mjs", main, Kind::kUnresolved,
+       Missing("file://host/etc/outside.mjs", "file://host/etc/outside.mjs")},
+      {"file:///data/app/a%2Fb.mjs", main, Kind::kUnresolved,
+       Missing("file:///data/app/a%2Fb.mjs", "file:///data/app/a%2Fb.mjs")},
+      // The import map (A9): a target may name a builtin, an http(s) URL, a
+      // blob: URL; it is resolved from the importer, never mapped again.
+      {"alias", main, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"alias", pkg, Kind::kFile, "/data/app/lib/plain.js"},
+      {"fs-alias", main, Kind::kBuiltin, "node:fs"},
+      {"pre/plain", main, Kind::kFile, "/data/app/lib/plain.js"},
+      {"pre/util?v=3", main, Kind::kFile, "/data/app/lib/util.mjs?v=3"},
+      {"remote", main, Kind::kHttp, "https://h.example/r.mjs"},
+      {"rooted", main, Kind::kFile, "/data/app/lib/plain.js"},
+      {"blobbed", main, Kind::kBlob, "blob:nativescript/1"},
+      {"alias", main, Kind::kUnresolved, Missing("alias", "/data/app/alias"),
+       ImportMapLookup::kSkip},
+      // blob: and http(s) URLs.
+      {"blob:nativescript/2#frag", main, Kind::kBlob, "blob:nativescript/2"},
+      {"https://h.example/x.mjs", main, Kind::kHttp, "https://h.example/x.mjs"},
+      // An http(s) importer: a browser's rules.
+      {"./x.mjs", http, Kind::kHttp, "https://h.example/app/x.mjs"},
+      {"../x.mjs", http, Kind::kHttp, "https://h.example/x.mjs"},
+      {"/x.mjs", http, Kind::kHttp, "https://h.example/x.mjs"},
+      {"//other.example/x.mjs", http, Kind::kHttp,
+       "https://other.example/x.mjs"},
+      {"https://other.example/y.mjs", http, Kind::kHttp,
+       "https://other.example/y.mjs"},
+      {"lodash", http, Kind::kUnresolved,
+       Blocked("lodash", httpKey, bareReason)},
+      {".x", http, Kind::kUnresolved, Blocked(".x", httpKey, bareReason)},
+      {"~/x.mjs", http, Kind::kUnresolved,
+       Blocked("~/x.mjs", httpKey,
+               "app-relative \"~/\" paths are not available to modules loaded "
+               "over HTTP (use a file:// URL, an import-map entry, or "
+               "createRequire).")},
+      {"foo://x/y", http, Kind::kUnresolved, Missing("foo://x/y", "foo://x/y")},
+      {"file:///data/app/lib/util.mjs", http, Kind::kFile,
+       "/data/app/lib/util.mjs"},
+      {"app:///lib/util.mjs", http, Kind::kFile, "/data/app/lib/util.mjs"},
+      {"alias", http, Kind::kHttp, "https://h.example/app/scoped.mjs"},
+      {"pre/plain.js", http, Kind::kHttp, "https://h.example/app/lib/plain.js"},
+      {"remote", http, Kind::kHttp, "https://h.example/r.mjs"},
+  };
+  for (const Case& c : cases) {
+    const ModuleResolution r =
+        ResolveSpecifier(c.specifier, c.referrer, vocabulary, config, c.lookup);
+    const std::string what =
+        c.specifier + " from '" + std::string(c.referrer.key) + "'" +
+        (c.lookup == ImportMapLookup::kSkip ? " (skip)" : "");
+    Expect(KindName(r.kind), KindName(c.kind), what + ": kind");
+    Expect(Answer(r), c.expected, what);
+    if (r.kind == Kind::kFile) {
+      Expect(r.path + r.query, r.key, what + ": key is path + query");
+    }
+  }
+
+  const ModuleResolution mapped =
+      ResolveSpecifier("alias", main, vocabulary, config);
+  Expect(mapped.specifier, "./lib/util.mjs", "specifier after the map");
+  Expect(ResolveSpecifier("", main, vocabulary, config).attempted, "",
+         "an empty specifier");
+}
+
+// What one resolve allocates, beyond the fake platform::Stat (which copies
+// its argument into a std::string). Each Stat above builds its argument
+// (the "- 1").
+void ReportAllocations() {
+  // An app root as long as a real one, so no path fits a short-string buffer.
+  const std::string root =
+      "/private/var/containers/Bundle/Application/"
+      "0F5C7E2A-1B3D-4E5F-8A9B-0C1D2E3F4A5B/App.app/app";
+  fake_platform::ClearFiles();
+  for (const char* file :
+       {"/main.mjs", "/lib/util.mjs", "/lib/plain.js", "/legacy/index.js"}) {
+    fake_platform::SetFile(root + file, "export {}", "t");
+  }
+  LoaderConfig config = Config();
+  config.appRoot = root;
+  const LoaderVocabulary empty;
+  const LoaderVocabulary vocabulary = Vocabulary();
+  fake_platform::SetTraceEnabled(false);
+  const std::string mainPath = root + "/main.mjs";
+  const ResolveReferrer main{mainPath, mainPath};
+
+  const long beforeMiss = allocations;
+  (void)platform::Stat(root + "/not-there.mjs");
+  const long statMiss = allocations - beforeMiss - 1;
+  const long beforeHit = allocations;
+  (void)platform::Stat(root + "/lib/util.mjs");
+  const long statHit = allocations - beforeHit - 1;
+
+  const ResolveReferrer http{"https://h.example/app/main.mjs", ""};
+  struct Probe {
+    const char* label;
+    std::string specifier;
+    const LoaderVocabulary* vocabulary;
+    const ResolveReferrer* referrer;
+  };
+  const std::vector<Probe> probes = {
+      {"relative, exact hit, no map", "./lib/util.mjs", &empty, &main},
+      {"relative, exact hit, map present", "./lib/util.mjs", &vocabulary,
+       &main},
+      {"relative, .mjs probe", "./lib/util", &empty, &main},
+      {"relative, index.js probe", "./legacy", &empty, &main},
+      {"mapped exact", "alias", &vocabulary, &main},
+      {"mapped prefix", "pre/plain", &vocabulary, &main},
+      {"relative with a query", "./lib/util.mjs?v=1", &empty, &main},
+      {"file: URL", "file://" + root + "/lib/util.mjs", &empty, &main},
+      {"builtin", "ns:fs", &vocabulary, &main},
+      {"http URL", "https://h.example/x.mjs", &empty, &main},
+      {"relative from an http importer", "./x.mjs", &empty, &http},
+  };
+  std::printf("allocations per resolve, tracing off (fake Stat excluded):\n");
+  for (const Probe& probe : probes) {
+    // Warm once: the first call may initialise statics.
+    (void)ResolveSpecifier(probe.specifier, *probe.referrer, *probe.vocabulary,
+                           config);
+    const int statsBefore = fake_platform::statCalls;
+    const long before = allocations;
+    const ModuleResolution r = ResolveSpecifier(
+        probe.specifier, *probe.referrer, *probe.vocabulary, config);
+    const long total = allocations - before;
+    const int stats = fake_platform::statCalls - statsBefore;
+    const int hits = r.kind == Kind::kFile ? 1 : 0;
+    const long own = total - (stats - hits) * statMiss - hits * statHit;
+    std::printf("  %-34s %ld (%d stat)\n", probe.label, own, stats);
+  }
+}
+
+}  // namespace
+
+int main() {
+  TestResolve();
+  ReportAllocations();
+  if (failures != 0) {
+    std::fprintf(stderr, "%d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("ResolverTest: ok\n");
+  return 0;
+}

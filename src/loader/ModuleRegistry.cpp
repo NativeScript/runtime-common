@@ -97,8 +97,8 @@ std::string FindKeyForModule(v8::Isolate* isolate,
 
 std::string ModuleFilePathForKey(v8::Isolate* isolate, const std::string& key) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
-  return state != nullptr ? state->registry.FilePathFor(key)
-                          : UnrecordedKeyPath(key);
+  return std::string(state != nullptr ? state->registry.FilePathFor(key)
+                                      : UnrecordedKeyPath(key));
 }
 
 std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate) {
