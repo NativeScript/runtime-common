@@ -323,8 +323,9 @@ Built: the code cache, in `nativescript::common::loader`.
   everything queued in one loop task.
 - **`ns/loader/FileCompile.h`**: `CompileFileEsModule` and
   `CompileFileClassicScript`. Each does `Stat`, then `ReadFile`, consumes a
-  fresh cache once `SourceUnchanged` holds, compiles, and queues creation
-  when there was no cache or V8 rejected it. A missing file throws `JsError`
+  fresh cache, compiles, and queues creation when there was no cache or V8
+  rejected it. Only a debug build re-checks `SourceUnchanged` before it
+  consumes the cache (B5). A missing file throws `JsError`
   "Cannot find module", an unreadable one "Cannot read module". A compile
   error returns empty with the exception pending. The caller passes the
   script origin (A10) and the classic wrapper (A7) as parameters.
@@ -511,7 +512,6 @@ iOS adopts `IsolateState` only after that lands.
 | `LoadNativeModule(path)` | Android `.so` addons and `system_lib://` |
 | `ReportFatalToDeveloper(title, msg, stack)` | iOS error modal |
 | `TraceModuleLoad(path)` → RAII scope | Android profiler frames and crash breadcrumbs |
-| `SourceReadLock(isolate)` | Android debug LiveSync mutex around source reads (per `Runtime`) |
 | `ExternalMemoryCharge(isolate, bytes)` | iOS charges through its gate id; Android uses `v8::ExternalMemoryAccounter`. Same V8, so probably the plain accounter for both; needs a check against #507 |
 
 ---
@@ -754,10 +754,10 @@ the default flips (or the override is kept), decided then.
 | # | Question | Rec |
 |---|---|---|
 | B1 | Cache on by default in release? iOS yes, Android opt-in (`android.codeCache`) | Keep it per platform as `LoaderConfig.codeCacheEnabled`. Note that unification makes it trivial to flip Android's default later |
-| B2 | Freshness: mtime stamp (main, #622) vs source length + crc32 header (#2104) | **Decided 2026-12-05:** a header with a version and source length on both, plus a per-source freshness token from `Stat` (mtime on disk, APK version for assets) instead of crc. #2104 adapts to it |
+| B2 | Freshness: mtime stamp (main, #622) vs source length + crc32 header (#2104) | **Decided 2026-12-05:** a header with a version and source length on both, plus a per-source freshness token from `Stat` (mtime on disk, APK version for assets) instead of crc. #2104 adapts to it. No payload checksum: atomic rename plus the exact-size check guard the file, as both runtimes' `main` do today |
 | B3 | Land the cache in #622's shape (deferred creation, off-thread write, republish on reject) | Yes, as both investigations concluded |
-| B5 | Re-check freshness after reading the source (Android's `cacheMatchesBody`) | **Decided 2026-12-05:** yes. V8 checks a cache only against the source's length, so a same-length change between the dispatch-time `Stat` and the read would consume a cache that describes other bytes. One extra `Stat` per cached load, on the pool thread |
-| B4 | Naming: flattened (iOS) / beside the source (Android main) / hashed (#2104) | **Decided 2026-12-05:** hashed under `codeCacheDir` |
+| B5 | Re-check freshness after reading the source (Android's `cacheMatchesBody`) | **Decided 2026-12-05:** yes. V8 checks a cache only against the source's length, so a same-length change between the dispatch-time `Stat` and the read would consume a cache that describes other bytes. One extra `Stat` per cached load, on the pool thread. The inline compile (`CompileFile*`) re-checks only in debug builds, so a Release boot pays no extra `Stat` on the isolate thread |
+| B4 | Naming: flattened (iOS) / beside the source (Android main) / hashed (#2104) | **Decided 2026-12-05:** hashed under `codeCacheDir`, keyed by the path relative to `appRoot` (the absolute path outside it), so names survive the iOS bundle path changing on update. #2104 adapts to it |
 
 ### C. Evaluation and loop
 
@@ -931,9 +931,10 @@ These are cheap and catch most port-style regressions without a device.
      using `IsolateState`, it needs the F1 teardown change.
    - **Android:** the token is the mtime on disk; with #2104, the APK version
      for asset layers. `codeCacheDir` is new on Android, which writes caches
-     beside the source today. Open: `Runtime::ReadFileText` takes a debug
-     LiveSync lock per runtime, and `ReadFile` has no isolate. The lock
-     becomes process-wide, or the `SourceReadLock` hook (§4.8) is added.
+     beside the source today. The debug LiveSync lock that
+     `Runtime::ReadFileText` takes per runtime becomes one process-wide lock,
+     debug only, taken inside Android's `platform::ReadFile`. The core has no
+     hook for it.
    - Old cache files (iOS's flattened names in `Caches`, Android's
      `.cache`/`.mcache` beside the sources) are never read again. Delete them
      once.
@@ -948,6 +949,17 @@ These are cheap and catch most port-style regressions without a device.
    - `LoadESModule`, the evaluation entry for require(esm).
 
    Name them in a `transitional.h` so they are deleted on purpose.
+
+   Carried over from step 4:
+   - iOS wraps a `.js` file reached through `import` in the CommonJS wrapper;
+     Android compiles it as is. `CompileFileEsModule` keeps a `SourceWrap`
+     parameter until this is decided.
+   - When the pool's off-thread consume did not run, Android's
+     `FinalizeFileModuleJob` still loads the cache synchronously; iOS compiles
+     without it. Pick one. The pool keeps the `SourceUnchanged` re-check
+     unconditionally.
+   - JSON modules still read through iOS `tns::ReadText`, which aborts on an
+     unreadable file. They move to `platform::ReadFile`.
 
    Open before the core posts work that outlives a call:
    - `platform::IsRuntimeAlive(isolate)` needs a key that is safe after the

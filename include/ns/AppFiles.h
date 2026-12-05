@@ -25,7 +25,8 @@ namespace platform {
 // Any thread, no Locker, bounded time: pool threads call them inside the
 // compile gate that teardown drains on the isolate thread.
 
-// nullopt when nothing exists at `logicalPath`.
+// nullopt when nothing exists at `logicalPath`. An empty freshnessToken means
+// the file never gets a code cache.
 std::optional<FileInfo> Stat(std::string_view logicalPath);
 
 // The whole file into `out`, or false with `out` unspecified. A short read is
