@@ -87,6 +87,7 @@ void SetFiles() {
            "/data/appx/y.mjs",
            "/data/appx.mjs",
            "/y.mjs",
+           "etc/outside.mjs",
            "/data/app/data/appx/y.mjs",
            "/.mjs",
        }) {
@@ -171,6 +172,9 @@ void TestResolve() {
   const ResolveReferrer queried{"/data/app/lib/util.mjs?v=1",
                                 "/data/app/lib/util.mjs"};
   const ResolveReferrer none{"", ""};
+  const ResolveReferrer blob{"blob:nativescript/1", ""};
+  const ResolveReferrer builtin{"ns:module", ""};
+  const ResolveReferrer queriedNoRecord{"/data/app/main.mjs?next=/lib/x", ""};
   const std::string httpKey = "https://h.example/app/main.mjs";
   const ResolveReferrer http{httpKey, ""};
   const std::string bareReason =
@@ -188,6 +192,14 @@ void TestResolve() {
       {"../app/lib/util.mjs", main, Kind::kFile, "/data/app/lib/util.mjs"},
       {"./plain", queried, Kind::kFile, "/data/app/lib/plain.js"},
       {"./lib/util.mjs", none, Kind::kFile, "/data/app/lib/util.mjs"},
+      // An importer with no absolute path has no directory to join with.
+      {"../etc/outside.mjs", blob, Kind::kUnresolved,
+       Missing("../etc/outside.mjs", "")},
+      {"./etc/outside.mjs", builtin, Kind::kUnresolved,
+       Missing("./etc/outside.mjs", "")},
+      // A key's query is not its directory.
+      {"./lib/util.mjs", queriedNoRecord, Kind::kFile,
+       "/data/app/lib/util.mjs"},
       // Probe order: as written, .mjs, .js, index.mjs, index.js.
       {"./lib/util", main, Kind::kFile, "/data/app/lib/util.mjs"},
       {"./lib/plain", main, Kind::kFile, "/data/app/lib/plain.js"},

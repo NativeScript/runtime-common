@@ -75,12 +75,12 @@ struct ResolveReferrer {
 // - A file: or app: URL names the path FileUrlToPath gives (A3, A10, Q3, Q10);
 //   one it refuses resolves to nothing.
 // - Otherwise a path: relative to the importer's directory, joined lexically
-//   (A1); "~/" under appRoot (then appRoot/app); a root-absolute path under
-//   appRoot unless it is already there (Q7), then without a leading /app; a
-//   bare name under appRoot. The query and fragment are cut first, and a
-//   specifier left empty resolves to nothing (Q8). Each candidate is probed
-//   as written, with .mjs and .js, then as a directory with index.mjs and
-//   index.js.
+//   (A1), and unresolved from an importer with no absolute path; "~/" under
+//   appRoot (then appRoot/app); a root-absolute path under appRoot unless it is
+//   already there (Q7), then without a leading /app; a bare name under appRoot.
+//   The query and fragment are cut first, and a specifier left empty resolves
+//   to nothing (Q8). Each candidate is probed as written, with .mjs and .js,
+//   then as a directory with index.mjs and index.js.
 ModuleResolution ResolveSpecifier(
     std::string_view specifier, const ResolveReferrer& referrer,
     const LoaderVocabulary& vocabulary, const LoaderConfig& config,

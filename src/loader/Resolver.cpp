@@ -295,17 +295,19 @@ ModuleResolution ResolveSpecifier(std::string_view rawSpec,
   if (fileUrlPath) {
     candidates[candidateCount++] = std::move(*fileUrlPath);
   } else if (relative) {
-    const std::string_view base =
-        referrer.path.empty() ? referrer.key : referrer.path;
-    const size_t slash = base.find_last_of("/\\");
     const std::string_view rest =
         StartsWith(path, "./") ? path.substr(2) : path;
     if (referrer.key.empty()) {
       addCandidate(Concat({config.appRoot, "/", rest}));
-    } else if (slash != std::string_view::npos) {
-      addCandidate(Concat({base.substr(0, slash + 1), rest}));
     } else {
-      addCandidate(std::string(rest));
+      const std::string_view base =
+          referrer.path.empty() ? KeyPath(referrer.key) : referrer.path;
+      // A blob:, builtin or other non-file importer has no directory.
+      if (base.empty() || base[0] != '/') {
+        return result;
+      }
+      addCandidate(
+          Concat({base.substr(0, base.find_last_of("/\\") + 1), rest}));
     }
   } else if (path[0] == '~') {
     const std::string_view tail =
