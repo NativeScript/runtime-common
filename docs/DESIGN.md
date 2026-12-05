@@ -702,9 +702,9 @@ the #383/#444 ↔ android#1965/#2021 work):
 
 | # | Question | iOS today | Android today | Rec |
 |---|---|---|---|---|
-| A1 | Path normalization for registry keys | Foundation `stringByStandardizingPath` (strips `/private`) | ESM lexical; CJS Java `getCanonicalPath` (realpath); #2104 makes all lexical | Lexical everywhere. Normalize the app root once at the boundary |
-| A2 | `file://` with `#`, `%`, spaces | `NSURL` (`#` is a fragment) | verbatim (`#` stays in the path) | Not `NSURL`: URL work in the core goes through the vendored ada parser (standing rule). A1 and A2 are the start of the deferred "canonical identity" sweep, so the HTTP-authority caveat from #586 still applies |
-| A3 | `file://` to absolute device paths | everything mapped under the app root | allowed | needs your call |
+| A1 | Path normalization for registry keys | Foundation `stringByStandardizingPath` (strips `/private`) | ESM lexical; CJS Java `getCanonicalPath` (realpath); #2104 makes all lexical | **Decided 2026-12-05:** lexical everywhere. Normalize the app root once at the boundary |
+| A2 | `file://` with `#`, `%`, spaces | `NSURL` (`#` is a fragment) | verbatim (`#` stays in the path) | **Decided 2026-12-05:** not `NSURL`: URL work in the core goes through the vendored ada parser (standing rule). A1 and A2 are the start of the deferred "canonical identity" sweep, so the HTTP-authority caveat from #586 still applies |
+| A3 | `file://` to absolute device paths | everything mapped under the app root | allowed | **Decided 2026-12-05:** allowed (Android, Node and browser semantics). An absolute `file://` path loads that file |
 | A4 | CJS bare-name precedence | `tns_modules/<n>` first, then `tns-core-modules/<n>` | `tns-core-modules/<n>` first, then `node_modules` walk | Node order. Keep the legacy roots only as config |
 | A5 | `node_modules` walk on iOS | none (5 shared specs `xit`) | yes | Turn on through `walkNodeModules`; the `xit`s become the acceptance list |
 | A6 | Package `main` pointing at nothing | returns the missing path | falls back to `index` | Android (Node) |
@@ -717,9 +717,9 @@ the #383/#444 ↔ android#1965/#2021 work):
 | # | Question | Rec |
 |---|---|---|
 | B1 | Cache on by default in release? iOS yes, Android opt-in (`android.codeCache`) | Keep it per platform as `LoaderConfig.codeCacheEnabled`. Note that unification makes it trivial to flip Android's default later |
-| B2 | Freshness: mtime stamp (main, #622) vs source length + crc32 header (#2104) | A header with a version and source length on both, plus a per-source freshness token from `Stat` (mtime on disk, APK version for assets) instead of crc. Needs a joint call with whoever owns #2104 |
+| B2 | Freshness: mtime stamp (main, #622) vs source length + crc32 header (#2104) | **Decided 2026-12-05:** a header with a version and source length on both, plus a per-source freshness token from `Stat` (mtime on disk, APK version for assets) instead of crc. #2104 adapts to it |
 | B3 | Land the cache in #622's shape (deferred creation, off-thread write, republish on reject) | Yes, as both investigations concluded |
-| B4 | Naming: flattened (iOS) / beside the source (Android main) / hashed (#2104) | Hashed under `codeCacheDir` |
+| B4 | Naming: flattened (iOS) / beside the source (Android main) / hashed (#2104) | **Decided 2026-12-05:** hashed under `codeCacheDir` |
 
 ### C. Evaluation and loop
 
@@ -763,7 +763,7 @@ status-bearing answer never is, unless it is a 2xx whose body failed.
 
 | # | Question | Options | Rec |
 |---|---|---|---|
-| F1 | Per-isolate state contract | iOS early-null vs Android live-until-last | Android + `ForExisting`; iOS teardown PR first |
+| F1 | Per-isolate state contract | iOS early-null vs Android live-until-last | **Decided 2026-12-05:** Android's (live until the last teardown statement, plus a separate stop-accepting-work flag) + `ForExisting`. The iOS teardown change lands as its own PR before the core relies on it |
 | F2 | Seam style | link-time functions / virtual interfaces / mixed | Mixed, as in §4.1 |
 | F3 | Packaging | **A** submodule `NativeScript/runtime-common` / **B** vendored copy + CI staleness check / **C** monorepo | **Decided 2026-12-04: A**, this repository, private for now |
 | F4 | Same-PR parity | must every core change build both runtimes before merge? | Yes for the core: its CI builds both runtimes at their `main` |
