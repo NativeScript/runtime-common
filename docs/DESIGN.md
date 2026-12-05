@@ -670,6 +670,38 @@ the #383/#444 ↔ android#1965/#2021 work):
 | A7 | CJS wrapper prologue | 61 chars `) { ` | 60 chars `){ ` (stack columns corrected by length) | Pick one. Invalidates one platform's classic caches once, which is safe only after B3 |
 | A8 | `import.meta.dirname` | file modules only (#614) | always | **Decided 2026-12-05:** iOS (file modules only, as in Node) |
 | A9 | Import-map targets naming builtins, `blob:` resolution kind | yes | no | **Decided 2026-12-05:** iOS |
+| A10 | Script origins and `import.meta` of app files | `file:///app/<rel>` for both (BaseDir stripped) | `file://<absolute path>` for both | **Decided 2026-12-05:** see "App origins" below |
+
+**App origins (A10).** A script origin (stack traces, DevTools, error
+messages, crash reporters) and `import.meta` serve different readers, so the
+core spells them separately:
+- **Origin of a file under the app root:** `LoaderConfig.appRootOrigin` + `/` +
+  the path relative to the app root. The core default is `app://`, giving
+  `app:///foo.mjs`. A scheme cannot collide with a real path on any OS (a
+  Linux runtime can have a real `/app`). It stays the same across installs and
+  platforms, which keeps crash-reporter grouping stable (Sentry matches it as
+  `~/foo.mjs`, React Native's convention). DevTools also loads the side
+  resources of a non-`file:` script, such as a relative source map, through
+  the target, with no `sourceMapURL` rewrite.
+- **Origin of a file outside the app root:** `file://<absolute path>`.
+- **`import.meta.url`, `.filename`, `.dirname`:** the real absolute path, so
+  `fileURLToPath(import.meta.url) === import.meta.filename` holds as in Node,
+  and the values work with file APIs and with absolute `file://` imports (A3).
+- **Resolver aliases:** `app:///<rel>` always resolves to the app root, so code
+  written for the new scheme works whatever a platform reports. One function in
+  the core maps an origin back to a path, for both the resolver and the
+  inspectors' `loadNetworkResource`.
+
+**Rollout.** Each platform keeps today's behaviour by default and offers an
+opt-in app config flag (proposed name `appSchemeOrigins: true`) that removes
+its override:
+- iOS: `appRootOrigin = "file:///app"`, `import.meta` = the origin, and the
+  `/app/` resolver alias stays.
+- Android: `appRootOrigin = "file://" + appRoot`, `import.meta` = the origin.
+
+The flag switches to the whole model above: origins and `import.meta`
+together. Once plugins and tools that parse stack traces handle `app:///`,
+the default flips (or the override is kept), decided then.
 
 ### B. Code cache
 
