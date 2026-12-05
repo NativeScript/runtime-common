@@ -20,14 +20,32 @@ jobs:
         run: git ls-files -z '*.h' '*.cpp' | xargs -0 clang-format --dry-run --Werror
 
   host-tests:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }}, ${{ matrix.url }} URL parser
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # fake: tests/FakeUrl.cpp. ada: the release both runtimes vendor,
+        # which the identity and resolver tests need to see what a runtime
+        # parses.
+        url: [fake, ada]
+    env:
+      ADA_VERSION: 4.1.1
+      ADA_H_SHA256: 99fa32a2e31a61e17598775d9166d7e5b7e648b31e5f4b3b27de59dfb2951bf3
+      ADA_CPP_SHA256: e693ea65504493eda3a8bbdd0453819256dcace6a50a0f46a8ab1db330f2e98a
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch ada
+        if: matrix.url == 'ada'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ada"
+          cd "$RUNNER_TEMP/ada"
+          base="https://github.com/ada-url/ada/releases/download/v$ADA_VERSION"
+          curl -fsSLO "$base/ada.h"
+          curl -fsSLO "$base/ada.cpp"
+          printf '%s  ada.h\n%s  ada.cpp\n' "$ADA_H_SHA256" "$ADA_CPP_SHA256" | shasum -a 256 -c -
+          echo "NS_ADA_FLAG=-DNS_ADA_DIR=$RUNNER_TEMP/ada" >> "$GITHUB_ENV"
       - name: Configure
         run: >
           cmake -S . -B build
@@ -35,6 +53,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+          $NS_ADA_FLAG
       - name: Build
         run: cmake --build build
       - name: Test

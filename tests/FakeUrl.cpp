@@ -1,7 +1,7 @@
 // platform::ParseUrl, ParseModuleUrl and BlobStoreUrl for host tests built
 // without ada (see NS_ADA_DIR in
 // CMakeLists.txt): enough of the WHATWG URL parser for the URLs the tests use.
-// Hierarchical URLs only; no IDNA, IPv6, or opaque paths.
+// No IDNA or IPv6.
 
 #include <cctype>
 #include <optional>
@@ -39,6 +39,31 @@ void Encode(std::string& out, char ch, bool inPath, bool specialQuery = false) {
   }
 }
 
+bool EqualsIgnoringCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); i++) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The URL standard's single- and double-dot path segments, which include
+// their percent-encoded spellings.
+bool IsSingleDot(std::string_view segment) {
+  return segment == "." || EqualsIgnoringCase(segment, "%2e");
+}
+
+bool IsDoubleDot(std::string_view segment) {
+  return segment == ".." || EqualsIgnoringCase(segment, ".%2e") ||
+         EqualsIgnoringCase(segment, "%2e.") ||
+         EqualsIgnoringCase(segment, "%2e%2e");
+}
+
 // `path` (starting with '/') with its dot segments removed and its bytes
 // percent-encoded.
 std::string SerializePath(std::string_view path) {
@@ -51,14 +76,14 @@ std::string SerializePath(std::string_view path) {
     }
     const std::string_view segment = path.substr(start, end - start);
     const bool last = end == path.size();
-    if (segment == "..") {
+    if (IsDoubleDot(segment)) {
       if (!segments.empty()) {
         segments.pop_back();
       }
       if (last) {
         segments.emplace_back();
       }
-    } else if (segment == ".") {
+    } else if (IsSingleDot(segment)) {
       if (last) {
         segments.emplace_back();
       }
@@ -80,6 +105,9 @@ std::string SerializePath(std::string_view path) {
 struct Pieces {
   std::string scheme;
   bool hasAuthority = false;
+  // A non-special URL with neither an authority nor a '/' after its scheme
+  // (`app:x.mjs`): its path is kept as written.
+  bool opaque = false;
   std::string host;
   std::string path;
   std::optional<std::string> query;
@@ -135,10 +163,12 @@ std::optional<Pieces> ParseAbsolute(std::string_view input) {
   } else if (special && pieces.scheme != "file") {
     return std::nullopt;
   }
+  if (!special && !pieces.hasAuthority && (rest.empty() || rest[0] != '/')) {
+    pieces.opaque = true;
+    pieces.path = rest;
+    return pieces;
+  }
   if (rest.empty() || rest[0] != '/') {
-    if (!special && !pieces.hasAuthority && !rest.empty()) {
-      return std::nullopt;
-    }
     rest = "/" + rest;
   }
   pieces.path = rest;
@@ -151,7 +181,19 @@ UrlParts Serialize(const Pieces& pieces) {
   parts.host = pieces.host;
   const bool emptyPath =
       !IsSpecial(pieces.scheme) && pieces.path == "/" && pieces.hasAuthority;
-  parts.pathname = emptyPath ? std::string() : SerializePath(pieces.path);
+  if (pieces.opaque) {
+    // The C0 control percent-encode set.
+    for (const char c : pieces.path) {
+      const auto byte = static_cast<unsigned char>(c);
+      if (byte < 0x20 || byte >= 0x7F) {
+        Encode(parts.pathname, c, false);
+      } else {
+        parts.pathname += c;
+      }
+    }
+  } else {
+    parts.pathname = emptyPath ? std::string() : SerializePath(pieces.path);
+  }
   if (pieces.query) {
     std::string query;
     for (const char c : *pieces.query) {
@@ -190,7 +232,7 @@ std::optional<UrlParts> ParseUrl(std::string_view rawInput,
     return Serialize(*absolute);
   }
   std::optional<Pieces> resolved = ParseAbsolute(base);
-  if (!resolved) {
+  if (!resolved || resolved->opaque) {
     return std::nullopt;
   }
   std::string relative(input.substr(0, input.find('#')));
