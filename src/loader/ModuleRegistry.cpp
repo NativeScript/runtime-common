@@ -13,6 +13,13 @@ namespace {
 
 using platform::TraceCategory;
 
+const http::CanonicalizationConfig* CanonicalizationFor(
+    const ModuleLoaderState& state) {
+  return state.vocabulary.canonicalizationConfigured
+             ? &state.vocabulary.canonicalization
+             : nullptr;
+}
+
 }  // namespace
 
 v8::Local<v8::Module> FindRegisteredModule(v8::Isolate* isolate,
@@ -40,25 +47,23 @@ void SetRegisteredModule(v8::Isolate* isolate, const std::string& key,
   }
 }
 
-std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl,
-                           const http::CanonicalizationConfig* vocabulary) {
+std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   if (state == nullptr) {
     return std::string();
   }
   return state->registry.CanonicalKey(keyOrUrl, LoaderConfigFor(isolate),
-                                      vocabulary);
+                                      CanonicalizationFor(*state));
 }
 
-std::string RemoveModuleFromRegistry(
-    v8::Isolate* isolate, const std::string& keyOrUrl,
-    const http::CanonicalizationConfig* vocabulary) {
+std::string RemoveModuleFromRegistry(v8::Isolate* isolate,
+                                     const std::string& keyOrUrl) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   if (state == nullptr) {
     return std::string();
   }
   const std::string key = state->registry.CanonicalKey(
-      keyOrUrl, LoaderConfigFor(isolate), vocabulary);
+      keyOrUrl, LoaderConfigFor(isolate), CanonicalizationFor(*state));
   const char* kind = IsHttpRegistryKey(key) ? "http" : "path";
   if (key != keyOrUrl) {
     NS_TRACE(TraceCategory::kEsm,
@@ -104,7 +109,6 @@ std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate) {
 
 void InvalidateModules(
     v8::Isolate* isolate, const std::vector<std::string>& urls,
-    const http::CanonicalizationConfig* vocabulary,
     const std::function<void(const std::string& key)>& beforeRemove) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   if (state == nullptr || urls.empty()) {
@@ -118,7 +122,8 @@ void InvalidateModules(
     if (url.empty()) {
       continue;
     }
-    std::string key = state->registry.CanonicalKey(url, config, vocabulary);
+    std::string key =
+        state->registry.CanonicalKey(url, config, CanonicalizationFor(*state));
     if (!key.empty() && seen.insert(key).second) {
       keys.push_back(std::move(key));
     }
@@ -133,7 +138,7 @@ void InvalidateModules(
     if (beforeRemove) {
       beforeRemove(key);
     }
-    RemoveModuleFromRegistry(isolate, key, vocabulary);
+    RemoveModuleFromRegistry(isolate, key);
   }
   NS_TRACE(TraceCategory::kRegistry,
            "invalidate summary unique=%zu hits=%zu misses=%zu (registry "

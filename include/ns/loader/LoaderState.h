@@ -4,12 +4,18 @@
 #include <v8.h>
 
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "ns/LoaderConfig.h"
+#include "ns/http/ModuleFetch.h"
+#include "ns/loader/ImportMap.h"
 
-// The module loader's per-isolate lifecycle: the configuration an isolate
-// loads with, and the point from which it accepts no new loading work. Every
-// function runs on the isolate's thread.
+// The module loader's per-isolate state: the configuration an isolate loads
+// with, the point from which it accepts no new loading work, and the
+// vocabulary a dev client taught it. Every function runs on the isolate's
+// thread.
 namespace nativescript::common::loader {
 
 // Gives `isolate` the loader configuration it keeps for its whole life:
@@ -35,6 +41,43 @@ void Quiesce(v8::Isolate* isolate);
 
 // Whether Quiesce ran: work that would outlive the call must not start.
 bool IsClosing(v8::Isolate* isolate);
+
+// `isolate`'s vocabulary; null once the runtime has closed its state.
+const LoaderVocabulary* VocabularyFor(v8::Isolate* isolate);
+
+// A copy of `isolate`'s vocabulary, to install in a worker it spawns.
+LoaderVocabulary CaptureLoaderVocabulary(v8::Isolate* isolate);
+
+// Replaces `isolate`'s vocabulary. Call it before the isolate loads anything.
+void InstallLoaderVocabulary(v8::Isolate* isolate, LoaderVocabulary vocabulary);
+
+// Parses and validates a whole import map ({"imports": {...}, "scopes":
+// {...}}) with v8::JSON::Parse in `isolate`'s current context. Installs
+// nothing. On a rejection, `error` says which section or key is wrong.
+bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
+                    ParsedImportMap* out, std::string* error);
+
+// Replaces the import map. False, with `error` set, once the runtime has
+// closed its state.
+bool InstallImportMap(v8::Isolate* isolate, ParsedImportMap map,
+                      std::string* error);
+
+// Replaces the volatile patterns.
+void SetVolatilePatterns(v8::Isolate* isolate,
+                         std::vector<std::string> patterns);
+
+// Supplies the HTTP canonicalization vocabulary, replacing the mechanical
+// default even when it is empty.
+void SetCanonicalizationConfig(v8::Isolate* isolate,
+                               http::CanonicalizationConfig config);
+
+// The canonicalization vocabulary; null when none was supplied (the
+// mechanical canonicalization applies) or the state is closed.
+const http::CanonicalizationConfig* CanonicalizationConfigFor(
+    v8::Isolate* isolate);
+
+// Whether `url` matches one of `isolate`'s volatile patterns.
+bool IsVolatileModuleUrl(v8::Isolate* isolate, std::string_view url);
 
 }  // namespace nativescript::common::loader
 

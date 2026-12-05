@@ -8,6 +8,7 @@
 #include "loader/RegistryTable.h"
 #include "ns/IsolateState.h"
 #include "ns/LoaderConfig.h"
+#include "ns/loader/ImportMap.h"
 
 namespace nativescript::common::loader {
 
@@ -31,6 +32,7 @@ struct V8ModuleTraits {
 struct ModuleLoaderState {
   std::shared_ptr<const LoaderConfig> config;
   bool closing = false;
+  LoaderVocabulary vocabulary;
   RegistryTable<V8ModuleTraits> registry;
 };
 

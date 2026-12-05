@@ -41,6 +41,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/http/ModuleResponse.cpp
         src/http/RemoteModuleAllowlist.cpp
         src/loader/CodeCache.cpp
+        src/loader/ImportMap.cpp
         src/loader/ModuleIdentity.cpp
 )
 
@@ -52,6 +53,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/V8Helpers.cpp
         src/loader/CodeCacheQueue.cpp
         src/loader/FileCompile.cpp
+        src/loader/ImportMapParse.cpp
         src/loader/LoaderState.cpp
         src/loader/ModuleRegistry.cpp
 )
@@ -104,6 +106,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             FoundationTest
             HttpFetchTest
             HttpPolicyTest
+            ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
     )

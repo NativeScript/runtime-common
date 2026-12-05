@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "ns/http/ModuleFetch.h"
-
 // One isolate's module registry: canonical key -> module (keys as
 // ns/loader/ModuleIdentity.h describes them). Every function runs on the
 // isolate's thread and reads the isolate's loader state, which stays readable
@@ -35,16 +33,16 @@ void SetRegisteredModule(v8::Isolate* isolate, const std::string& key,
                          std::string filePath = std::string());
 
 // The registry key `keyOrUrl` names: CanonicalizeModuleKey under the
-// isolate's LoaderConfig, except that a registered file module's key is kept
-// as it is.
-std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl,
-                           const http::CanonicalizationConfig* vocabulary);
+// isolate's LoaderConfig and canonicalization vocabulary, except that a
+// registered file module's key is kept as it is, and under legacyOrigins a
+// file: URL that reads back verbatim (OriginToPath) as a registered key names
+// that key.
+std::string RegistryKeyFor(v8::Isolate* isolate, const std::string& keyOrUrl);
 
 // Drops the module RegistryKeyFor(keyOrUrl) names, with its index entry and
 // facades. Returns that key, whether or not a module was registered there.
-std::string RemoveModuleFromRegistry(
-    v8::Isolate* isolate, const std::string& keyOrUrl,
-    const http::CanonicalizationConfig* vocabulary);
+std::string RemoveModuleFromRegistry(v8::Isolate* isolate,
+                                     const std::string& keyOrUrl);
 
 // The key `module` is registered under; empty when it is not registered.
 std::string FindKeyForModule(v8::Isolate* isolate,
@@ -64,7 +62,6 @@ std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate);
 // the loading state it still keeps for that key.
 void InvalidateModules(
     v8::Isolate* isolate, const std::vector<std::string>& urls,
-    const http::CanonicalizationConfig* vocabulary,
     const std::function<void(const std::string& key)>& beforeRemove);
 
 // The require(esm) facade cached for `target`; empty when there is none.

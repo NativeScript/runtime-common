@@ -1,0 +1,147 @@
+#include "ns/loader/ImportMap.h"
+
+#include <algorithm>
+
+#include "ns/Platform.h"
+#include "ns/Trace.h"
+
+namespace nativescript::common::loader {
+
+namespace {
+
+using platform::TraceCategory;
+
+std::optional<std::string> LookupInSection(const ImportMapSection& section,
+                                           std::string_view specifier) {
+  auto exact = section.entries.find(specifier);
+  if (exact != section.entries.end()) {
+    NS_TRACE(TraceCategory::kEsm, "[import-map] exact: %.*s -> %s",
+             static_cast<int>(specifier.size()), specifier.data(),
+             exact->second.c_str());
+    return exact->second;
+  }
+  for (const auto& [key, target] : section.prefixes) {
+    if (specifier.size() > key.size() &&
+        specifier.compare(0, key.size(), key) == 0) {
+      std::string resolved = target;
+      resolved.append(specifier.substr(key.size()));
+      NS_TRACE(TraceCategory::kEsm, "[import-map] prefix: %.*s -> %s (via %s)",
+               static_cast<int>(specifier.size()), specifier.data(),
+               resolved.c_str(), key.c_str());
+      return resolved;
+    }
+  }
+  return std::nullopt;
+}
+
+void IndexPrefixes(ImportMapSection& section) {
+  section.prefixes.clear();
+  for (const auto& [key, target] : section.entries) {
+    if (key.back() == '/') {
+      section.prefixes.emplace_back(key, target);
+    }
+  }
+  std::sort(section.prefixes.begin(), section.prefixes.end(),
+            [](const auto& a, const auto& b) {
+              if (a.first.size() != b.first.size()) {
+                return a.first.size() > b.first.size();
+              }
+              return a.first < b.first;
+            });
+}
+
+}  // namespace
+
+bool AddImportMapEntry(ImportMapSection& section, std::string_view label,
+                       std::string_view key, std::string_view target,
+                       std::string* error) {
+  const std::string specifier(key);
+  if (specifier.empty()) {
+    *error = std::string(label) + ": a specifier key must not be empty";
+    return false;
+  }
+  if (target.empty()) {
+    *error = std::string(label) + ": the target for '" + specifier +
+             "' must not be empty";
+    return false;
+  }
+  // Targets reach C-string path and URL APIs, which would end them there.
+  if (target.find('\0') != std::string_view::npos) {
+    *error = std::string(label) + ": the target for '" + specifier +
+             "' must not contain U+0000";
+    return false;
+  }
+  // A '/'-terminated key maps a subtree, and the rest of the specifier is
+  // appended to its target, which must therefore name a directory too.
+  if (specifier.back() == '/' && target.back() != '/') {
+    *error = std::string(label) + ": the target for '" + specifier +
+             "' must end with '/' because the specifier key does";
+    return false;
+  }
+  section.entries.insert_or_assign(specifier, std::string(target));
+  return true;
+}
+
+std::string ImportMapScopePrefix(std::string_view scopeKey) {
+  std::string prefix = platform::NormalizeHttpModuleUrl(std::string(scopeKey));
+  if (prefix.empty()) {
+    return std::string(scopeKey);
+  }
+  const size_t colon = scopeKey.find(':');
+  const size_t authority = colon == std::string_view::npos
+                               ? std::string_view::npos
+                               : scopeKey.find_first_not_of("/\\", colon + 1);
+  const bool writtenWithoutPath =
+      authority != std::string_view::npos &&
+      scopeKey.find_first_of("/\\?#", authority) == std::string_view::npos;
+  if (writtenWithoutPath && prefix.back() == '/') {
+    prefix.pop_back();
+  }
+  return prefix;
+}
+
+void FinishImportMap(ParsedImportMap& map) {
+  IndexPrefixes(map.imports);
+  for (auto& [prefix, section] : map.scopes) {
+    IndexPrefixes(section);
+  }
+  // A longer prefix is the more specific scope; the key keeps equal lengths
+  // in a fixed order.
+  std::sort(map.scopes.begin(), map.scopes.end(),
+            [](const auto& a, const auto& b) {
+              if (a.first.size() != b.first.size()) {
+                return a.first.size() > b.first.size();
+              }
+              return a.first > b.first;
+            });
+}
+
+std::optional<std::string> LookupImportMap(const ParsedImportMap& map,
+                                           std::string_view specifier,
+                                           std::string_view referrer) {
+  for (const auto& [prefix, section] : map.scopes) {
+    if (referrer.size() < prefix.size() ||
+        referrer.compare(0, prefix.size(), prefix) != 0) {
+      continue;
+    }
+    std::optional<std::string> mapped = LookupInSection(section, specifier);
+    if (mapped) {
+      NS_TRACE(TraceCategory::kEsm,
+               "[import-map] scope '%s' matched referrer %.*s", prefix.c_str(),
+               static_cast<int>(referrer.size()), referrer.data());
+      return mapped;
+    }
+  }
+  return LookupInSection(map.imports, specifier);
+}
+
+bool IsVolatileUrl(const LoaderVocabulary& vocabulary, std::string_view url) {
+  for (const std::string& pattern : vocabulary.volatilePatterns) {
+    if (url.find(pattern) != std::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace nativescript::common::loader
