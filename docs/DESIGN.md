@@ -1312,6 +1312,34 @@ These are cheap and catch most port-style regressions without a device.
      step 4). Android loads the cache synchronously; iOS compiles without
      it. Decided: Android, since a consume is cheaper than a compile, once a
      measurement on a large `.mjs` confirms it. Settled in 6.4.
+
+     Measured 2026-12-05. The branch is reached only for a job in consume
+     mode (a fresh cache and at least 256 KiB), when V8 declined to start
+     the consume task or `LoadCodeCache` failed on the pool. A smaller file
+     with a fresh cache never becomes a job. The setup:
+     - the 14.9 Mac Catalyst static libraries, `--jitless` (as on a device)
+       on an M-series Mac;
+     - a fresh isolate per sample, the median of 15;
+     - prettier's self-contained plugin bundles;
+     - the cache made after evaluation, as `CodeCacheQueue` makes it;
+     - no cache rejected in any sample.
+
+     Each cell is compile, then instantiate plus evaluate, in ms. "Sync"
+     includes reading the cache file. "Pool" is the finalize after a consume
+     that ran on another thread.
+
+     | File, flags | Lazy, no cache | Eager, no cache | Sync consume | Pool |
+     | --- | --- | --- | --- | --- |
+     | babel 311 KiB, Debug | 2.36 + 0.74 | 5.88 + 0.64 | 0.28 + 0.52 | 0.00 + 0.56 |
+     | typescript 880 KiB, Debug | 6.78 + 2.02 | 12.90 + 1.46 | 1.34 + 1.34 | 0.00 + 1.43 |
+     | flow 1.06 MiB, Debug | 2.32 + 3.61 | 4.62 + 0.65 | 0.27 + 0.56 | 0.00 + 0.57 |
+     | babel, Release `--no-lazy` | 5.91 + 0.66 | 5.93 + 0.64 | 0.71 + 0.55 | 0.00 + 0.54 |
+     | typescript, Release `--no-lazy` | 12.68 + 1.47 | 12.67 + 1.46 | 1.90 + 1.36 | 0.03 + 1.40 |
+     | flow, Release `--no-lazy` | 4.64 + 0.67 | 4.72 + 0.66 | 0.92 + 0.56 | 0.00 + 0.63 |
+
+     Counting evaluation too, the sync consume is 3.3 to 7 times cheaper
+     than iOS's compile at every size, so Android's branch stands. Absolute
+     times won't carry over to a device; the ratios should.
    - **Q15. External memory charge.** iOS uses its gate-id charge; Android
      uses `v8::ExternalMemoryAccounter`. Decided: the plain accounter on
      both, after a check against #507's backoff (§4.8), in 6.4.
