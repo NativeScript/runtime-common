@@ -313,6 +313,12 @@ void WriteFiles() {
   file("/cjs/syntax.js", "var x = (;");
   file("/cjs/both-fail.js", "const module = 1; export default (;");
   file("/cjs/throws.js", "throw new RangeError('cjs boom');");
+  file("/cjs/self.js",
+       "globalThis.cjsSelfRuns = (globalThis.cjsSelfRuns || 0) + 1;"
+       " globalThis.cjsSelf = import('./self.js'); module.exports = 'self';");
+  file("/cjs/self-throw.js",
+       "globalThis.cjsSelfThrow = import('./self-throw.js');"
+       " throw new RangeError('cjs self boom');");
   file("/cjs/named.mjs", "import { a } from './exports.js'; export default a;");
   file("/cjs/static-default.mjs",
        "import d from './exports.js'; export default d.b;");
@@ -606,6 +612,15 @@ void CommonJsCases() {
          "REJECT SyntaxError: Unexpected token ';'");
   Expect("CommonJS .js that parses neither way", "import('./cjs/both-fail.js')",
          "REJECT SyntaxError: Identifier 'module' has already been declared");
+  Expect("CommonJS .js imports itself",
+         "import('./cjs/self.js').then(m => Promise.all([m, cjsSelf]))"
+         ".then(([m, n]) => [m === n, n.default, cjsSelfRuns])",
+         "OK [true,\"self\",1]");
+  Expect("CommonJS .js imports itself and throws",
+         "Promise.allSettled([import('./cjs/self-throw.js')]).then(([r]) =>"
+         " cjsSelfThrow.catch(e => [r.reason instanceof RangeError,"
+         " e === r.reason, e.message]))",
+         "OK [true,true,\"cjs self boom\"]");
   Expect("CommonJS .js throws", "import('./cjs/throws.js')",
          "REJECT RangeError: cjs boom");
   Expect("CommonJS .js throws again", "import('./cjs/throws.js')",
