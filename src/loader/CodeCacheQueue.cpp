@@ -24,9 +24,10 @@ constexpr std::chrono::duration<double, std::milli> kQuietPeriod{500};
 constexpr double kCreationGapMs = 16;
 
 struct PendingCodeCache {
-  // Exactly one of the two is set.
+  // Exactly one of the three is set.
   v8::Global<v8::UnboundModuleScript> module;
   v8::Global<v8::UnboundScript> script;
+  v8::Global<v8::Function> function;
   CodeCacheEntry entry;
 };
 
@@ -45,9 +46,13 @@ void CreateAndPostWrite(v8::Isolate* isolate, PendingCodeCache& item) {
     cache = v8::ScriptCompiler::CreateCodeCache(item.module.Get(isolate));
   } else if (!item.script.IsEmpty()) {
     cache = v8::ScriptCompiler::CreateCodeCache(item.script.Get(isolate));
+  } else if (!item.function.IsEmpty()) {
+    cache = v8::ScriptCompiler::CreateCodeCacheForFunction(
+        item.function.Get(isolate));
   }
   item.module.Reset();
   item.script.Reset();
+  item.function.Reset();
   // Null for a script V8 declines to serialize.
   if (cache == nullptr) {
     return;
@@ -147,6 +152,14 @@ void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::UnboundScript> script,
                     CodeCacheEntry entry) {
   PendingCodeCache item;
   item.script.Reset(isolate, script);
+  item.entry = std::move(entry);
+  Enqueue(isolate, std::move(item));
+}
+
+void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::Function> function,
+                    CodeCacheEntry entry) {
+  PendingCodeCache item;
+  item.function.Reset(isolate, function);
   item.entry = std::move(entry);
   Enqueue(isolate, std::move(item));
 }

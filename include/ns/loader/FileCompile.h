@@ -3,6 +3,7 @@
 
 #include <v8.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -38,6 +39,20 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
     v8::Isolate* isolate, v8::Local<v8::Context> context,
     const std::string& logicalPath, const std::string& scriptOrigin,
     SourceWrap wrap);
+
+// The parameters of a CommonJS function, in Node's order: callers pass the
+// arguments in this order.
+inline constexpr std::array<std::string_view, 5> kCommonJsParameters = {
+    "exports", "require", "module", "__filename", "__dirname"};
+
+// The CommonJS function for the file at `logicalPath`, compiled in `context`
+// with ScriptCompiler::CompileFunction and kCommonJsParameters. No text is
+// added to the source, so V8's lines and columns are the file's. Fails as
+// CompileFileEsModule does; its cache is a kCommonJsFunction file. Isolate
+// thread, under the Locker, inside a HandleScope.
+v8::MaybeLocal<v8::Function> CompileFileCommonJs(
+    v8::Isolate* isolate, v8::Local<v8::Context> context,
+    const std::string& logicalPath, const std::string& scriptOrigin);
 
 // The file module import loads from `logicalPath`, by its extension:
 // - .mjs: an ES module.

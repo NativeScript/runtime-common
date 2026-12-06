@@ -9,9 +9,12 @@
 #include "FakePlatform.h"
 #include "ns/AppFiles.h"
 #include "ns/IsolateState.h"
+#include "ns/JsError.h"
 #include "ns/RuntimeAccess.h"
 #include "ns/V8Helpers.h"
+#include "ns/loader/FileCompile.h"
 #include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/Transitional.h"
@@ -354,21 +357,19 @@ v8::MaybeLocal<v8::Value> RequireFileForImport(v8::Local<v8::Context> context,
     return scope.EscapeMaybe(
         cached->second.Get(isolate)->Get(context, exportsKey));
   }
-  std::string body;
-  if (!ReadFile(path, body)) {
-    isolate->ThrowException(v8::Exception::Error(
-        ToV8String(isolate, "Cannot find module " + path)));
-    return v8::MaybeLocal<v8::Value>();
-  }
-  v8::ScriptOrigin origin(ToV8String(isolate, path));
-  v8::ScriptCompiler::Source source(ToV8String(isolate, body), origin);
-  v8::Local<v8::String> params[] = {
-      exportsKey, ToV8String(isolate, "require"), ToV8String(isolate, "module"),
-      ToV8String(isolate, "__filename"), ToV8String(isolate, "__dirname")};
   v8::Local<v8::Function> function;
-  if (!v8::ScriptCompiler::CompileFunction(context, &source, 5, params, 0,
-                                           nullptr)
-           .ToLocal(&function)) {
+  try {
+    if (!loader::CompileFileCommonJs(
+             isolate, context, path,
+             loader::ReportedModuleUrl(path, loader::LoaderConfigFor(isolate)))
+             .ToLocal(&function)) {
+      return v8::MaybeLocal<v8::Value>();
+    }
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+    return v8::MaybeLocal<v8::Value>();
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
     return v8::MaybeLocal<v8::Value>();
   }
   const std::string dirname = path.substr(0, path.rfind('/'));

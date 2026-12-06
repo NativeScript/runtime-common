@@ -1316,8 +1316,15 @@ void RunCodeCacheCases() {
   V8HOST_CHECK(
       formatOf("/app/cc/esm.js", 26) == loader::ModuleFormat::kEsModule,
       "an ES module .js leaves an ES module cache");
+  std::optional<loader::CodeCacheEntry> function = loader::CodeCacheEntryFor(
+      "/app/cc/cjs.js", loader::CodeCacheKind::kCommonJsFunction,
+      FileInfo{true, 19, "1"}, config);
+  V8HOST_CHECK(function && loader::HasFreshCodeCache(*function),
+               "a CommonJS .js leaves a function cache, queued before the "
+               "ES module's");
 
-  // Same size and token: only a remembered format explains the outcome.
+  // Same size and token: only a remembered format explains the outcome, and
+  // V8 checks the function's cache against the source's length alone.
   fake_platform::SetFile("/app/cc/cjs.js", "export default 3;  ", "1");
   rt = v8host::NewRuntime();
   g_rt = rt.get();
@@ -1325,8 +1332,7 @@ void RunCodeCacheCases() {
     v8::Locker locker(rt->isolate);
     v8::Isolate::Scope isolateScope(rt->isolate);
     Expect("cached: a new isolate reads the CommonJS marker",
-           "import('./cc/cjs.js')",
-           "REJECT SyntaxError: Unexpected token 'export'");
+           "import('./cc/cjs.js').then(m => m.default)", "OK 1");
     Expect("cached: a new isolate consumes the ES module cache",
            "import('./cc/esm.js').then(m => m.v)", "OK 2");
   }

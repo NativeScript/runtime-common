@@ -95,6 +95,27 @@ PreparedSource Prepare(v8::Isolate* isolate, const std::string& logicalPath,
 
 constexpr const char* kEsModuleOriginFailure =
     "Failed to create URL string for ES module ";
+constexpr const char* kScriptOriginFailure =
+    "Failed to create URL string for script ";
+
+std::array<v8::Local<v8::String>, kCommonJsParameters.size()>
+CommonJsParameterNames(v8::Isolate* isolate) {
+  std::array<v8::Local<v8::String>, kCommonJsParameters.size()> names;
+  for (size_t i = 0; i < names.size(); i++) {
+    names[i] = ToV8String(isolate, kCommonJsParameters[i]);
+  }
+  return names;
+}
+
+// The detection compile and CompileFileCommonJs share this.
+v8::MaybeLocal<v8::Function> CompileCommonJsFunction(
+    v8::Isolate* isolate, v8::Local<v8::Context> context,
+    v8::ScriptCompiler::Source* source,
+    v8::ScriptCompiler::CompileOptions options) {
+  auto params = CommonJsParameterNames(isolate);
+  return v8::ScriptCompiler::CompileFunction(
+      context, source, params.size(), params.data(), 0, nullptr, options);
+}
 
 v8::ScriptOrigin ModuleScriptOrigin(v8::Local<v8::String> name) {
   return v8::ScriptOrigin(name, 0, 0, false, -1, v8::Local<v8::Value>(), false,
@@ -173,12 +194,8 @@ Detection DetectModuleFormat(v8::Isolate* isolate,
     v8::TryCatch tc(isolate);
     v8::ScriptOrigin scriptOrigin(origin);
     v8::ScriptCompiler::Source source(text, scriptOrigin);
-    std::array<v8::Local<v8::String>, 5> params = {
-        ToV8String(isolate, "exports"), ToV8String(isolate, "require"),
-        ToV8String(isolate, "module"), ToV8String(isolate, "__filename"),
-        ToV8String(isolate, "__dirname")};
-    if (!v8::ScriptCompiler::CompileFunction(context, &source, params.size(),
-                                             params.data(), 0, nullptr)
+    if (!CompileCommonJsFunction(isolate, context, &source,
+                                 v8::ScriptCompiler::kNoCompileOptions)
              .IsEmpty()) {
       return {};
     }
@@ -321,7 +338,7 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
     SourceWrap wrap) {
   PreparedSource prepared = Prepare(
       isolate, logicalPath, scriptOrigin, wrap, CodeCacheKind::kClassicScript,
-      "Failed to create URL string for script ", StatSource(logicalPath));
+      kScriptOriginFailure, StatSource(logicalPath));
   v8::ScriptOrigin origin(prepared.origin);
   v8::ScriptCompiler::CachedData* cached = prepared.cached.release();
   v8::ScriptCompiler::Source source(prepared.text, origin, cached);
@@ -338,6 +355,29 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
                    std::move(*prepared.cache));
   }
   return script;
+}
+
+v8::MaybeLocal<v8::Function> CompileFileCommonJs(
+    v8::Isolate* isolate, v8::Local<v8::Context> context,
+    const std::string& logicalPath, const std::string& scriptOrigin) {
+  PreparedSource prepared = Prepare(
+      isolate, logicalPath, scriptOrigin, {}, CodeCacheKind::kCommonJsFunction,
+      kScriptOriginFailure, StatSource(logicalPath));
+  v8::ScriptOrigin origin(prepared.origin);
+  v8::ScriptCompiler::CachedData* cached = prepared.cached.release();
+  v8::ScriptCompiler::Source source(prepared.text, origin, cached);
+  v8::Local<v8::Function> function;
+  if (!CompileCommonJsFunction(isolate, context, &source,
+                               cached != nullptr
+                                   ? v8::ScriptCompiler::kConsumeCodeCache
+                                   : v8::ScriptCompiler::kNoCompileOptions)
+           .ToLocal(&function)) {
+    return v8::MaybeLocal<v8::Function>();
+  }
+  if (prepared.cache && (cached == nullptr || cached->rejected)) {
+    QueueCodeCache(isolate, function, std::move(*prepared.cache));
+  }
+  return function;
 }
 
 std::unique_ptr<v8::ScriptCompiler::CachedData> ToCachedData(

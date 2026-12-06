@@ -25,6 +25,9 @@ void QueueCodeCache(v8::Isolate* isolate,
                     CodeCacheEntry entry);
 void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::UnboundScript> script,
                     CodeCacheEntry entry);
+// The cache is created with ScriptCompiler::CreateCodeCacheForFunction.
+void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::Function> function,
+                    CodeCacheEntry entry);
 
 // The app moved to the background, where the deferred tasks may never run:
 // creates every cache queued for the runtime in one event-loop task. The
