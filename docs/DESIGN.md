@@ -2600,8 +2600,8 @@ These are cheap and catch most port-style regressions without a device.
      it routes to the runtime's uncaught-error path and never throws C++
      through V8.
    - Main entry only: Android's later `runModule` calls
-     (`@JavaScriptImplementation` classes, `inspector_modules`) stop holding
-     the thread (B5, Q10). A CommonJS main entry stays in the runtime until
+     (`@JavaScriptImplementation` classes, `inspector_modules`) lose the
+     boot hold (B5, Q10). A CommonJS main entry stays in the runtime until
      step 8 and gets the same hold through `HoldBoot`.
    - The 1 s local window (`kLocalEntryYieldSeconds`) is gone, for every
      entry. A local worker or tooling entry is not pumped in place: the
@@ -2674,10 +2674,12 @@ These are cheap and catch most port-style regressions without a device.
        is refused only while that evaluation is pending or before it starts;
        a settled one returns its namespace.
      - A call owns the evaluation it started (the module was instantiated
-       when it called `Evaluate()`). Only the owner evicts, on a failed
-       `Evaluate()`, a termination or a `kThrow` deadline, and only while
-       the key still maps to that module instance; an evaluation started by
-       an `import()` stays registered for the next caller.
+       when it called `Evaluate()`). Only the owner evicts on a failed
+       `Evaluate()`, a termination or a deadline (`kThrow`, the boot), and
+       only while the key still maps to that module instance; an evaluation
+       started by an `import()` stays registered for the next caller. A
+       rejection evicts the instance whoever started it, so the next load
+       evaluates it again.
      - Termination is checked before and after `Evaluate()` under every
        policy, pumped or not, and before a rejection is thrown.
      - A promise whose rejection the core turns into a throw is marked
@@ -2694,8 +2696,11 @@ These are cheap and catch most port-style regressions without a device.
        the default export would throw a TDZ `ReferenceError`.
      - The boot's ladder after the pump: termination (evict if still
        pending), then a rejection (also when the hand-off is true), then
-       settled, then handed off (the promise if still pending), then the
-       deadline (evict, throw). A deadline that passes with only walks
+       settled, then handed off (the promise if still pending), then, with
+       the entry pending, `loader::Quiesce` ("The module loader is shutting
+       down"), a boot off the home thread (its own text, no eviction), and
+       the deadline (evict, throw). The boot evicts on termination or the
+       deadline only an evaluation it started. A deadline that passes with only walks
        running returns `kSettled`: each walk ends on its own transport
        deadline and reports to its own importer.
      - `RunMainEntry` keeps the evaluation promise `Evaluate()` returned, so
@@ -2713,15 +2718,14 @@ These are cheap and catch most port-style regressions without a device.
      - Known, as the code being replaced behaves:
        - Indirect cycles: a nested load whose graph imports a module still
          evaluating up the stack, without its root being that module,
-         evaluates and sees that module's bindings in their TDZ. Node
-         throws `ERR_REQUIRE_CYCLE_MODULE` there; only a root evaluating up
-         the stack is detected.
+         evaluates and sees that module's bindings in their TDZ. Only a
+         root evaluating up the stack throws `ERR_REQUIRE_CYCLE_MODULE`.
        - A registered, uninstantiated file root with an http(s) import is
          linked without a walk: each http edge falls back to the blocking
          synchronous fetch and logs "module graph walk missed".
-       - Under a canonicalization vocabulary (stripped parameters, dev path
-         prefixes), the error texts name the canonical key, not the
-         spelling the caller passed.
+       - A failing http(s) root is fetched twice, by the walk and then by
+         the blocking fallback, which logs "module graph walk missed" for
+         an ordinary 404.
    - **JS-visible changes, both:**
      - A boot rejection is fatal on both, at any poll; the boot deadline is
        60 s instead of 120 s; timers run while the main entry boots.
@@ -2757,7 +2761,7 @@ These are cheap and catch most port-style regressions without a device.
    - **JS-visible changes, Android:** a link failure evicts the root, so the
      next `require()` recompiles it (Q6); a path containing `?` is one file
      (Q5); termination at boot is fatal (Q2); `@JavaScriptImplementation`
-     and `inspector_modules` loads no longer hold the thread (B5).
+     and `inspector_modules` loads no longer get the boot hold (B5).
    - **Verification:** `tests/EvaluationPolicyTest.cpp` (host: the
      `Require()` factory, the policy integers, `IsEsModuleEntry`) and
      `tests/v8/EvaluateTest.cpp` under the default, iOS and Android
