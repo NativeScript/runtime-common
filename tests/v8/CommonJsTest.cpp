@@ -204,7 +204,7 @@ void TestRequireError(HostRuntime* rt) {
         v8::Script::Compile(
             context,
             ToV8String(isolate,
-                       "[__err instanceof Error, __err.message, __err.code, "
+                       "[__err.name, __err.message, __err.code, "
                        "JSON.stringify(__err.requireStack)].join('|')"))
             .ToLocalChecked();
     return ToString(isolate, script->Run(context).ToLocalChecked());
@@ -214,7 +214,7 @@ void TestRequireError(HostRuntime* rt) {
   missing.specifier = "./nope";
   missing.attempted = "/app/nope";
   V8HOST_CHECK(shape(missing) ==
-                   "true|Cannot find module './nope' (tried "
+                   "Error|Cannot find module './nope' (tried "
                    "/app/nope)|MODULE_NOT_FOUND|[]",
                "not found: Node's code and an empty requireStack");
 
@@ -224,10 +224,19 @@ void TestRequireError(HostRuntime* rt) {
   invalid.packageJson = "/app/pkg/package.json";
   invalid.packageError = "Unexpected end of JSON input";
   V8HOST_CHECK(shape(invalid) ==
-                   "true|Unable to locate main entry in "
+                   "Error|Unable to locate main entry in "
                    "/app/pkg/package.json: Unexpected end of JSON "
                    "input|ERR_INVALID_PACKAGE_CONFIG|",
                "invalid package: Node's code, no requireStack");
+
+  RequireResolution entry;
+  entry.kind = RequireResolution::Kind::kInvalidEntryPath;
+  entry.specifier = "worker";
+  V8HOST_CHECK(shape(entry) ==
+                   "TypeError|The worker script or module filename must be an "
+                   "absolute path or a relative path starting with './' or "
+                   "'../'. Received \"worker\"|ERR_WORKER_PATH|",
+               "worker entry: Node's TypeError and code");
 }
 
 void TestIsolateMemos(HostRuntime* rt) {

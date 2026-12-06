@@ -59,6 +59,8 @@ const char* KindName(Kind kind) {
       return "addon";
     case Kind::kUrl:
       return "url";
+    case Kind::kInvalidEntryPath:
+      return "invalid entry";
   }
   return "?";
 }
@@ -89,6 +91,7 @@ std::string Describe(const RequireResolution& r) {
       return std::string(KindName(r.kind)) + " " + r.path;
     case Kind::kUnresolved:
     case Kind::kInvalidPackage:
+    case Kind::kInvalidEntryPath:
       return std::string(KindName(r.kind)) + ": " + RequireErrorMessage(r) +
              " [" + std::string(RequireErrorCode(r)) + "]";
   }
@@ -513,17 +516,29 @@ void TestEntries() {
   auto entry = [&](const char* specifier, const char* fromDir) {
     return Describe(ResolveEntry(specifier, fromDir, config, packages));
   };
-  // A plain name is relative to the caller, never a package.
-  Expect(entry("worker.js", "/data/app/sub"), "file /data/app/sub/worker.js",
+  const auto invalid = [](const char* specifier) {
+    return std::string(
+               "invalid entry: The worker script or module filename "
+               "must be an absolute path or a relative path starting "
+               "with './' or '../'. Received \"") +
+           specifier + "\" [ERR_WORKER_PATH]";
+  };
+  // Node's Worker: no node_modules lookup and no caller-dir join.
+  Expect(entry("worker.js", "/data/app/sub"), invalid("worker.js"),
          "entry: plain name");
-  Expect(entry("worker", "/data/app/sub"), "file /data/app/sub/worker.js",
-         "entry: plain name probed");
-  Expect(entry("x", "/data/app/nm/a"),
-         "unresolved: Cannot find module 'x' (tried /data/app/nm/a/x) "
-         "[MODULE_NOT_FOUND]",
-         "entry: no node_modules lookup");
-  Expect(entry("main.js", ""), "file /data/app/main.js", "entry: from appRoot");
-  Expect(entry(".foo", ""), "file /data/app/.foo.js", "entry: dot name");
+  Expect(entry("worker", "/data/app/sub"), invalid("worker"),
+         "entry: bare name");
+  Expect(entry("main.js", ""), invalid("main.js"), "entry: from appRoot");
+  Expect(entry(".foo", ""), invalid(".foo"), "entry: dot name");
+  Expect(entry("", ""), invalid(""), "entry: empty");
+  Expect(entry(".", "/data/app/sub"), invalid("."), "entry: dot");
+  Expect(entry("~", "/data/app/sub"), invalid("~"), "entry: tilde");
+  Expect(entry("data:text/javascript,1", ""),
+         "invalid entry: The worker script or module filename must be an "
+         "absolute path or a relative path starting with './' or '../'. "
+         "Wrap data: URLs with `new URL`. Received "
+         "\"data:text/javascript,1\" [ERR_WORKER_PATH]",
+         "entry: data URL");
   Expect(entry("./worker", "/data/app/sub"), "file /data/app/sub/worker.js",
          "entry: ./");
   Expect(entry("../a", "/data/app/sub"), "file /data/app/a.js", "entry: ../");

@@ -39,8 +39,12 @@ JsError RequireError(v8::Isolate* isolate,
   }
   v8::HandleScope scope(isolate);
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  v8::Local<v8::String> text = ToV8String(isolate, message);
   v8::Local<v8::Object> error =
-      v8::Exception::Error(ToV8String(isolate, message)).As<v8::Object>();
+      (resolution.kind == RequireResolution::Kind::kInvalidEntryPath
+           ? v8::Exception::TypeError(text)
+           : v8::Exception::Error(text))
+          .As<v8::Object>();
   const std::string_view code = RequireErrorCode(resolution);
   static_cast<void>(
       error->CreateDataProperty(context, ToV8String(isolate, "code"),

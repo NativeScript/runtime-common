@@ -25,11 +25,12 @@ namespace nativescript::common::loader {
 
 struct RequireResolution {
   enum class Kind {
-    kUnresolved,      // nothing found; `attempted` names the last candidate
-    kInvalidPackage,  // a package.json on the way could not be read as JSON
-    kFile,            // `path`: a regular file, canonical
-    kNativeAddon,     // `path`: the addon to load, as the platform names it
-    kUrl,             // ResolveEntry only: `path` is the URL, unresolved
+    kUnresolved,        // nothing found; `attempted` names the last candidate
+    kInvalidPackage,    // a package.json on the way could not be read as JSON
+    kFile,              // `path`: a regular file, canonical
+    kNativeAddon,       // `path`: the addon to load, as the platform names it
+    kUrl,               // ResolveEntry only: `path` is the URL, unresolved
+    kInvalidEntryPath,  // ResolveEntry only: a name it never looks up
   };
   // By extension: ".json", ".mjs", one of config.nativeAddonExtensions;
   // anything else is CommonJS, ".cjs" and unknown extensions included.
@@ -78,11 +79,13 @@ std::vector<std::string> RequireLookupPaths(std::string_view fromDir,
 // The error message of an unresolved or kInvalidPackage resolution:
 // - "Cannot find module '<specifier>' (tried <attempted>)", without the
 //   parenthesis when nothing was tried;
-// - "Unable to locate main entry in <package.json>: <why>".
+// - "Unable to locate main entry in <package.json>: <why>";
+// - kInvalidEntryPath: Node's ERR_WORKER_PATH message.
 std::string RequireErrorMessage(const RequireResolution& resolution);
 
-// The `code` property of that error: "MODULE_NOT_FOUND" or
-// "ERR_INVALID_PACKAGE_CONFIG"; empty for a resolution that found something.
+// The `code` property of that error: "MODULE_NOT_FOUND",
+// "ERR_INVALID_PACKAGE_CONFIG" or "ERR_WORKER_PATH" (a TypeError); empty for
+// a resolution that found something.
 std::string_view RequireErrorCode(const RequireResolution& resolution);
 
 // The app's entry point: appRoot resolved as a package directory.
@@ -90,9 +93,11 @@ RequireResolution ResolveMainEntry(const LoaderConfig& config,
                                    PackageJsonCache& packages);
 
 // A worker's entry script, named from a module in `fromDir` (empty for
-// appRoot): a string holding "://" is kUrl, verbatim; one that does not start
-// with "./", "../", "~/" or "/" is relative to fromDir, as a URL is, never a
-// package name; anything else resolves as ResolveRequire resolves it.
+// appRoot), as Node's Worker names one: a string holding "://" is kUrl,
+// verbatim; one starting with "./", "../", "~/" or "/" resolves as
+// ResolveRequire resolves it ("./" and "../" against fromDir, where Node uses
+// the process's cwd); anything else, a bare name included, is
+// kInvalidEntryPath and nothing is probed.
 RequireResolution ResolveEntry(std::string_view specifier,
                                std::string_view fromDir,
                                const LoaderConfig& config,

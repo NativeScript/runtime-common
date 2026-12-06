@@ -259,6 +259,17 @@ std::vector<std::string> RequireLookupPaths(std::string_view fromDir,
 }
 
 std::string RequireErrorMessage(const RequireResolution& resolution) {
+  if (resolution.kind == RequireResolution::Kind::kInvalidEntryPath) {
+    std::string message =
+        "The worker script or module filename must be an absolute path or a "
+        "relative path starting with './' or '../'.";
+    if (StartsWith(resolution.specifier, "data:text/javascript")) {
+      message.append(" Wrap data: URLs with `new URL`.");
+    }
+    return message.append(" Received \"")
+        .append(resolution.specifier)
+        .append("\"");
+  }
   if (resolution.kind == RequireResolution::Kind::kInvalidPackage) {
     return "Unable to locate main entry in " + resolution.packageJson + ": " +
            resolution.packageError;
@@ -276,6 +287,8 @@ std::string_view RequireErrorCode(const RequireResolution& resolution) {
       return "MODULE_NOT_FOUND";
     case RequireResolution::Kind::kInvalidPackage:
       return "ERR_INVALID_PACKAGE_CONFIG";
+    case RequireResolution::Kind::kInvalidEntryPath:
+      return "ERR_WORKER_PATH";
     default:
       return {};
   }
@@ -301,16 +314,12 @@ RequireResolution ResolveEntry(std::string_view specifier,
     result.path = result.specifier;
     return result;
   }
-  if (specifier.empty() || StartsWith(specifier, "./") ||
-      StartsWith(specifier, "../") || StartsWith(specifier, "~/") ||
-      specifier[0] == '/') {
+  if (StartsWith(specifier, "./") || StartsWith(specifier, "../") ||
+      StartsWith(specifier, "~/") || StartsWith(specifier, "/")) {
     return ResolveRequire(specifier, fromDir, config, packages);
   }
-  std::string relative;
-  relative.reserve(specifier.size() + 2);
-  relative.append("./").append(specifier);
-  RequireResolution result =
-      ResolveRequire(relative, fromDir, config, packages);
+  RequireResolution result;
+  result.kind = RequireResolution::Kind::kInvalidEntryPath;
   result.specifier = std::string(specifier);
   return result;
 }

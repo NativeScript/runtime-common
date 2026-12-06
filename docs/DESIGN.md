@@ -2984,8 +2984,8 @@ These are cheap and catch most port-style regressions without a device.
    - **Core API** (V8-free unless noted):
      - `ns/loader/RequireResolver.h`: `ResolveRequire(specifier, fromDir,
        config, packages)` returns a `RequireResolution` (`kind`: unresolved,
-       invalid package, file, native addon, or URL from `ResolveEntry`
-       only; `format`: CommonJS, JSON, ES module or native addon; `path`,
+       invalid package, file, native addon, or URL and invalid entry path
+       from `ResolveEntry` only; `format`: CommonJS, JSON, ES module or native addon; `path`,
        `specifier`, `attempted`, `packageJson`, `packageError`).
        `RequireLookupPaths(fromDir, config)`, `RequireErrorMessage`,
        `RequireErrorCode`, `ResolveMainEntry(config, packages)`,
@@ -3064,13 +3064,22 @@ These are cheap and catch most port-style regressions without a device.
      - The V8-free functions return a `RequireResolution`, not a string
        and a thrown `JsError` (`JsError` holds a `v8::Global`).
        `RequireError` is the V8 half.
-     - `ResolveEntry`: a URL (`://`) passes through as `kUrl`; a name that
-       does not start with `./`, `../`, `~/` or `/` is relative to
-       `fromDir` (Android's `resolveEntryPath`, and what a URL would do),
-       never a package name; absolute paths are canonicalized and probed
-       (`/abs/worker` finds `worker.js`) where the plan let them pass
-       through; an empty name is unresolved where Android passed it
-       through.
+     - `ResolveEntry` follows Node's `Worker` (decided 2026-12-06): a URL
+       (`://`) passes through as `kUrl`; `./`, `../`, `~/` and `/` names
+       resolve as `require()` resolves them; any other name, bare and
+       empty ones included, is `kInvalidEntryPath`, which `RequireError`
+       throws as Node's `TypeError` with code `ERR_WORKER_PATH` and Node
+       v24's text (`The worker script or module filename must be an
+       absolute path or a relative path starting with './' or '../'.
+       Received "<name>"`, plus Node's `data:` hint). Nothing is probed
+       for it: no node_modules lookup and no caller-directory join.
+       Absolute paths are canonicalized and probed (`/abs/worker` finds
+       `worker.js`) where the plan let them pass through.
+     - **Documented difference from Node:** `./` and `../` worker names
+       resolve against the calling file's directory, as both runtimes
+       resolve them today; Node resolves them against the process's cwd,
+       which an app does not have. `~/` is NativeScript's app-root form
+       and stays.
      - `nativeAddonExtensions` is new: the plan's "explicit `.so` or
        `.node`" needs a per-platform list.
      - `~x` is an app-root form, as in ESM, not a package name.
@@ -3107,11 +3116,16 @@ These are cheap and catch most port-style regressions without a device.
          directory (`:103-106`); `ModuleInternal.h:13`, `:69`, `:71`.
        - `LoadData` reads JSON through `platform::ReadFile`, not
          `tns::ReadText` (`:722`), which aborts on a failed read.
-       - `Worker.mm`: the caller-relative probe (`:410-431`, on the
-         caller's thread) calls `ResolveEntry`; the `~` expansion
-         (`:482-489`) and the existence probe (`:518-532`), on the worker
-         thread, become `ResolveEntry` there and still report through
-         `onerror` (Q25: no resolution moves threads).
+       - `Worker.mm`: the caller-relative probe (`:388-424`, on the
+         caller's thread) calls `ResolveEntry`, and `kInvalidEntryPath`
+         throws `RequireError`'s `TypeError` from the constructor, as
+         Node's does. Today a bare name skips the caller-directory join
+         and reaches the worker thread unresolved; it now throws. The
+         app-root fallback for a `./`/`../` name not found next to the
+         caller (`:426-431`) goes: Node has no second directory. The `~`
+         expansion (`:482-489`) and the existence probe (`:518-532`), on
+         the worker thread, become `ResolveEntry` there and still report
+         through `onerror` (Q25: no resolution moves threads).
        - The plan's `CanonicalizeModulePath` does not exist; iOS already
          calls the core's `CanonicalFilePath` (`:748`, `:790`).
      - **Android:**
@@ -3135,9 +3149,17 @@ These are cheap and catch most port-style regressions without a device.
          `kNativeAddon`, the `~` rewrite with its double slash (`:619-624`,
          B4) and the JNI calls (`:631-648`) go, and the extension switch
          (`:655-664`) becomes `format`.
-       - `CheckFileExists` (`ModuleInternal.cpp:569-581`) and the worker
-         entry code (`CallbackHandlers.cpp:1775-1843`) call `ResolveEntry`;
-         the retry against the app root (`:1839-1841`) stays if wanted.
+       - `CheckFileExists` (`ModuleInternal.cpp:569-581`) resolves
+         through `Module.resolvePath`, so a bare worker name today takes
+         the `node_modules` lookup; it and the worker entry code
+         (`CallbackHandlers.cpp:1775-1843`) call `ResolveEntry` instead,
+         and a bare name throws `ERR_WORKER_PATH` from the constructor. The
+         retry against the app root (`:1834-1842`) goes, as on iOS.
+         `Module.resolveEntryPath`'s other callers (`Runtime.java:929`
+         with `bootstrapApp`'s path, `:936` with `RuntimeHelper.java:211`'s
+         `app/tns-java-classes.js`) pass absolute paths and are
+         unaffected; they move to `ResolveMainEntry` and an absolute
+         `ResolveEntry`.
        - The order changes: Android searched `tns-core-modules` first and
          read `app/tns_modules` in place of `app/node_modules`
          (`Module.java:134-160`, `:336-338`). No shared spec pins either
