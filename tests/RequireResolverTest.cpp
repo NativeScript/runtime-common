@@ -557,6 +557,16 @@ void TestEntries() {
   Expect(entry("./worker", "/data/app/sub"), "file /data/app/sub/worker.js",
          "entry: ./");
   Expect(entry("../a", "/data/app/sub"), "file /data/app/a.js", "entry: ../");
+  Expect(entry("./sub/worker", "/data/app/lib"), "file /data/app/sub/worker.js",
+         "entry: ./ retried from appRoot");
+  Expect(entry("../worker", "/data/app/sub/deeper"),
+         "file /data/app/sub/worker.js", "entry: ../ next to the caller");
+  Expect(entry("./x", "/data/app/sub/deeper"), "file /data/app/sub/deeper/x.js",
+         "entry: the caller's directory first");
+  Expect(entry("./nope", "/data/app/sub"),
+         "unresolved: Cannot find module './nope' (tried /data/app/sub/nope) "
+         "[MODULE_NOT_FOUND]",
+         "entry: neither, the caller's attempt");
   Expect(entry("~/sub/worker", "/opt"), "file /data/app/sub/worker.js",
          "entry: ~/");
   Expect(entry("/data/alias/app/sub/worker.js", "/opt"),

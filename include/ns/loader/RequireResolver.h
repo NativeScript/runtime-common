@@ -94,10 +94,12 @@ RequireResolution ResolveMainEntry(const LoaderConfig& config,
 
 // A worker's entry script, named from a module in `fromDir` (empty for
 // appRoot), as Node's Worker names one: a string holding "://" is kUrl,
-// verbatim; one starting with "./", "../", "~/" or "/" resolves as
-// ResolveRequire resolves it ("./" and "../" against fromDir, where Node uses
-// the process's cwd); anything else, a bare name included, is
-// kInvalidEntryPath and nothing is probed.
+// verbatim; one starting with "~/" or "/" resolves as ResolveRequire resolves
+// it; anything else, a bare name included, is kInvalidEntryPath and nothing
+// is probed. "./" and "../" resolve against fromDir, as a browser resolves
+// against the calling script, and when nothing is found there, against
+// appRoot, which stands in for Node's cwd; when neither finds it, the result
+// is fromDir's. A kInvalidPackage from fromDir is not retried.
 RequireResolution ResolveEntry(std::string_view specifier,
                                std::string_view fromDir,
                                const LoaderConfig& config,

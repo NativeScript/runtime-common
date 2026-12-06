@@ -314,8 +314,19 @@ RequireResolution ResolveEntry(std::string_view specifier,
     result.path = result.specifier;
     return result;
   }
-  if (StartsWith(specifier, "./") || StartsWith(specifier, "../") ||
-      StartsWith(specifier, "~/") || StartsWith(specifier, "/")) {
+  if (StartsWith(specifier, "./") || StartsWith(specifier, "../")) {
+    RequireResolution result =
+        ResolveRequire(specifier, fromDir, config, packages);
+    if (result.kind != RequireResolution::Kind::kUnresolved ||
+        fromDir.empty() || fromDir == config.appRoot) {
+      return result;
+    }
+    RequireResolution fromRoot =
+        ResolveRequire(specifier, config.appRoot, config, packages);
+    return fromRoot.kind == RequireResolution::Kind::kUnresolved ? result
+                                                                 : fromRoot;
+  }
+  if (StartsWith(specifier, "~/") || StartsWith(specifier, "/")) {
     return ResolveRequire(specifier, fromDir, config, packages);
   }
   RequireResolution result;
