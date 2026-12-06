@@ -1,0 +1,587 @@
+// The evaluation layer (ns/loader/Evaluate.h) against real V8, under the
+// default configuration and under the iOS and Android configurations.
+//
+// Usage: EvaluateTest [default|ios|android|all] [-v]
+#include <v8.h>
+
+#include <chrono>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "FakePlatform.h"
+#include "V8Host.h"
+#include "ns/JsError.h"
+#include "ns/V8Helpers.h"
+#include "ns/loader/Evaluate.h"
+#include "ns/loader/FileCompile.h"
+#include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
+#include "ns/loader/ModuleImport.h"
+#include "ns/loader/ModuleRegistry.h"
+
+using namespace nativescript::common;
+using v8host::Clock;
+using v8host::HostRuntime;
+using Policy = loader::ModuleEvaluationPolicy;
+using Options = loader::ModuleEvaluationOptions;
+
+namespace {
+
+struct Mode {
+  const char* name;
+  std::string root;
+};
+
+HostRuntime* g_rt = nullptr;
+Mode g_mode;
+bool g_verbose = false;
+
+// Promises rejected with no handler that have not been handled since.
+std::vector<v8::Global<v8::Promise>> g_unhandled;
+
+void OnPromiseReject(v8::PromiseRejectMessage message) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  v8::Local<v8::Promise> promise = message.GetPromise();
+  if (message.GetEvent() == v8::kPromiseRejectWithNoHandler) {
+    g_unhandled.emplace_back(isolate, promise);
+    return;
+  }
+  if (message.GetEvent() == v8::kPromiseHandlerAddedAfterReject) {
+    for (auto it = g_unhandled.begin(); it != g_unhandled.end(); ++it) {
+      if (*it == promise) {
+        g_unhandled.erase(it);
+        return;
+      }
+    }
+  }
+}
+
+void Check(bool ok, const std::string& name, const std::string& detail = "") {
+  if (g_verbose || !ok) {
+    std::fprintf(ok ? stdout : stderr, "[%s] %s%s%s\n", g_mode.name,
+                 ok ? "" : "FAIL ", name.c_str(),
+                 detail.empty() ? "" : (": " + detail).c_str());
+  }
+  if (!ok) {
+    v8host::failures++;
+  }
+}
+
+void ExpectEq(const std::string& name, const std::string& actual,
+              const std::string& expected) {
+  Check(actual == expected, name,
+        actual == expected
+            ? actual
+            : "\n  expected: " + expected + "\n  actual:   " + actual);
+}
+
+std::string Key(const std::string& rel) { return g_mode.root + rel; }
+
+void File(const std::string& rel, const std::string& text) {
+  fake_platform::SetFile(Key(rel), text, "1");
+}
+
+std::string Run(const std::string& code) {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  v8::Context::Scope contextScope(context);
+  v8::TryCatch tryCatch(isolate);
+  v8::Local<v8::Script> script;
+  if (!v8::Script::Compile(context, ToV8String(isolate, code))
+           .ToLocal(&script)) {
+    return "COMPILE FAIL " + ToString(isolate, tryCatch.Exception());
+  }
+  v8::Local<v8::Value> result;
+  if (!script->Run(context).ToLocal(&result)) {
+    return "THROW " + ToString(isolate, tryCatch.Exception());
+  }
+  return ToString(isolate, result);
+}
+
+// Turns of the loop, as the event loop runs them, for `ms`.
+void Pump(int ms) {
+  const auto until = Clock::now() + std::chrono::milliseconds(ms);
+  while (Clock::now() < until) {
+    g_rt->loop->Turn();
+    g_rt->isolate->PerformMicrotaskCheckpoint();
+    g_rt->loop->WaitForWork(1);
+  }
+}
+
+// --- JS natives -------------------------------------------------------------
+
+class FunctionTask : public v8::Task {
+ public:
+  FunctionTask(v8::Isolate* isolate, v8::Local<v8::Function> fn)
+      : isolate_(isolate), fn_(isolate, fn) {}
+  void Run() override {
+    v8::HandleScope handleScope(isolate_);
+    v8::Local<v8::Context> context = isolate_->GetCurrentContext();
+    v8::TryCatch tryCatch(isolate_);
+    (void)fn_.Get(isolate_)->Call(context, v8::Undefined(isolate_), 0, nullptr);
+  }
+
+ private:
+  v8::Isolate* isolate_;
+  v8::Global<v8::Function> fn_;
+};
+
+// __v8task(fn): fn as a nestable V8 task, which every pump mode runs.
+void V8TaskCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  g_rt->loop->PostV8Task(
+      std::make_unique<FunctionTask>(isolate, info[0].As<v8::Function>()), true,
+      0);
+}
+
+// __setTimeout(fn, ms): fn as an internal task, which only kPlatformWork
+// pumps and the event loop run.
+void SetTimeoutCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  auto fn = std::make_shared<v8::Global<v8::Function>>(
+      isolate, info[0].As<v8::Function>());
+  const double ms = info.Length() > 1 ? info[1].As<v8::Number>()->Value() : 0;
+  g_rt->loop->PostInternalDelayed(
+      [isolate, fn] {
+        v8::HandleScope handleScope(isolate);
+        v8::TryCatch tryCatch(isolate);
+        (void)fn->Get(isolate)->Call(isolate->GetCurrentContext(),
+                                     v8::Undefined(isolate), 0, nullptr);
+      },
+      ms);
+}
+
+// __requestTermination(): the loop's termination flag only, as a runtime
+// sets it before V8 is told.
+void RequestTerminationCallback(const v8::FunctionCallbackInfo<v8::Value>&) {
+  g_rt->loop->RequestTermination();
+}
+
+// __terminate(): the flag and V8's TerminateExecution.
+void TerminateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  g_rt->loop->RequestTermination();
+  info.GetIsolate()->TerminateExecution();
+}
+
+// The outcome of a core call, as text: "empty", "promise <state>",
+// "JsError <message> | <the thrown value>", or "Terminated".
+struct Outcome {
+  std::string text;
+  v8::Global<v8::Value> thrown;
+  v8::Global<v8::Promise> promise;
+};
+
+std::string StateName(v8::Promise::PromiseState state) {
+  switch (state) {
+    case v8::Promise::kPending:
+      return "pending";
+    case v8::Promise::kFulfilled:
+      return "fulfilled";
+    case v8::Promise::kRejected:
+      return "rejected";
+  }
+  return "?";
+}
+
+Outcome Capture(const std::function<v8::MaybeLocal<v8::Promise>()>& call) {
+  v8::Isolate* isolate = g_rt->isolate;
+  Outcome outcome;
+  try {
+    v8::Local<v8::Promise> promise;
+    if (call().ToLocal(&promise)) {
+      outcome.text = "promise " + StateName(promise->State());
+      outcome.promise.Reset(isolate, promise);
+    } else {
+      outcome.text = "empty";
+    }
+  } catch (const JsError& error) {
+    v8::Local<v8::Value> value = error.ToV8(isolate);
+    outcome.text = "JsError " + error.message();
+    if (!value.IsEmpty()) {
+      outcome.thrown.Reset(isolate, value);
+      outcome.text += " | " + ToString(isolate, value);
+    }
+  } catch (const Terminated&) {
+    outcome.text = "Terminated";
+  }
+  return outcome;
+}
+
+// The module at `rel`, compiled, registered and instantiated unless it is
+// registered already.
+v8::Local<v8::Module> Instantiated(const std::string& rel) {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  const std::string key = Key(rel);
+  v8::Local<v8::Module> module = loader::FindRegisteredModule(isolate, key);
+  if (module.IsEmpty()) {
+    v8::TryCatch tryCatch(isolate);
+    if (!loader::CompileFileModule(
+             isolate, context, key,
+             loader::ModuleOrigin(key, "", loader::LoaderConfigFor(isolate)))
+             .ToLocal(&module)) {
+      Check(false, "compiles " + rel, ToString(isolate, tryCatch.Exception()));
+      return module;
+    }
+    loader::SetRegisteredModule(isolate, key, module, key);
+  }
+  if (module->GetStatus() < v8::Module::kInstantiated) {
+    v8::TryCatch tryCatch(isolate);
+    Check(module->InstantiateModule(context, loader::ResolveModuleCallback)
+              .FromMaybe(false),
+          "links " + rel);
+  }
+  return module;
+}
+
+Outcome Evaluate(const std::string& rel, const Options& options) {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  v8::Local<v8::Module> module = Instantiated(rel);
+  if (module.IsEmpty()) {
+    return Outcome{"no module", {}, {}};
+  }
+  return Capture([&] {
+    return loader::EvaluateModuleGraph(context, module, Key(rel), options);
+  });
+}
+
+Options Pumping(double seconds, bool throwOnTimeout = true,
+                bool platformWork = false) {
+  Options options = Options::Require(Policy::kSyncPumping);
+  options.deadlineSeconds = seconds;
+  options.timeoutBehavior = throwOnTimeout
+                                ? Options::TimeoutBehavior::kThrow
+                                : Options::TimeoutBehavior::kReturnPending;
+  options.pumpPlatformWork = platformWork;
+  return options;
+}
+
+Options Strict() { return Options::Require(Policy::kSyncStrict); }
+
+// __evaluate(rel, policy, seconds, throwOnTimeout): EvaluateModuleGraph from
+// JS; returns the outcome text, rethrowing nothing.
+void EvaluateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  const std::string rel = ToString(isolate, info[0]);
+  Options options = Strict();
+  if (info.Length() > 1 &&
+      info[1]->Int32Value(isolate->GetCurrentContext()).FromMaybe(0) == 1) {
+    options = Pumping(info.Length() > 2 ? info[2].As<v8::Number>()->Value() : 1,
+                      info.Length() <= 3 || info[3]->IsTrue());
+  }
+  info.GetReturnValue().Set(ToV8String(isolate, Evaluate(rel, options).text));
+}
+
+void InstallNatives() {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  const std::pair<const char*, v8::FunctionCallback> natives[] = {
+      {"__v8task", V8TaskCallback},
+      {"__setTimeout", SetTimeoutCallback},
+      {"__requestTermination", RequestTerminationCallback},
+      {"__terminate", TerminateCallback},
+      {"__evaluate", EvaluateCallback},
+  };
+  for (const auto& [name, callback] : natives) {
+    context->Global()
+        ->Set(context, ToV8String(isolate, name),
+              v8::Function::New(context, callback).ToLocalChecked())
+        .Check();
+  }
+  isolate->SetPromiseRejectCallback(OnPromiseReject);
+}
+
+// Runs `body` on a fresh runtime, entered, with the natives installed.
+void WithRuntime(const std::function<void()>& body) {
+  std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+  HostRuntime* previous = g_rt;
+  g_rt = rt.get();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    InstallNatives();
+    v8::HandleScope handleScope(rt->isolate);
+    v8::Context::Scope contextScope(rt->context.Get(rt->isolate));
+    body();
+    g_unhandled.clear();
+    rt->isolate->CancelTerminateExecution();
+  }
+  g_rt = previous;
+  v8host::DestroyRuntime(std::move(rt));
+}
+
+bool Registered(const std::string& rel) {
+  return loader::IsModuleRegistered(g_rt->isolate, Key(rel));
+}
+
+v8::Module::Status StatusOf(const std::string& rel) {
+  return loader::FindRegisteredModule(g_rt->isolate, Key(rel))->GetStatus();
+}
+
+// --- 7.1 EvaluateModuleGraph ------------------------------------------------
+
+void WriteFiles() {
+  File("/sync.mjs", "export const v = 1;");
+  File("/tla-task.mjs",
+       "await new Promise(r => __v8task(r)); export const v = 'task';");
+  File("/tla-timer.mjs",
+       "await new Promise(r => __setTimeout(r, 300)); export const v = 1;");
+  File("/tla-timer-reject.mjs",
+       "await new Promise((_, r) => __setTimeout("
+       "() => r(new TypeError('late')), 100)); export const v = 1;");
+  File("/throws.mjs",
+       "globalThis.thrownByModule = new RangeError('eval boom');"
+       " throw thrownByModule;");
+  File("/throws-symbol.mjs", "throw Symbol('sym');");
+  File("/throws-tostring.mjs",
+       "throw { get message() { throw new Error('getter'); } };");
+  File("/throws-primitive.mjs", "throw 42;");
+  File("/self-evaluate.mjs",
+       "globalThis.selfEvaluate = __evaluate('/self-evaluate.mjs');"
+       " export const v = 1;");
+  File("/tla-settle-terminate.mjs",
+       "await new Promise(r => __v8task(() => { r(); __requestTermination(); "
+       "}));"
+       " export const v = 1;");
+  File("/terminate-in-body.mjs", "__terminate(); for (;;) {}");
+  File("/tla-imports-tla.mjs",
+       "import { v } from './tla-task.mjs'; export const w = v;");
+}
+
+void EvaluateCases() {
+  WithRuntime([] {
+    Outcome refused = Evaluate("/tla-task.mjs", Strict());
+    ExpectEq("strict refuses an async graph", refused.text,
+             "JsError require() cannot load ES module '" +
+                 Key("/tla-task.mjs") +
+                 "': the module graph contains top-level await. Use import() "
+                 "or createPumpingRequire from ns:module instead. | Error: "
+                 "require() cannot load ES module '" +
+                 Key("/tla-task.mjs") +
+                 "': the module graph contains top-level await. Use import() "
+                 "or createPumpingRequire from ns:module instead.");
+    Check(StatusOf("/tla-task.mjs") == v8::Module::kInstantiated,
+          "the refused graph stays instantiated");
+    Check(Registered("/tla-task.mjs"), "the refused graph stays registered");
+
+    ExpectEq("strict evaluates a synchronous graph",
+             Evaluate("/sync.mjs", Strict()).text, "empty");
+    ExpectEq("an evaluated module evaluates again as settled",
+             Evaluate("/sync.mjs", Pumping(1)).text, "empty");
+
+    ExpectEq("pumping settles a top-level await on a nestable task",
+             Evaluate("/tla-task.mjs", Pumping(5)).text, "empty");
+    ExpectEq("a graph above a top-level await settles too",
+             Evaluate("/tla-imports-tla.mjs", Pumping(5)).text, "empty");
+
+    ExpectEq("kAsync returns the promise",
+             Evaluate("/sync.mjs", Options{Policy::kAsync}).text,
+             "promise fulfilled");
+  });
+
+  WithRuntime([] {
+    const auto start = Clock::now();
+    Outcome window = Evaluate("/tla-timer.mjs", Pumping(0.1, false));
+    const double ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    ExpectEq("kReturnPending returns the promise still pending", window.text,
+             "promise pending");
+    Check(ms < 280, "kV8Tasks runs no timer",
+          std::to_string(static_cast<int>(ms)) + " ms");
+    Check(Registered("/tla-timer.mjs"), "a returned pending entry stays");
+    Pump(400);
+    Check(window.promise.Get(g_rt->isolate)->State() == v8::Promise::kFulfilled,
+          "the event loop settles the returned promise");
+  });
+
+  WithRuntime([] {
+    ExpectEq("kThrow at the deadline",
+             Evaluate("/tla-timer.mjs", Pumping(0.1)).text,
+             "JsError Top-level await timed out for ES module " +
+                 Key("/tla-timer.mjs") +
+                 " | Error: Top-level await timed out for ES module " +
+                 Key("/tla-timer.mjs"));
+    Check(!Registered("/tla-timer.mjs"), "a timed-out module is evicted");
+    ExpectEq("kPlatformWork runs timers",
+             Evaluate("/tla-timer.mjs", Pumping(5, true, true)).text, "empty");
+  });
+
+  WithRuntime([] {
+    Outcome rejected = Evaluate("/throws.mjs", Strict());
+    ExpectEq("a rejection throws its reason", rejected.text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws.mjs") + " — eval boom | RangeError: eval boom");
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::Local<v8::Context> context = isolate->GetCurrentContext();
+    Check(!rejected.thrown.IsEmpty() &&
+              rejected.thrown.Get(isolate)->StrictEquals(
+                  context->Global()
+                      ->Get(context, ToV8String(isolate, "thrownByModule"))
+                      .ToLocalChecked()),
+          "the reason is thrown itself");
+    Check(!Registered("/throws.mjs"), "a rejected module is evicted");
+    Pump(20);
+    Check(g_unhandled.empty(),
+          "a rejection thrown to the caller is not also unhandled");
+
+    ExpectEq("a late rejection under pumping",
+             Evaluate("/tla-timer-reject.mjs", Pumping(5, true, true)).text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/tla-timer-reject.mjs") + " — late | TypeError: late");
+    Pump(20);
+    Check(g_unhandled.empty(), "a late rejection thrown is not unhandled");
+
+    ExpectEq("a Symbol reason", Evaluate("/throws-symbol.mjs", Strict()).text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws-symbol.mjs") + " | ");
+    ExpectEq("a reason whose message getter throws",
+             Evaluate("/throws-tostring.mjs", Strict()).text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws-tostring.mjs") + " | [object Object]");
+    ExpectEq("a primitive reason",
+             Evaluate("/throws-primitive.mjs", Strict()).text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws-primitive.mjs") + " — 42 | 42");
+    Pump(20);
+    Check(g_unhandled.empty(), "no reason is left unhandled");
+  });
+
+  WithRuntime([] {
+    ExpectEq("a module still evaluating is not evaluated again",
+             Evaluate("/self-evaluate.mjs", Strict()).text, "empty");
+    ExpectEq("from inside its own evaluation, empty", Run("selfEvaluate"),
+             "empty");
+
+    const std::string refusal =
+        Run("globalThis.__micro = 'none'; Promise.resolve().then(() => {"
+            " __micro = __evaluate('/tla-timer.mjs', 1, 5); }); 0");
+    g_rt->isolate->PerformMicrotaskCheckpoint();
+    ExpectEq("pumping from a microtask is refused", Run("__micro"),
+             "JsError createPumpingRequire cannot settle module graph '" +
+                 Key("/tla-timer.mjs") +
+                 "' from inside a microtask (after an await or inside a "
+                 "promise callback): the event loop cannot be pumped "
+                 "re-entrantly. Call it from a task context, or use "
+                 "import(). | Error: createPumpingRequire cannot settle module "
+                 "graph '" +
+                 Key("/tla-timer.mjs") +
+                 "' from inside a microtask (after an await or inside a "
+                 "promise callback): the event loop cannot be pumped "
+                 "re-entrantly. Call it from a task context, or use import().");
+    Check(StatusOf("/tla-timer.mjs") == v8::Module::kInstantiated,
+          "the microtask refusal leaves the graph instantiated");
+  });
+
+  // Termination outranks a graph that has already settled.
+  WithRuntime([] {
+    Instantiated("/sync.mjs");
+    g_rt->loop->RequestTermination();
+    ExpectEq("termination before the pump, settled graph",
+             Evaluate("/sync.mjs", Pumping(1)).text, "Terminated");
+    Check(Registered("/sync.mjs"), "a settled module is not evicted");
+  });
+
+  WithRuntime([] {
+    ExpectEq("termination during Evaluate()",
+             Evaluate("/terminate-in-body.mjs", Strict()).text, "Terminated");
+    Check(!Registered("/terminate-in-body.mjs"),
+          "a module cut short by termination is evicted");
+  });
+
+  WithRuntime([] {
+    Outcome outcome = Evaluate("/tla-settle-terminate.mjs", Pumping(5));
+    ExpectEq("termination in the slice that settles", outcome.text,
+             "Terminated");
+    Check(Registered("/tla-settle-terminate.mjs"),
+          "termination after settlement does not evict");
+  });
+
+  // Q12: off the loop's home thread nothing is pumped.
+  WithRuntime([] {
+    Instantiated("/tla-task.mjs");
+    Instantiated("/sync.mjs");
+  });
+  {
+    std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+    g_rt = rt.get();
+    {
+      v8::Locker locker(rt->isolate);
+      v8::Isolate::Scope isolateScope(rt->isolate);
+      InstallNatives();
+    }
+    std::string pending;
+    std::string settled;
+    double ms = 0;
+    std::thread other([&] {
+      v8::Locker locker(rt->isolate);
+      v8::Isolate::Scope isolateScope(rt->isolate);
+      v8::HandleScope handleScope(rt->isolate);
+      v8::Context::Scope contextScope(rt->context.Get(rt->isolate));
+      const auto start = Clock::now();
+      pending = Evaluate("/tla-task.mjs", Pumping(5)).text;
+      ms = std::chrono::duration<double, std::milli>(Clock::now() - start)
+               .count();
+      settled = Evaluate("/sync.mjs", Pumping(5)).text;
+    });
+    other.join();
+    ExpectEq("off the home thread a pending graph times out at once", pending,
+             "JsError Top-level await timed out for ES module " +
+                 Key("/tla-task.mjs") +
+                 " | Error: Top-level await timed out for ES module " +
+                 Key("/tla-task.mjs"));
+    Check(ms < 1000, "off the home thread nothing waits",
+          std::to_string(static_cast<int>(ms)) + " ms");
+    ExpectEq("off the home thread a synchronous graph settles", settled,
+             "empty");
+    g_rt = nullptr;
+    v8host::DestroyRuntime(std::move(rt));
+  }
+}
+
+void RunMode(const Mode& mode) {
+  g_mode = mode;
+  LoaderConfig& config = fake_platform::MutableLoaderConfig();
+  config = LoaderConfig();
+  config.appRoot = mode.root;
+  if (std::string(mode.name) == "ios") {
+    config.virtualFileRoots = {"/app"};
+    config.appRootOrigin = "file:///app";
+    config.legacyOrigins = true;
+  } else if (std::string(mode.name) == "android") {
+    config.appRootOrigin = "file://" + mode.root;
+    config.legacyOrigins = true;
+    config.virtualFileRoots = {"/app", "/android_asset/app"};
+  } else {
+    config.virtualFileRoots = {"/app"};
+  }
+  WriteFiles();
+  EvaluateCases();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  const std::string which = argc > 1 ? argv[1] : "all";
+  g_verbose = argc > 2 && std::string(argv[2]) == "-v";
+  v8host::InitializeV8("");
+  const Mode modes[] = {
+      {"default", "/app"},
+      {"ios", "/base/app"},
+      {"android", "/data/user/0/pkg/files/app"},
+  };
+  for (const Mode& mode : modes) {
+    if (which == "all" || which == mode.name) {
+      RunMode(mode);
+    }
+  }
+  return v8host::Finish();
+}
