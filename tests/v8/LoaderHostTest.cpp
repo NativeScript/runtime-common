@@ -621,20 +621,43 @@ void ScenarioReplacedLoopChild() {
   std::exit(0);
 }
 
-void ScenarioReplacedLoop() {
-  char child[] = "s8-child";
-  char* args[] = {g_self, child, nullptr};
+// Runs this binary on `scenario` and checks that it aborts.
+void ExpectChildAborts(const char* scenario, const char* what) {
+  std::string name = scenario;
+  char* args[] = {g_self, name.data(), nullptr};
   pid_t pid = 0;
   if (posix_spawn(&pid, g_self, nullptr, nullptr, args, environ) != 0) {
-    V8HOST_CHECK(false, "S8 spawned its child");
+    V8HOST_CHECK(false, what);
     return;
   }
   int status = 0;
   waitpid(pid, &status, 0);
-  V8HOST_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
-               "S8 a walk after the loop was replaced aborts");
-  std::printf("S8: child %s %d\n", WIFSIGNALED(status) ? "signal" : "exit",
+  V8HOST_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, what);
+  std::printf("%s: child %s %d\n", scenario,
+              WIFSIGNALED(status) ? "signal" : "exit",
               WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+}
+
+void ScenarioReplacedLoop() {
+  ExpectChildAborts("s8-child", "S8 a walk after the loop was replaced aborts");
+}
+
+// S14: a runtime that closes its state bag without loader::Quiesce (a debug
+// build aborts).
+void ScenarioCloseWithoutQuiesceChild() {
+  std::unique_ptr<HostRuntime> rt = NewRuntime();
+  v8::Locker locker(rt->isolate);
+  v8::Isolate::Scope isolateScope(rt->isolate);
+  rt->bag.Close();
+  std::printf("S14 child: the bag closed without Quiesce\n");
+  std::exit(0);
+}
+
+void ScenarioCloseWithoutQuiesce() {
+#ifndef NDEBUG
+  ExpectChildAborts("s14-child",
+                    "S14 closing the state bag before Quiesce aborts");
+#endif
 }
 
 // S13: synchronous loads off the loop's home thread (multithreaded
@@ -860,6 +883,8 @@ int main(int argc, char** argv) {
   if (Selected(which, "s8-child", false)) ScenarioReplacedLoopChild();
   if (Selected(which, "s9", true)) ScenarioNoMainContext();
   if (Selected(which, "s13", true)) ScenarioOffHomeThread();
+  if (Selected(which, "s14", true)) ScenarioCloseWithoutQuiesce();
+  if (Selected(which, "s14-child", false)) ScenarioCloseWithoutQuiesceChild();
   if (Selected(which, "s11", false)) ScenarioGcDuringDrain(stressRounds);
   if (Selected(which, "s12", true)) ScenarioTerminateWhileParked();
   if (Selected(which, "s4", true)) ScenarioTerminateDuringPump();

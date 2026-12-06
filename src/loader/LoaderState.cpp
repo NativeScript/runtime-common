@@ -51,6 +51,17 @@ const LoaderConfig& LoaderConfigFor(v8::Isolate* isolate) {
   return *state->config;
 }
 
+#ifndef NDEBUG
+ModuleLoaderState::~ModuleLoaderState() {
+  if (config != nullptr && !closing) [[unlikely]] {
+    Logf(
+        "NativeScript: the runtime closed its state bag before "
+        "loader::Quiesce");
+    std::abort();
+  }
+}
+#endif
+
 void Quiesce(v8::Isolate* isolate) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   if (state != nullptr && !state->closing) {

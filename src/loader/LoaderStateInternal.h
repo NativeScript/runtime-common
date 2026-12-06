@@ -45,6 +45,11 @@ struct V8ModuleTraits {
 // One isolate's loader state. It holds v8::Globals, so the runtime closes its
 // state bag while the isolate is still alive.
 struct ModuleLoaderState {
+#ifndef NDEBUG
+  // Aborts when an installed loader's state closes before loader::Quiesce.
+  ~ModuleLoaderState();
+#endif
+
   std::shared_ptr<const LoaderConfig> config;
   bool closing = false;
   LoaderVocabulary vocabulary;
