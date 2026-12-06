@@ -1623,8 +1623,8 @@ These are cheap and catch most port-style regressions without a device.
        `LookupEventLoop(isolate)` on these paths.
      - `platform::IsRuntimeAlive` is no longer declared. `MainContext`
        stays.
-     - `NotifyAppBackgrounded(std::shared_ptr<RuntimeLiveness>)` is the
-       token overload (a shared_ptr, since `Post` needs
+     - `NotifyAppBackgrounded(const std::shared_ptr<RuntimeLiveness>&)` is
+       the token overload (a shared_ptr, since `Post` needs
        `shared_from_this`).
        The isolate overload stays for callers that keep the runtime alive
        across the call: iOS pins the isolate gate, and Android calls it on
@@ -1784,10 +1784,23 @@ These are cheap and catch most port-style regressions without a device.
      the home thread, and concurrent teardown of runtimes mid-walk on
      several threads. `LoaderHostTestShutdownFirst` stops the loop before
      `loader::Quiesce`, under a 9 MB heap. `ModuleImportTest` is 6.5's.
-   - **Adoption** (on top of 6.2 and 6.3):
-     - Implement `platform::FileModuleSourceWrap` (iOS: today's
-       `ModuleSourceWrap`; Android: `{}`) and `platform::CompileJsonModule`
-       (today's `CompileJsonTextAsEsModule`).
+   - **Adoption** (on top of 6.2 and 6.3), current at the 6.5 tip. When
+     6.5 is adopted in the same change, read its list too: some items here
+     fall away (marked "until 6.5").
+     - Platform functions to implement:
+       - `platform::FileModuleSourceWrap` (iOS: today's `ModuleSourceWrap`;
+         Android: `{}`).
+       - `platform::CompileJsonModule` (today's `CompileJsonTextAsEsModule`),
+         until 6.5, which removes it.
+     - Interfaces that change:
+       - `Loop::PostV8Task` returns `bool`: false when the loop has stopped
+         and dropped the task. Both runtimes' `EventLoop::PostV8Task` and
+         the `NativeScriptPlatform` forwarding change with it.
+       - `GraphLoadCompletion` is `void(bool ok, const std::string&
+         errorMessage, v8::Local<v8::Value> exception,
+         v8::Local<v8::Context> context)`. `exception` is set only for a JSON
+         root that did not parse. Any runtime caller of
+         `StartModuleGraphLoad` adds the parameter.
      - Delete:
        - `StreamCompilePool`, `StreamCompileGate`, `StreamFeed`,
          `FeedSourceStream` and `BodySourceStream`;
@@ -1802,50 +1815,46 @@ These are cheap and catch most port-style regressions without a device.
          wrapper and in `beforeRemove`;
        - the `platform::IsRuntimeAlive` definitions;
        - the matching `ModuleLoaderState` fields.
-     - Call `loader::Quiesce(isolate)` where `QuiesceModuleLoadsForIsolate`
-       was called. It must run before the loop shuts down, as before.
-     - Boot backstops call `loader::HasPendingGraphWork()`: Android's
-       `Runtime.cpp` and iOS's `runMainApplication`.
-     - The resolvers' "finalize a finished job" block becomes
-       `FinalizeFinishedFileModule`.
-     - Android's `streamedCompileStats` reads `GetStreamedCompileStats()`.
-     - Android's `import()` file path passes
-       `ModuleGraphRoot::FromResolution(resolution)` instead of the key
-       string, and its HTTP path passes `ModuleGraphRoot::HttpUrl(url)`.
-     - The token keeps the loop it finds on first use, and both runtimes
-       replace a stopped loop in `RefreshEventLoop` right after
-       `Isolate::New`. Nothing may call a loader function that walks or posts
-       before then; neither runtime does today.
+     - Call sites:
+       - Call `loader::Quiesce(isolate)` where `QuiesceModuleLoadsForIsolate`
+         was called.
+       - Boot backstops call `loader::HasPendingGraphWork()`: Android's
+         `Runtime.cpp` and iOS's `runMainApplication`.
+       - The resolvers' "finalize a finished job" block becomes
+         `FinalizeFinishedFileModule`, until 6.5 replaces the resolvers.
+       - Android's `streamedCompileStats` reads `GetStreamedCompileStats()`.
+       - Android's `import()` file path passes
+         `ModuleGraphRoot::FromResolution(resolution)` instead of the key
+         string, and its HTTP path passes `ModuleGraphRoot::HttpUrl(url)`,
+         until 6.5 replaces `import()`.
+     - Ordering, which the core now checks:
+       - The loader's token keeps the loop it finds on first use, and
+         `LivenessFor` aborts the process when the isolate's loop has been
+         replaced since. Both runtimes replace a stopped loop in
+         `RefreshEventLoop` right after `Isolate::New`; nothing may call a
+         loader function that walks or posts before that, and neither
+         runtime does today.
+       - Every teardown path calls `loader::Quiesce` before the loop shuts
+         down and before the state bag closes: the main runtime, workers,
+         and failed or aborted initializations. A debug build aborts when
+         the bag closes for an isolate whose loader was installed and never
+         quiesced.
+       - `loader::Quiesce` after the loop stopped is a backstop, not a
+         supported order: it logs once, collects garbage on the calling
+         thread for the background compiles waiting on a GC, and aborts the
+         process after 10 s.
      - Optional: hold the token from `LivenessFor` and call the token
-       overload of `NotifyAppBackgrounded`, retiring iOS's gate pin there.
-     - Expectations that may move: iOS's eager-compile choice now comes
-       from the flag string (the same in practice), and iOS's pool threads
-       follow `--stack-size` instead of 2 MiB.
-   - **Adoption, changed by the 6.4 review** (2026-12-05):
-     - `Loop::PostV8Task` returns `bool`: false when the loop has stopped
-       and dropped the task. Both runtimes' `EventLoop::PostV8Task` and the
-       `NativeScriptPlatform` forwarding change with it.
-     - The token overload is `NotifyAppBackgrounded(std::shared_ptr<RuntimeLiveness>)`.
-       Neither runtime calls it yet.
-     - `GraphLoadCompletion` gains a `v8::Local<v8::Value> exception`
-       before the context. Any runtime caller of `StartModuleGraphLoad`
-       adds the parameter.
-     - `LivenessFor` aborts when the isolate's loop was replaced after the
-       loader first used it. `RefreshEventLoop` must keep running before
-       anything walks or posts, as it does in both runtimes.
-     - Debug builds abort when the state bag closes before
-       `loader::Quiesce` for an isolate whose loader was installed. Every
-       teardown path must quiesce first: the main runtime, workers, and
-       failed or aborted initializations.
-     - `HasPendingGraphWork` turns false as soon as the walks complete or
-       are killed, so the boot backstops may stop pumping sooner.
-     - `RunModuleGraphLoadPumped` called off the loop's home thread returns
-       at once.
-     - `loader::Quiesce` after the loop stopped no longer hangs on a
-       background compile waiting for its GC: it logs once, collects
-       garbage itself, and aborts the process after 10 s. That is a
-       backstop. Every teardown path should still quiesce before it stops
-       the loop.
+       overload `NotifyAppBackgrounded(const std::shared_ptr<RuntimeLiveness>&)`,
+       retiring iOS's gate pin there. Neither runtime calls it yet.
+     - Behavior that may move expectations:
+       - iOS's eager-compile choice now comes from the flag string (the
+         same in practice), and iOS's pool threads follow `--stack-size`
+         instead of 2 MiB.
+       - `HasPendingGraphWork` turns false as soon as the walks complete or
+         are killed, so the boot backstops may stop pumping sooner.
+       - `RunModuleGraphLoadPumped` called off the loop's home thread
+         (multithreaded JavaScript) never pumps: it returns whether the walk
+         completed inside the call.
 
    **Built: 6.5.**
    - **Core API** (`ns/loader/ModuleImport.h`): `ResolveModuleCallback` and
@@ -1922,7 +1931,7 @@ These are cheap and catch most port-style regressions without a device.
      | blob: | link | Error "Failed to instantiate blob module: <key> — <message>" |
      | blob: | evaluation, or its top-level await | the exception itself |
      | http(s), blob: | waiting on an evaluation that ended unevaluated | Error "Module did not finish evaluation: <key>" |
-     | any, `import()` | import attributes, with `enforceImportAttributes` | TypeError `Module "<url>" needs an import attribute of "type: json"`, `Module "<url>" is not of type "json"`, or `Import attribute "type" with value "<v>" is not supported in <url>` (Node's texts) |
+     | any, `import()` | import attributes, with `enforceImportAttributes` | TypeError `Module "<url>" needs an import attribute of "type: json"`, `Module "<url>" is not of type "json"`, or `Import attribute "<key>" with value "<v>" is not supported in <url>` (Node's texts) |
      | any, static | the same | the importer's link fails: "Failed to instantiate module: <spec> — TypeError: …" under a file `import()` |
 
      Rows that change, from grepping both test trees at `bae0c78e` (iOS)
@@ -1989,11 +1998,14 @@ These are cheap and catch most port-style regressions without a device.
      - a JSON module imported without `type: "json"`;
      - `type: "json"` on a module that is not JSON (JavaScript, a builtin,
        a blob);
-     - a `type` other than `"json"`.
+     - a `type` other than `"json"`, `"javascript"` included, as in Node
+       and browsers;
+     - any key other than `type`, reported before the type, as Node does.
      With `LoaderConfig::enforceImportAttributes` (default false) the import
      rejects with Node's TypeError before anything is linked or evaluated,
      so `import('./m.mjs', { with: { type: 'json' } })` never runs `m.mjs`.
-     File, builtin and blob imports are refused before the load starts.
+     File, builtin and blob imports are refused before the load starts, and
+     an http(s) import with an unsupported key or type before its fetch.
      An http(s) module's type is known only after the fetch, so each
      waiter is checked against its own attributes once the module has
      loaded; when every waiter is refused, nothing links or evaluates.
@@ -2003,8 +2015,7 @@ These are cheap and catch most port-style regressions without a device.
      `NativeScript: Module "app:///x.json" needs an import attribute of
      "type: json" ("./x.json" imported from app:///main.mjs). Import
      attributes will be enforced in a future release.`
-     Keys other than `type` are ignored in both modes (Node rejects them;
-     see the open question below). V8 refuses a non-string value itself.
+     V8 refuses a non-string value itself.
      `assert { … }` in a static import is a SyntaxError ("Unexpected
      identifier 'assert'"), and V8 ignores an `assert` key in `import()`'s
      options, so that import has no attributes.
@@ -2019,26 +2030,25 @@ These are cheap and catch most port-style regressions without a device.
        flips to enforcement once tooling and plugins write the attributes,
        like the `appSchemeOrigins` rollout. `assert { … }` stays a
        SyntaxError, as V8 decides.
-     - Open: keys other than `type`. Node and browsers reject an
-       unsupported key (`Import attribute "foo" with value "bar" is not
-       supported in <url>`); the core ignores them in both modes. Options:
-       keep ignoring them; warn and enforce them with `type`; or reject
-       them only under enforcement.
-     - Open: an http(s) JavaScript root that does not compile still
-       rejects with an Error, "HTTP import compile failed: <url> — …".
-       V8's SyntaxError does not name the module, and iOS's
-       `HttpEsmLoaderTests` checks the message for the name. Options: keep
-       the wrapper, or reject with the SyntaxError as for JSON and move
-       that test.
-     - Open: `type: "javascript"` is unsupported, as in Node, so it warns
-       and, under enforcement, rejects. Browsers reject it too.
-     - Open: a module whose static import breaks the attribute rule makes
-       the outer `import()` reject with "Failed to instantiate module:
-       <spec> — TypeError: …", an Error wrapping the TypeError's text,
-       while a direct `import()` rejects with the TypeError itself.
-     - Open: after `loader::Quiesce`, `ResolveModuleCallback` returns
-       empty with no exception, as before. Only a runtime's own
-       instantiate can reach it then.
+     - Keys other than `type`: warned in debug builds once per module,
+       and rejected under `enforceImportAttributes` with Node's
+       `Import attribute "<key>" with value "<value>" is not supported in
+       <url>`, as for `type`.
+     - An http(s) JavaScript root that does not compile keeps its wrapped
+       rejection, Error "HTTP import compile failed: <url> — …": V8's
+       SyntaxError does not name the module, and iOS's
+       `HttpEsmLoaderTests` checks the message for the name. Only JSON
+       roots reject with the exception itself.
+     - `type: "javascript"` is unsupported, as in Node and browsers: a
+       warning by default, a rejection under enforcement.
+     - A module whose static import breaks the attribute rule keeps the
+       wrapped outer rejection, "Failed to instantiate module: <spec> —
+       TypeError: …", as other failures deeper in the graph do. A direct
+       `import()` rejects with the TypeError itself.
+     - After `loader::Quiesce`, `ResolveModuleCallback` throws Error "The
+       module loader is shutting down", so an instantiate a runtime runs
+       then fails cleanly instead of returning empty with no exception
+       pending.
    - **`import ''` in a static import** fails the link with no exception, as
      in both runtimes: the resolver returns empty for an empty specifier.
      Under a file `import()` the reason is "Failed to instantiate module:
@@ -2051,14 +2061,30 @@ These are cheap and catch most port-style regressions without a device.
      injection text), file, http(s) and blob `import()` with link,
      evaluation and top-level-await failures, coalesced imports, builtins,
      NUL and empty specifiers, invalidation of an import in flight,
-     `import()` after Quiesce, and every attribute case in both modes,
+     `import()` and a runtime's own instantiate after Quiesce, and every
+     attribute case in both modes (JSON without the attribute, `type:
+     "json"` on JavaScript and builtins, unsupported types including
+     `"javascript"`, unknown keys, static and dynamic, file and http(s)),
      with the warnings logged once each and none in a release build.
-   - **Adoption** (on top of 6.4):
+   - **Adoption** (on top of 6.4), current at the 6.5 tip:
      - Implement `platform::BuiltinModule`: `NsBuiltinModules::GetModule`,
        throwing `NotFoundMessage` when it returns empty with no exception
        pending.
+     - Config: `LoaderConfig::enforceImportAttributes` is new and defaults
+       to false. A platform may map an app config flag to it; nothing has
+       to set it. The attribute warnings follow `LoaderConfig::isDebug`.
      - Install the core's `ImportModuleDynamicallyCallback`, and pass the
        core's `ResolveModuleCallback` wherever a runtime instantiates.
+       - A runtime that keeps a wrapper around `import()` must not return
+         an empty `MaybeLocal` when its loader state is closing or gone, as
+         both runtimes' callbacks do today when `ModuleLoaderStateFor` is
+         null: call the core's callback, which then returns a promise that
+         never settles.
+         An empty result with no exception pending aborts V8 (§8).
+       - After `loader::Quiesce`, `ResolveModuleCallback` throws Error "The
+         module loader is shutting down", so an instantiate a runtime runs
+         then fails with that exception pending. Run it under a
+         `TryCatch`, as for any other link failure.
      - The dev `invalidateModules` binding calls the core's
        `InvalidateModules(isolate, context, urls)`.
      - Delete:
@@ -2072,23 +2098,27 @@ These are cheap and catch most port-style regressions without a device.
        - the runtimes' `InvalidateModules` wrappers and
          `RejectAndClearInvalidatedModuleState`;
        - the matching `ModuleLoaderState` fields.
-     - Expectations that move: the iOS `import('')` row above, and any JSON
-       file or response that is not strict JSON.
-   - **Adoption, changed by the 6.5 decisions** (2026-12-05):
-     - `LoaderConfig::enforceImportAttributes` is new and defaults to
-       false. A platform may expose it as an app config flag; nothing has
-       to set it.
-     - Debug builds log a warning for every JSON module imported without
-       `with { type: "json" }`, once per module. Both runtimes' HTTP loader
-       tests import `data.json` that way: they will log it, and with the
-       default they still pass.
-     - `import()` of an http(s) JSON URL that does not parse rejects with
-       the SyntaxError instead of an Error wrapping its text. A search of
-       both test trees for "failed to compile" found no test of that text.
-     - A runtime's own `import()` wrapper must not return an empty
-       `MaybeLocal` when its loader state is closing or gone (iOS's
-       `ModuleLoaderStateFor` returns null once teardown has begun): call
-       the core's callback, which returns a promise that never settles.
+     - Adopted with 6.4 in one change, these 6.4 items fall away:
+       `platform::CompileJsonModule`, the resolvers'
+       `FinalizeFinishedFileModule` block (unless something else in the
+       runtime finalizes file jobs), and Android's `ModuleGraphRoot`
+       arguments in `import()`.
+     - Expectations that move:
+       - the iOS `import('')` row above;
+       - any JSON file or response that is not strict JSON (none in either
+         test tree);
+       - `import()` of an http(s) JSON URL that does not parse rejects with
+         the SyntaxError instead of an Error wrapping its text; a search of
+         both test trees for "failed to compile" found no test of that
+         text;
+       - debug builds log a warning once per module for each attribute
+         mismatch: a JSON module imported without `with { type: "json" }`,
+         `type: "json"` on a module that is not JSON, any other `type`
+         (`"javascript"` included), and any key other than `type`. Both
+         runtimes' HTTP loader tests import `data.json` without the
+         attribute: they log it and, with the default, still pass. Neither
+         test tree uses `with { … }` or `assert { … }`.
+
 
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
