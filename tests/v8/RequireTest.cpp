@@ -176,10 +176,12 @@ void Files() {
           "globalThis.mainIsMain = require.main === module;"
           " globalThis.mainSeenFromOther = require('./sub/main-reader');",
           "1");
-  SetFile("/app/sub/main-reader.js", "module.exports = require.main.id;", "1");
+  SetFile("/app/sub/main-reader.js",
+          "module.exports = [require.main.filename, module.id];", "1");
   SetFile("/app/tool.js",
           "globalThis.toolRuns = (globalThis.toolRuns || 0) + 1;"
-          " globalThis.toolSawMain = require.main.id;",
+          " globalThis.toolSawMain = require.main.filename;"
+          " globalThis.toolId = module.id;",
           "1");
   SetFile("/app/esm-main.js", "globalThis.esmMainRan = 1; export const x = 1;",
           "1");
@@ -447,8 +449,9 @@ void TestMain() {
   ExpectEq("a CommonJS main entry", Boot("/app/main.js"), "settled");
   ExpectEq("is require.main",
            Run("[globalThis.mainIsMain, globalThis.mainSeenFromOther,"
-               " require.main.id]"),
-           "[true,\"/app/main.js\",\"/app/main.js\"]");
+               " require.main.id, require.main.filename]"),
+           "[true,[\"/app/main.js\",\"/app/sub/main-reader.js\"],\".\","
+           "\"/app/main.js\"]");
 }
 
 std::string Entry(const std::string& path) {
@@ -466,8 +469,8 @@ void TestLaterEntries() {
   ExpectEq("a later entry", Entry("/app/tool.js"), "empty");
   ExpectEq("keeps the first require.main",
            Run("[globalThis.toolRuns, globalThis.toolSawMain,"
-               " require.main.id]"),
-           "[1,\"/app/main.js\",\"/app/main.js\"]");
+               " globalThis.toolId, require.main.id]"),
+           "[1,\"/app/main.js\",\"/app/tool.js\",\".\"]");
   ExpectEq("the same entry again", Entry("/app/tool.js"), "empty");
   ExpectEq("runs once", Run("globalThis.toolRuns"), "1");
   ExpectEq("a required module", Run("require('./a'), globalThis.aRuns"), "1");
@@ -477,12 +480,14 @@ void TestLaterEntries() {
 
 void TestEntryBeforeMain() {
   ExpectEq("an entry before the main one", Entry("/app/tool.js"), "empty");
-  ExpectEq("is require.main meanwhile", Run("globalThis.toolSawMain"),
-           "\"/app/tool.js\"");
+  ExpectEq("is require.main meanwhile",
+           Run("[globalThis.toolSawMain, globalThis.toolId]"),
+           "[\"/app/tool.js\",\".\"]");
   ExpectEq("a required module", Run("require('./a'), globalThis.aRuns"), "1");
   ExpectEq("as the main entry", Boot("/app/a.js"), "settled");
   ExpectEq("becomes require.main without running again",
-           Run("[require.main.id, globalThis.aRuns]"), "[\"/app/a.js\",1]");
+           Run("[require.main.filename, require.main.id, globalThis.aRuns]"),
+           "[\"/app/a.js\",\"/app/a.js\",1]");
 }
 
 void TestEsMainEntry() {
@@ -503,7 +508,8 @@ void TestWorkerEntry() {
     result = "JsError " + error.message();
   }
   ExpectEq("RunCommonJsEntry", result, "empty");
-  ExpectEq("sets require.main", Run("require.main.id"), "\"/app/main.js\"");
+  ExpectEq("sets require.main", Run("[require.main.id, require.main.filename]"),
+           "[\".\",\"/app/main.js\"]");
   try {
     pending = loader::RunCommonJsEntry(Context(), "/app/esm-main.js");
     result = pending.IsEmpty() ? "empty" : "promise";

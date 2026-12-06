@@ -248,14 +248,16 @@ void PathsGetter(v8::Local<v8::Name>,
 v8::Local<v8::Object> NewModuleObject(v8::Local<v8::Context> context,
                                       const std::string& path,
                                       const std::string& dir,
-                                      v8::Local<v8::Function> require) {
+                                      v8::Local<v8::Function> require,
+                                      bool main = false) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::Local<v8::Object> module = v8::Object::New(isolate);
   v8::Local<v8::String> pathString = ToV8String(isolate, path);
   v8::Local<v8::String> dirString = ToV8String(isolate, dir);
   Check(isolate,
         module->DefineOwnProperty(
-            context, ToV8String(isolate, "id"), pathString,
+            context, ToV8String(isolate, "id"),
+            main ? ToV8String(isolate, ".") : pathString,
             static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontDelete)),
         "id");
   SetValue(context, module, "path", dirString);
@@ -351,7 +353,8 @@ std::optional<v8::Local<v8::Value>> LoadCommonJs(
   }
   const std::string dir = DirName(path);
   v8::Local<v8::Function> require = RequireFunctionFor(context, dir, options);
-  v8::Local<v8::Object> module = NewModuleObject(context, path, dir, require);
+  v8::Local<v8::Object> module =
+      NewModuleObject(context, path, dir, require, main);
   v8::Local<v8::Value> exports = ExportsOf(context, module);
   v8::Local<v8::Object> self = NewThis(context, *config, path);
   Remember(state, isolate, path, module);

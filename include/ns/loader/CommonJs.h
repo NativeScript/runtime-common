@@ -102,7 +102,9 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 // A module object has `id` (read-only, non-configurable), `path` (its
 // directory), `exports`, `filename`, `loaded` (true once its code returned),
 // `paths` (RequireLookupPaths of its directory, computed when first read)
-// and `require`. `id` and `filename` are the canonical path.
+// and `require`. `filename` is the canonical path, and so is `id`, except
+// "." for a module loaded as require.main, as in Node; a module that was in
+// the require cache before it became require.main keeps its path.
 v8::Local<v8::Function> RequireFunctionFor(
     v8::Local<v8::Context> context, std::string_view dir,
     const ModuleEvaluationOptions& options);
