@@ -3120,9 +3120,10 @@ These are cheap and catch most port-style regressions without a device.
          caller's thread) calls `ResolveEntry`, and `kInvalidEntryPath`
          throws `RequireError`'s `TypeError` from the constructor, as
          Node's does. Today a bare name skips the caller-directory join
-         and reaches the worker thread unresolved; it now throws. The
-         app-root fallback for a `./`/`../` name not found next to the
-         caller (`:426-431`) goes: Node has no second directory. The `~`
+         and reaches the worker thread unresolved; it now throws. The core
+         has no app-root fallback for a `./`/`../` name not found next to
+         the caller (`:426-431`), as Node has none; whether a runtime
+         keeps one, as a second `ResolveEntry` from appRoot, is open. The `~`
          expansion (`:482-489`) and the existence probe (`:518-532`), on
          the worker thread, become `ResolveEntry` there and still report
          through `onerror` (Q25: no resolution moves threads).
@@ -3154,7 +3155,8 @@ These are cheap and catch most port-style regressions without a device.
          the `node_modules` lookup; it and the worker entry code
          (`CallbackHandlers.cpp:1775-1843`) call `ResolveEntry` instead,
          and a bare name throws `ERR_WORKER_PATH` from the constructor. The
-         retry against the app root (`:1834-1842`) goes, as on iOS.
+         retry against the app root (`:1834-1842`) is the same open
+         question as iOS's fallback.
          `Module.resolveEntryPath`'s other callers (`Runtime.java:929`
          with `bootstrapApp`'s path, `:936` with `RuntimeHelper.java:211`'s
          `app/tns-java-classes.js`) pass absolute paths and are
