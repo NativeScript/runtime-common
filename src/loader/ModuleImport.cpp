@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -11,6 +12,7 @@
 #include "loader/LoaderStateInternal.h"
 #include "ns/AppFiles.h"
 #include "ns/JsError.h"
+#include "ns/Loop.h"
 #include "ns/RuntimeAccess.h"
 #include "ns/Trace.h"
 #include "ns/V8Helpers.h"
@@ -747,33 +749,16 @@ std::string ReferrerKeyFromOrigin(v8::Isolate* isolate,
 
 // ── File import() ──────────────────────────────────────────────────────────
 
-// Links and evaluates the file module `resolution` names once its walk has
-// ended, and settles `resolver`. The walk leaves JSON, and any module it
-// could not compile, to the load here, whose failure is what the promise
-// rejects with.
-void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                      const ModuleResolution& resolution,
-                      v8::Local<v8::Promise::Resolver> resolver,
-                      const std::string& normalizedSpec) {
+// Links and evaluates `module` for an import() and settles `resolver` with
+// its namespace once its evaluation, top-level await included, has finished,
+// or with why it failed. Its evaluation must not be on the stack.
+void LinkAndEvaluateForImport(v8::Isolate* isolate,
+                              v8::Local<v8::Context> context,
+                              v8::Local<v8::Module> module,
+                              v8::Local<v8::Promise::Resolver> resolver,
+                              const std::string& normalizedSpec) {
   v8::HandleScope handleScope(isolate);
   try {
-    v8::TryCatch resolveTc(isolate);
-    v8::Local<v8::Module> module;
-    if (!LoadResolvedModule(isolate, context, resolution).ToLocal(&module)) {
-      if (resolveTc.HasCaught()) {
-        resolver->Reject(context, resolveTc.Exception()).FromMaybe(false);
-        return;
-      }
-      resolver
-          ->Reject(context,
-                   NewError(isolate,
-                            "Module resolution failed for dynamic import: " +
-                                (normalizedSpec.empty() ? std::string("<empty>")
-                                                        : normalizedSpec)))
-          .FromMaybe(false);
-      return;
-    }
-
     if (module->GetStatus() == v8::Module::kUninstantiated) {
       v8::TryCatch instantiateTc(isolate);
       if (!module->InstantiateModule(context, &ResolveModuleCallback)
@@ -792,6 +777,7 @@ void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
       }
     }
 
+    v8::TryCatch evaluateTc(isolate);
     // Evaluate() even when V8 reports kEvaluated: a module whose top-level
     // await is still pending reports that too, and Evaluate() hands back its
     // pending capability, so this import settles after that evaluation.
@@ -800,7 +786,7 @@ void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
       NS_TRACE(TraceCategory::kEsm, "[dyn-import] evaluation failed %s",
                normalizedSpec.c_str());
       resolver
-          ->Reject(context, ModuleFailureReason(isolate, resolveTc,
+          ->Reject(context, ModuleFailureReason(isolate, evaluateTc,
                                                 "Evaluation failed for module",
                                                 normalizedSpec))
           .FromMaybe(false);
@@ -840,6 +826,156 @@ void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
       resolveNamespaceTc.Reset();
       resolver->Reject(context, reason).FromMaybe(false);
     }
+  } catch (const JsError& error) {
+    RejectWithJsError(isolate, context, resolver, error);
+  } catch (const Terminated& terminated) {
+    RejectWithTerminated(isolate, context, resolver, terminated);
+  }
+}
+
+// How long parked imports wait before looking again at a module whose
+// evaluation was still on the stack when their microtask ran, which happens
+// only under a microtask checkpoint nested in that evaluation. Retrying from
+// a microtask instead would keep that checkpoint from ever returning.
+constexpr double kParkedImportRetryMs = 4.0;
+
+void SettleParkedImports(v8::Isolate* isolate);
+
+void PostParkedImportRetry(v8::Isolate* isolate, ImportState& imports) {
+  if (imports.parkedRetryPosted) {
+    return;
+  }
+  // The loop shuts down before the isolate is disposed. Without one, the
+  // imports stay pending, as imports still loading at teardown do.
+  std::shared_ptr<Loop> loop = platform::LoopFor(isolate);
+  if (loop == nullptr) {
+    return;
+  }
+  imports.parkedRetryPosted = loop->PostInternalDelayed(
+      [isolate] {
+        v8::Locker locker(isolate);
+        v8::Isolate::Scope isolateScope(isolate);
+        ModuleLoaderState* state = OpenStateFor(isolate);
+        if (state == nullptr) {
+          return;
+        }
+        state->imports.parkedRetryPosted = false;
+        SettleParkedImports(isolate);
+      },
+      kParkedImportRetryMs);
+}
+
+// Settles the parked imports whose module's evaluation has returned and
+// leaves the others to a loop task.
+void SettleParkedImports(v8::Isolate* isolate) {
+  ModuleLoaderState* state = OpenStateFor(isolate);
+  if (state == nullptr) {
+    return;
+  }
+  v8::HandleScope handleScope(isolate);
+  std::vector<ParkedImport> parked;
+  parked.swap(state->imports.parkedImports);
+  std::vector<ParkedImport> evaluating;
+  for (ParkedImport& entry : parked) {
+    v8::Local<v8::Module> module = entry.module.Get(isolate);
+    if (IsEvaluationInProgress(module->GetStatus())) {
+      evaluating.push_back(std::move(entry));
+      continue;
+    }
+    v8::Local<v8::Context> context = entry.context.Get(isolate);
+    v8::Context::Scope contextScope(context);
+    LinkAndEvaluateForImport(isolate, context, module,
+                             entry.resolver.Get(isolate), entry.normalizedSpec);
+  }
+  if (evaluating.empty()) {
+    return;
+  }
+  state = OpenStateFor(isolate);
+  if (state == nullptr) {
+    return;
+  }
+  for (ParkedImport& entry : evaluating) {
+    state->imports.parkedImports.push_back(std::move(entry));
+  }
+  PostParkedImportRetry(isolate, state->imports);
+}
+
+void SettleParkedImportsMicrotask(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  ModuleLoaderState* state = OpenStateFor(isolate);
+  if (state == nullptr) {
+    return;
+  }
+  state->imports.parkedMicrotaskQueued = false;
+  SettleParkedImports(isolate);
+}
+
+// An import() of a module whose evaluation is on the stack: the module
+// itself, or a module its evaluation reached, imported it. V8 can neither
+// evaluate it again nor give out that evaluation's promise before the
+// evaluation returns, so the import waits for a microtask after it (a loop
+// task under a nested checkpoint) and then settles as an import of a module
+// whose evaluation has started does.
+void ParkImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                ImportState& imports, v8::Local<v8::Module> module,
+                v8::Local<v8::Promise::Resolver> resolver,
+                const std::string& normalizedSpec) {
+  ParkedImport entry;
+  entry.context.Reset(isolate, context);
+  entry.module.Reset(isolate, module);
+  entry.resolver.Reset(isolate, resolver);
+  entry.normalizedSpec = normalizedSpec;
+  imports.parkedImports.push_back(std::move(entry));
+  if (imports.parkedMicrotaskQueued) {
+    return;
+  }
+  v8::Local<v8::Function> settle;
+  if (!v8::Function::New(context, SettleParkedImportsMicrotask)
+           .ToLocal(&settle)) {
+    PostParkedImportRetry(isolate, imports);
+    return;
+  }
+  isolate->EnqueueMicrotask(settle);
+  imports.parkedMicrotaskQueued = true;
+}
+
+// Links and evaluates the file module `resolution` names once its walk has
+// ended, and settles `resolver`. The walk leaves JSON, and any module it
+// could not compile, to the load here, whose failure is what the promise
+// rejects with.
+void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                      const ModuleResolution& resolution,
+                      v8::Local<v8::Promise::Resolver> resolver,
+                      const std::string& normalizedSpec) {
+  v8::HandleScope handleScope(isolate);
+  try {
+    v8::TryCatch resolveTc(isolate);
+    v8::Local<v8::Module> module;
+    if (!LoadResolvedModule(isolate, context, resolution).ToLocal(&module)) {
+      if (resolveTc.HasCaught()) {
+        resolver->Reject(context, resolveTc.Exception()).FromMaybe(false);
+        return;
+      }
+      resolver
+          ->Reject(context,
+                   NewError(isolate,
+                            "Module resolution failed for dynamic import: " +
+                                (normalizedSpec.empty() ? std::string("<empty>")
+                                                        : normalizedSpec)))
+          .FromMaybe(false);
+      return;
+    }
+
+    if (IsEvaluationInProgress(module->GetStatus())) {
+      if (ModuleLoaderState* state = OpenStateFor(isolate)) {
+        ParkImport(isolate, context, state->imports, module, resolver,
+                   normalizedSpec);
+      }
+      return;
+    }
+    LinkAndEvaluateForImport(isolate, context, module, resolver,
+                             normalizedSpec);
   } catch (const JsError& error) {
     RejectWithJsError(isolate, context, resolver, error);
   } catch (const Terminated& terminated) {

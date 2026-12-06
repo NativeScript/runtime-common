@@ -47,6 +47,15 @@ struct PendingJsonModule {
   v8::Global<v8::Value> value;
 };
 
+// An import() of a module whose evaluation was on the stack when it was
+// made, waiting for that evaluation to return.
+struct ParkedImport {
+  v8::Global<v8::Context> context;
+  v8::Global<v8::Module> module;
+  v8::Global<v8::Promise::Resolver> resolver;
+  std::string normalizedSpec;
+};
+
 struct ImportState {
   // Keys of http(s) and blob: modules an import() is loading or evaluating.
   // Another import() of one waits in `waiters` instead of starting again.
@@ -62,6 +71,10 @@ struct ImportState {
   std::unordered_multimap<int, PendingJsonModule> pendingJson;
   // Module URLs an import-attribute warning has been logged for.
   std::unordered_set<std::string> attributeWarnings;
+  std::vector<ParkedImport> parkedImports;
+  // A microtask, and a loop task, that settle parkedImports are queued.
+  bool parkedMicrotaskQueued = false;
+  bool parkedRetryPosted = false;
 };
 
 // The JSON module `text` parses to, registered under `key` and named `url`,

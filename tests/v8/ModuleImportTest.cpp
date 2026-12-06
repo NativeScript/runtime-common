@@ -96,8 +96,8 @@ std::string Expand(std::string text) {
 }
 
 void Expect(const char* name, const std::string& expr,
-            const std::string& expected) {
-  const std::string actual = Settle(expr);
+            const std::string& expected, int ms = 2000) {
+  const std::string actual = Settle(expr, ms);
   const std::string want = Expand(expected);
   if (g_verbose) {
     std::printf("[%s] %-48s %s\n", g_mode.name, name, actual.c_str());
@@ -129,6 +129,23 @@ void ExpectSameTicks(const char* name, const char* a, const char* b) {
   }
 }
 
+// globalThis.__checkpoint() runs a microtask checkpoint from inside JS.
+void InstallCheckpoint() {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  v8::Context::Scope contextScope(context);
+  v8::Local<v8::Function> checkpoint =
+      v8::Function::New(context,
+                        [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+                          info.GetIsolate()->PerformMicrotaskCheckpoint();
+                        })
+          .ToLocalChecked();
+  context->Global()
+      ->Set(context, ToV8String(isolate, "__checkpoint"), checkpoint)
+      .Check();
+}
+
 void WriteFiles() {
   auto file = [](const char* path, const char* text) {
     fake_platform::SetFile(g_mode.root + path, text, "1");
@@ -152,6 +169,33 @@ void WriteFiles() {
   file("/tla-reject.mjs",
        "await Promise.reject(new TypeError('boom')); export const v = 1;");
   file("/throws.mjs", "throw new RangeError('eval boom');");
+  file(
+      "/self.mjs",
+      "globalThis.selfImport = import('./self.mjs'); export const v = 'self';");
+  file("/self-await.mjs",
+       "export const v = 1; await import('./self-await.mjs');");
+  file("/self-throw.mjs",
+       "globalThis.selfThrow = import('./self-throw.mjs');"
+       " throw new RangeError('self boom');");
+  file("/self-tla.mjs",
+       "globalThis.selfTlaOrder = [];"
+       " globalThis.selfTla = import('./self-tla.mjs')"
+       ".then(m => { selfTlaOrder.push('import ' + m.v); return m; });"
+       " await null; await null; selfTlaOrder.push('body');"
+       " export const v = 'tla';");
+  file("/self-tla-throw.mjs",
+       "globalThis.selfTlaThrow = import('./self-tla-throw.mjs');"
+       " await null; throw new RangeError('tla boom');");
+  file("/self-checkpoint.mjs",
+       "globalThis.selfCheckpoint = import('./self-checkpoint.mjs');"
+       " __checkpoint(); export const v = 'checkpoint';");
+  file("/cycle-a.mjs", "import './cycle-b.mjs'; export const a = 'A';");
+  file("/cycle-b.mjs",
+       "globalThis.cycleImport = import('./cycle-a.mjs'); export default 1;");
+  file("/cycle-await-a.mjs",
+       "import './cycle-await-b.mjs'; export const a = 'A';");
+  file("/cycle-await-b.mjs",
+       "await import('./cycle-await-a.mjs'); export default 1;");
   file("/linkfail.mjs",
        "import { nope } from './good2.mjs'; export default nope;");
   file("/good2.mjs", "export const yes = 1;");
@@ -307,6 +351,33 @@ void FileAndJsonCases() {
          "REJECT TypeError: boom");
   Expect("evaluation throws", "import('./throws.mjs')",
          "REJECT RangeError: eval boom");
+  Expect("a module imports itself",
+         "import('./self.mjs').then(m => Promise.all([m, selfImport]))"
+         ".then(([m, n]) => m === n && n.v)",
+         "OK self");
+  Expect("a module awaits an import of itself", "import('./self-await.mjs')",
+         "PENDING", 200);
+  Expect("a throwing module imports itself",
+         "Promise.allSettled([import('./self-throw.mjs')]).then(([r]) =>"
+         " selfThrow.catch(e => e === r.reason && e.message))",
+         "OK self boom");
+  Expect("a module imports itself before its top-level await",
+         "import('./self-tla.mjs').then(() => selfTla)"
+         ".then(() => selfTlaOrder.join())",
+         "OK body,import tla");
+  Expect("a module imports itself and throws after its top-level await",
+         "import('./self-tla-throw.mjs').catch(() => selfTlaThrow)",
+         "REJECT RangeError: tla boom");
+  Expect("a module imports itself under a nested microtask checkpoint",
+         "import('./self-checkpoint.mjs').then(() => selfCheckpoint)"
+         ".then(m => m.v)",
+         "OK checkpoint");
+  Expect("a module imports the module whose evaluation reached it",
+         "import('./cycle-a.mjs').then(m => Promise.all([m, cycleImport]))"
+         ".then(([m, n]) => m === n && n.a)",
+         "OK A");
+  Expect("a module awaits an import of the module whose evaluation reached it",
+         "import('./cycle-await-a.mjs')", "PENDING", 200);
   Expect("link failure", "import('./linkfail.mjs')",
          "REJECT Error: Failed to instantiate module: ./linkfail.mjs — "
          "SyntaxError: The requested module './good2.mjs' does not provide an "
@@ -723,6 +794,7 @@ void RunMode(const Mode& mode) {
   {
     v8::Locker locker(rt->isolate);
     v8::Isolate::Scope isolateScope(rt->isolate);
+    InstallCheckpoint();
     FileAndJsonCases();
     HttpCases();
     BlobCases();
