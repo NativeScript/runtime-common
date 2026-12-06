@@ -2,6 +2,9 @@
 // default configuration and under the iOS and Android configurations.
 //
 // Usage: ModuleImportTest [default|ios|android|code-cache|all] [-v]
+//        ModuleImportTest bench [imports per sample]
+// `bench` is never part of `all`: it times import() of a module that has
+// evaluated already, under the Android configuration.
 #include <unistd.h>
 #include <v8.h>
 
@@ -1297,12 +1300,78 @@ void RunCodeCacheCases() {
   std::filesystem::remove_all(dir);
 }
 
+// Microseconds per import(), the median of 15 samples of `n` sequential
+// awaited imports each, after one import that evaluates the module.
+void RunBench(int n) {
+  g_mode = {"android", "/data/user/0/pkg/files/app",
+            "file:///data/user/0/pkg/files/app/"};
+  LoaderConfig& config = fake_platform::MutableLoaderConfig();
+  config = LoaderConfig();
+  config.appRoot = g_mode.root;
+  config.appRootOrigin = "file://" + g_mode.root;
+  config.legacyOrigins = true;
+  config.virtualFileRoots = {"/app", "/android_asset/app"};
+  fake_platform::SetFile(g_mode.root + "/bench/m.mjs", "export default 1;",
+                         "1");
+  std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+  g_rt = rt.get();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    {
+      v8::HandleScope handleScope(rt->isolate);
+      v8::Local<v8::Context> context = rt->context.Get(rt->isolate);
+      v8::Context::Scope contextScope(context);
+      v8::Local<v8::Object> binding = v8::Object::New(rt->isolate);
+      V8HOST_CHECK(loader::BuildNsModuleBinding(context, binding, false),
+                   "the ns:module binding builds");
+      context->Global()
+          ->Set(context, ToV8String(rt->isolate, "__ns"), binding)
+          .Check();
+    }
+    Run("__ns.configureLoader({ importMap: { imports: {"
+        " 'bench-mapped': './bench/m.mjs' } } })");
+    const std::pair<const char*, std::string> rows[] = {
+        {"bare mapped", "bench-mapped"},
+        {"app-relative", "./bench/m.mjs"},
+        {"file URL", "file://" + g_mode.root + "/bench/m.mjs"},
+    };
+    for (const auto& [name, spec] : rows) {
+      V8HOST_CHECK(
+          Settle("import('" + spec + "').then(m => m.default)") == "OK 1",
+          "the bench module imports");
+      std::vector<double> samples;
+      for (int sample = 0; sample < 15; sample++) {
+        const auto start = Clock::now();
+        const std::string out =
+            Settle("(async () => { for (let i = 0; i < " + std::to_string(n) +
+                       "; i++) await import('" + spec + "'); return 1; })()",
+                   60000);
+        const auto end = Clock::now();
+        V8HOST_CHECK(out == "OK 1", "the bench loop settles");
+        samples.push_back(
+            std::chrono::duration<double, std::micro>(end - start).count() / n);
+      }
+      std::sort(samples.begin(), samples.end());
+      std::printf("bench %-14s %.3f us/import (min %.3f, max %.3f)\n", name,
+                  samples[7], samples.front(), samples.back());
+    }
+  }
+  g_rt = nullptr;
+  v8host::DestroyRuntime(std::move(rt));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string which = argc > 1 ? argv[1] : "all";
   g_verbose = argc > 2 && std::string(argv[2]) == "-v";
+  if (which == "bench") {
+    v8host::InitializeV8("");
+    RunBench(argc > 2 ? std::atoi(argv[2]) : 20000);
+    return v8host::Finish();
+  }
   v8host::InitializeV8("");
   ServeHttp();
   const Mode modes[] = {
