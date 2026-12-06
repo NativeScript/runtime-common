@@ -138,7 +138,9 @@ v8::Local<v8::Module> FinalizeFinishedFileModule(v8::Isolate* isolate,
 // captures it (see ns/RuntimeLiveness.h). loader::Quiesce closes it.
 //
 // The token keeps the loop it was created with: a runtime that replaces its
-// loop afterwards aborts here, at the next walk. Isolate thread.
+// loop afterwards aborts here, the next time a walk posts through the token
+// or waits on the loop. A walk that only meets registered modules does
+// neither and is not checked. Isolate thread.
 std::shared_ptr<RuntimeLiveness> LivenessFor(v8::Isolate* isolate);
 
 // Which way each large HTTP body was compiled, across all isolates. Debug

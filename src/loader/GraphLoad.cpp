@@ -443,11 +443,12 @@ void OnFileModuleJobCompleted(const std::shared_ptr<FileModuleJob>& job);
 // loop the completion could not be delivered, and off the home thread
 // (multithreaded JavaScript) a synchronous wait would hold the Locker the
 // loop needs to deliver it.
-bool CanWaitForFileJobs(const GraphLoaderState& graph) {
-  if (graph.liveness == nullptr) {
+bool CanWaitForFileJobs(v8::Isolate* isolate) {
+  const std::shared_ptr<RuntimeLiveness> liveness = LivenessFor(isolate);
+  if (liveness == nullptr) {
     return false;
   }
-  std::shared_ptr<Loop> loop = graph.liveness->LockLoop();
+  std::shared_ptr<Loop> loop = liveness->LockLoop();
   return loop != nullptr && loop->IsOnHomeThread();
 }
 
@@ -476,7 +477,7 @@ std::shared_ptr<FileModuleJob> DispatchFileModuleJob(
   ReadCompileOptions(graph, isolate);
 
   auto job = std::make_shared<FileModuleJob>();
-  job->liveness = graph.liveness;
+  job->liveness = LivenessFor(isolate);
   job->signal = graph.fileJobSignal;
   job->path = path;
   job->key = resolution.key;
@@ -927,11 +928,12 @@ void ReleaseParkedWalks(v8::Isolate* isolate, GraphLoaderState& graph) {
   }
   std::vector<std::function<void()>> parked = std::move(graph.parkedWalks);
   graph.parkedWalks.clear();
-  if (graph.liveness == nullptr) {
+  const std::shared_ptr<RuntimeLiveness> liveness = LivenessFor(isolate);
+  if (liveness == nullptr) {
     return;
   }
   for (std::function<void()>& walk : parked) {
-    graph.liveness->Post([isolate, walk = std::move(walk)] {
+    liveness->Post([isolate, walk = std::move(walk)] {
       v8::Locker locker(isolate);
       v8::Isolate::Scope isolateScope(isolate);
       ModuleLoaderState* state = LoaderStateFor(isolate);
@@ -995,7 +997,7 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
           return;
         }
       }
-    } else if (CanWaitForFileJobs(graph)) {
+    } else if (CanWaitForFileJobs(isolate)) {
       job = jobIt != graph.fileJobs.end()
                 ? jobIt->second
                 : DispatchFileModuleJob(isolate, graph, resolution);
@@ -1012,7 +1014,7 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
   }
 
   // Without a loop no completion could be delivered: the resolver fetches it.
-  const std::shared_ptr<RuntimeLiveness> liveness = graph.liveness;
+  const std::shared_ptr<RuntimeLiveness> liveness = LivenessFor(isolate);
   if (liveness == nullptr) {
     return;
   }
@@ -1094,7 +1096,9 @@ std::shared_ptr<AsyncGraphLoad> BeginModuleGraphLoad(
     return load;
   }
   GraphLoaderState& graph = state->graph;
-  LivenessFor(isolate);
+  if (graph.liveness == nullptr) {
+    LivenessFor(isolate);
+  }
   load->running = true;
   g_walksRunning.fetch_add(1, std::memory_order_acq_rel);
   load->seq = graph.nextWalkSeq++;
@@ -1198,11 +1202,15 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
              v8::Local<v8::Context>) { *done = true; });
   ModuleLoaderState* state = LoaderStateFor(isolate);
   // A closing loader starts no walk, and its completion never runs.
-  if (state == nullptr || state->closing || state->graph.liveness == nullptr) {
+  if (state == nullptr || state->closing) {
+    return *done;
+  }
+  const std::shared_ptr<RuntimeLiveness> liveness = LivenessFor(isolate);
+  if (liveness == nullptr) {
     return *done;
   }
   // The loop the walk's completions are posted to.
-  std::shared_ptr<Loop> loop = state->graph.liveness->LockLoop();
+  std::shared_ptr<Loop> loop = liveness->LockLoop();
   if (loop == nullptr) {
     return *done;
   }
