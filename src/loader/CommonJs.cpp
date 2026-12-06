@@ -1,5 +1,6 @@
 #include "ns/loader/CommonJs.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -761,7 +762,7 @@ v8::Local<v8::Function> RequireFunctionFor(
   const std::string canonical = AbsoluteDir(dir, *state.config);
   const std::string key = FunctionKey(canonical, options);
   auto it = state.requireFunctions.find(key);
-  if (it != state.requireFunctions.end()) {
+  if (it != state.requireFunctions.end() && !it->second.IsEmpty()) {
     v8::Local<v8::Function> function = it->second.Get(isolate);
     v8::Local<v8::Context> creation;
     if (function->GetCreationContext(isolate).ToLocal(&creation) &&
@@ -783,7 +784,17 @@ v8::Local<v8::Function> RequireFunctionFor(
         require->SetNativeDataProperty(context, ToV8String(isolate, "main"),
                                        MainGetter),
         "main");
-  state.requireFunctions[key].Reset(isolate, require);
+  // Weak: a function nobody holds any more is collected and its entry
+  // pruned, so minting one per (dir, options) stays bounded by the live ones.
+  if (state.requireFunctions.size() >= state.requireFunctionsPruneAt) {
+    std::erase_if(state.requireFunctions,
+                  [](const auto& entry) { return entry.second.IsEmpty(); });
+    state.requireFunctionsPruneAt = std::max<size_t>(
+        kRequireFunctionsPruneFloor, 2 * state.requireFunctions.size());
+  }
+  v8::Global<v8::Function>& slot = state.requireFunctions[key];
+  slot.Reset(isolate, require);
+  slot.SetWeak();
   return scope.Escape(require);
 }
 

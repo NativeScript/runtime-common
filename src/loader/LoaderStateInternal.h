@@ -46,6 +46,7 @@ struct DetectedCommonJsFunction {
 // .js file reached by import is usually a package entry: few load in one
 // walk. Functions nothing takes are kept until evicted.
 inline constexpr size_t kMaxDetectedCommonJsFunctions = 16;
+inline constexpr size_t kRequireFunctionsPruneFloor = 64;
 
 struct V8ModuleTraits {
   using Env = v8::Isolate*;
@@ -102,8 +103,11 @@ struct ModuleLoaderState {
   // require()'s cache: module objects by canonical path. A CommonJS module
   // is in it while it runs; an ES module never is.
   std::unordered_map<std::string, v8::Global<v8::Object>> requireCache;
-  // RequireFunctionFor's functions, by directory and options.
+  // RequireFunctionFor's functions, by directory and options; weak, and
+  // entries whose function was collected are dropped once the map reaches
+  // requireFunctionsPruneAt.
   std::unordered_map<std::string, v8::Global<v8::Function>> requireFunctions;
+  size_t requireFunctionsPruneAt = kRequireFunctionsPruneFloor;
   // require.main; empty until a CommonJS entry runs.
   v8::Global<v8::Object> mainModule;
   // Oldest first, one per path, at most kMaxDetectedCommonJsFunctions; empty
