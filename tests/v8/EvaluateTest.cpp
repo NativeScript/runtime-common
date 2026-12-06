@@ -456,8 +456,13 @@ void WriteFiles() {
   File("/released.mjs",
        "export const v = await new Promise(r => globalThis.release = r);");
   File("/self-load.mjs",
-       "globalThis.selfLoad = __load('/self-load.mjs', 1);"
+       "try { __load('/self-load.mjs', 1); } catch (e) {"
+       " globalThis.selfLoad = e.code + ' ' + e.message; }"
        " export const v = 1;");
+  File("/cycle-a.mjs", "import './cycle-b.mjs'; export const a = 1;");
+  File("/cycle-b.mjs",
+       "try { __require('/cycle-a.mjs', 2); } catch (e) {"
+       " globalThis.cycleRequire = e.code + ' ' + e.message; }");
   File("/shape-named.mjs", "export const a = 1;");
   File("/shape-esmodule.mjs",
        "export default 5; export const __esModule = 'yes';");
@@ -749,11 +754,18 @@ void LoadCases() {
     ExpectEq("from its current source", Run("__last.v"), "second");
   });
 
+  // Q9: Node's ERR_REQUIRE_CYCLE_MODULE.
   WithRuntime([] {
-    ExpectEq("a root evaluating further up the stack",
-             Load("/self-load.mjs", Strict()), "ok");
-    ExpectEq("returns its namespace as it is so far",
-             Run("selfLoad === __last"), "true");
+    ExpectEq("a load of a root evaluating further up the stack",
+             Load("/self-load.mjs", Pumping(5)), "ok");
+    ExpectEq("throws ERR_REQUIRE_CYCLE_MODULE", Run("selfLoad"),
+             "ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module " +
+                 Key("/self-load.mjs") + " in a cycle.");
+    ExpectEq("a require cycle through a static import",
+             Load("/cycle-a.mjs", Strict(), true), "ok");
+    ExpectEq("throws it under kAsync too", Run("cycleRequire"),
+             "ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module " +
+                 Key("/cycle-a.mjs") + " in a cycle.");
   });
 
   // Q8: a pumping load waits for a top-level await import() started.

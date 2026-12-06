@@ -52,6 +52,21 @@ using platform::TraceCategory;
   throw Terminated();
 }
 
+// Node's ERR_REQUIRE_CYCLE_MODULE.
+[[noreturn]] void ThrowRequireCycle(v8::Isolate* isolate,
+                                    const std::string& key) {
+  const std::string message =
+      "Cannot require() ES Module " + key + " in a cycle.";
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  v8::Local<v8::Value> error =
+      v8::Exception::Error(ToV8String(isolate, message));
+  (void)error.As<v8::Object>()->Set(
+      context, ToV8String(isolate, "code"),
+      ToV8String(isolate, "ERR_REQUIRE_CYCLE_MODULE"));
+  NS_TRACE(TraceCategory::kEsm, "[load][cycle] %s", key.c_str());
+  throw JsError::FromValue(isolate, error, message);
+}
+
 // What a load does with the module registered under its key.
 enum class Step {
   kLoad,      // nothing usable is registered: walk, compile and register
@@ -60,8 +75,8 @@ enum class Step {
   kDone,      // its namespace is the answer as it is
 };
 
-Step StepFor(v8::Local<v8::Module> module, const std::string& key,
-             const ModuleEvaluationOptions& options) {
+Step StepFor(v8::Isolate* isolate, v8::Local<v8::Module> module,
+             const std::string& key, const ModuleEvaluationOptions& options) {
   switch (module->GetStatus()) {
     case v8::Module::kUninstantiated:
     case v8::Module::kInstantiating:
@@ -69,9 +84,8 @@ Step StepFor(v8::Local<v8::Module> module, const std::string& key,
     case v8::Module::kInstantiated:
       return Step::kEvaluate;
     case v8::Module::kEvaluating:
-      // A cycle back into a module whose evaluation is on the stack: its
-      // namespace holds what has run so far.
-      return Step::kDone;
+      // Its evaluation is further up this stack.
+      ThrowRequireCycle(isolate, key);
     case v8::Module::kEvaluated:
       // Also the status of a graph whose top-level await is still pending.
       // A pumping load waits for it, through V8's own evaluation promise.
@@ -333,7 +347,7 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
   Step step = Step::kLoad;
   if (!module.IsEmpty()) {
     NS_TRACE(TraceCategory::kEsm, "[load][registered] %s", key.c_str());
-    step = StepFor(module, key, options);
+    step = StepFor(isolate, module, key, options);
     if (step == Step::kLoad) {
       RemoveModuleFromRegistry(isolate, key);
     }
@@ -347,7 +361,7 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
   if (step == Step::kLoad) {
     module = url.empty() ? LoadFileRoot(isolate, context, key)
                          : LoadHttpRoot(isolate, context, url, key);
-    step = StepFor(module, key, options);
+    step = StepFor(isolate, module, key, options);
     if (step == Step::kDone) {
       loaded.module = module;
       return loaded;

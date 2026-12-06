@@ -51,7 +51,6 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
 // share one instance.
 //
 // A registered root is reused: an errored one is evicted and loaded again,
-// one still evaluating further up the stack returns its partial namespace,
 // and an evaluated one whose top-level await is still running is waited for
 // under kSyncPumping (refused under kSyncStrict, returned under kAsync).
 // Under kAsync, or past a kReturnPending deadline, the namespace may belong
@@ -59,6 +58,9 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
 //
 // Throws, besides what EvaluateModuleGraph throws:
 // - JsError "The module loader is shutting down" after loader::Quiesce;
+// - an Error "Cannot require() ES Module <key> in a cycle." with code
+//   ERR_REQUIRE_CYCLE_MODULE, as Node's, under every policy, when the root
+//   is still evaluating further up the stack;
 // - JsError::ThrowCaught "Cannot load ES module <key>: ..." when an http(s)
 //   root cannot be fetched or compiled;
 // - JsError "Cannot find module <key>" for a file root that does not exist,
