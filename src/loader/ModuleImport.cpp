@@ -23,7 +23,6 @@
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/Resolver.h"
-#include "ns/loader/Transitional.h"
 
 namespace nativescript::common::loader {
 
@@ -688,10 +687,9 @@ v8::MaybeLocal<v8::Module> LoadFileModule(v8::Isolate* isolate,
   NS_TRACE(TraceCategory::kEsm, "[resolver] compile-register %s", key.c_str());
   try {
     v8::Local<v8::Module> mod;
-    if (!CompileFileEsModule(
-             isolate, path,
-             ModuleOrigin(path, resolution.query, LoaderConfigFor(isolate)),
-             platform::FileModuleSourceWrap(path))
+    if (!CompileFileModule(
+             isolate, context, path,
+             ModuleOrigin(path, resolution.query, LoaderConfigFor(isolate)))
              .ToLocal(&mod)) {
       return v8::MaybeLocal<v8::Module>();
     }
@@ -785,10 +783,17 @@ void LinkAndEvaluateForImport(v8::Isolate* isolate,
     if (!module->Evaluate(context).ToLocal(&evaluation)) {
       NS_TRACE(TraceCategory::kEsm, "[dyn-import] evaluation failed %s",
                normalizedSpec.c_str());
+      // A synthetic module's steps throw rather than reject: what a CommonJS
+      // file throws is what its import() rejects with.
+      const bool thrownByModule = module->IsSyntheticModule() &&
+                                  evaluateTc.HasCaught() &&
+                                  !evaluateTc.HasTerminated();
       resolver
-          ->Reject(context, ModuleFailureReason(isolate, evaluateTc,
-                                                "Evaluation failed for module",
-                                                normalizedSpec))
+          ->Reject(context, thrownByModule ? evaluateTc.Exception()
+                                           : ModuleFailureReason(
+                                                 isolate, evaluateTc,
+                                                 "Evaluation failed for module",
+                                                 normalizedSpec))
           .FromMaybe(false);
       return;
     }

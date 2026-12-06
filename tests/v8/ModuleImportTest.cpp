@@ -1,12 +1,15 @@
 // import(), static import and JSON modules against real V8, under the
 // default configuration and under the iOS and Android configurations.
 //
-// Usage: ModuleImportTest [default|ios|android|all] [-v]
+// Usage: ModuleImportTest [default|ios|android|code-cache|all] [-v]
+#include <unistd.h>
 #include <v8.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,12 +19,14 @@
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleTransport.h"
+#include "ns/loader/CodeCache.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/NsModuleBinding.h"
 #include "ns/loader/RequireEsm.h"
+#include "ns/loader/Transitional.h"
 
 using namespace nativescript::common;
 using v8host::Clock;
@@ -170,6 +175,17 @@ void FacadeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
 }
 
+// __requireFile(path): platform::RequireFileForImport, as require() runs it.
+void RequireFileCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::Local<v8::Value> exports;
+  if (platform::RequireFileForImport(isolate->GetCurrentContext(),
+                                     ToString(isolate, info[0]))
+          .ToLocal(&exports)) {
+    info.GetReturnValue().Set(exports);
+  }
+}
+
 void InstallFacadeFunction() {
   v8::Isolate* isolate = g_rt->isolate;
   v8::HandleScope handleScope(isolate);
@@ -177,6 +193,10 @@ void InstallFacadeFunction() {
   context->Global()
       ->Set(context, ToV8String(isolate, "__facade"),
             v8::Function::New(context, FacadeCallback).ToLocalChecked())
+      .Check();
+  context->Global()
+      ->Set(context, ToV8String(isolate, "__requireFile"),
+            v8::Function::New(context, RequireFileCallback).ToLocalChecked())
       .Check();
 }
 
@@ -264,6 +284,48 @@ void WriteFiles() {
   file("/sub/meta.mjs", "export default import.meta;");
   file("/sub/meta-cycle.mjs",
        "import m from './meta.mjs'; export default m === import.meta;");
+  file("/cjs/plain.js",
+       "globalThis.cjsRuns = (globalThis.cjsRuns || 0) + 1;"
+       " module.exports = { n: 1, file: __filename };");
+  file("/cjs/exports.js", "exports.a = 1; exports.b = 2;");
+  file("/cjs/esm.js", "export const v = 'esm'; export default 9;");
+  file("/cjs/trailing-export.js",
+       "const x = 4;\nfunction f() { return x; }\nexport { x, f };");
+  file("/cjs/import-meta.js", "globalThis.metaType = typeof import.meta;");
+  file("/cjs/import-statement.js",
+       "import { yes } from '../good2.mjs'; globalThis.importedYes = yes;");
+  file("/cjs/tla.js", "await null; globalThis.tlaRan = 1;");
+  file("/cjs/tla-argument.js",
+       "f(await Promise.resolve(2)); function f(v) { globalThis.tlaArg = v; }");
+  file("/cjs/tla-condition.js", "if (await 1) { globalThis.tlaCond = 1; }");
+  file("/cjs/redeclare.js",
+       "const require = 5; globalThis.redeclared = require;");
+  file("/cjs/redeclare-cjs.js", "var require = 6; module.exports = require;");
+  file("/cjs/dynamic-import.js",
+       "module.exports = () => import('../good2.mjs').then(m => m.yes);");
+  file("/cjs/return.js", "module.exports = 'r'; return; throw 0;");
+  file("/cjs/await-identifier.js", "var await = 3; module.exports = await;");
+  file("/cjs/syntax.js", "var x = (;");
+  file("/cjs/both-fail.js", "const module = 1; export default (;");
+  file("/cjs/throws.js", "throw new RangeError('cjs boom');");
+  file("/cjs/named.mjs", "import { a } from './exports.js'; export default a;");
+  file("/cjs/static-default.mjs",
+       "import d from './exports.js'; export default d.b;");
+  file("/cjs/cycle-a.mjs",
+       "import b from './cycle-b.js'; export const a = 'A'; export default b;");
+  file("/cjs/cycle-b.js",
+       "const a = require('./cycle-a.mjs'); let seen;"
+       " try { seen = a.a; } catch (e) { seen = e.constructor.name; }"
+       " module.exports = { seen };");
+  file("/cjs/cycle-c.js",
+       "exports.early = 1; const d = require('./cycle-d.js');"
+       " exports.late = d.fromC;");
+  file("/cjs/cycle-d.js",
+       "const c = require('./cycle-c.js'); exports.fromC = c.early;"
+       " exports.sawLate = 'late' in c;");
+  file("/cjs/memo-cjs.js", "module.exports = 11;");
+  file("/cjs/memo-esm.js", "export default 33;  ");
+  file("/cjs/types.cjs", "export default 'cjs-ext';");
   file("/facade-target.mjs",
        "export let n = 1; export default 'd';"
        " export function bump() { n++; }");
@@ -498,6 +560,110 @@ void ImportMetaCases() {
   Expect("import.meta of an http module",
          "import('http://h.test/meta.mjs').then(m => m.default)",
          "OK {\"url\":\"http://h.test/meta.mjs\"}");
+}
+
+void CommonJsCases() {
+  Expect("CommonJS .js", "import('./cjs/plain.js').then(m => m.default.n)",
+         "OK 1");
+  Expect("CommonJS .js runs through require",
+         "import('./cjs/plain.js').then(m => m.default.file)",
+         "OK {root}/cjs/plain.js");
+  Expect("CommonJS .js shares require's cache",
+         "import('./cjs/plain.js').then(m => [m.default === __requireFile('" +
+             g_mode.root + "/cjs/plain.js'), globalThis.cjsRuns])",
+         "OK [true,1]");
+  Expect("CommonJS .js exports only default",
+         "import('./cjs/exports.js').then(m => [Object.keys(m), m.default])",
+         "OK [[\"default\"],{\"a\":1,\"b\":2}]");
+  Expect("CommonJS .js static default import",
+         "import('./cjs/static-default.mjs').then(m => m.default)", "OK 2");
+  Expect("CommonJS .js has no named exports", "import('./cjs/named.mjs')",
+         "REJECT Error: Failed to instantiate module: ./cjs/named.mjs — "
+         "SyntaxError: The requested module './exports.js' does not provide "
+         "an export named 'a'");
+  Expect("CommonJS .js with import()",
+         "import('./cjs/dynamic-import.js').then(m => m.default())", "OK 1");
+  Expect("CommonJS .js with a top-level return",
+         "import('./cjs/return.js').then(m => m.default)", "OK r");
+  Expect("CommonJS .js with await as an identifier",
+         "import('./cjs/await-identifier.js').then(m => m.default)", "OK 3");
+  Expect("CommonJS .js redeclaring var require",
+         "import('./cjs/redeclare-cjs.js').then(m => m.default)", "OK 6");
+  Expect("CommonJS .js syntax error", "import('./cjs/syntax.js')",
+         "REJECT SyntaxError: Unexpected token ';'");
+  Expect("CommonJS .js that parses neither way", "import('./cjs/both-fail.js')",
+         "REJECT SyntaxError: Identifier 'module' has already been declared");
+  Expect("CommonJS .js throws", "import('./cjs/throws.js')",
+         "REJECT RangeError: cjs boom");
+  Expect("CommonJS .js throws again", "import('./cjs/throws.js')",
+         "REJECT RangeError: cjs boom");
+
+  Expect("ES module .js", "import('./cjs/esm.js').then(m => [m.v, m.default])",
+         "OK [\"esm\",9]");
+  Expect("ES module .js with a trailing export",
+         "import('./cjs/trailing-export.js').then(m => m.f())", "OK 4");
+  Expect("ES module .js with import.meta",
+         "import('./cjs/import-meta.js').then(() => globalThis.metaType)",
+         "OK object");
+  Expect(
+      "ES module .js with an import statement",
+      "import('./cjs/import-statement.js').then(() => globalThis.importedYes)",
+      "OK 1");
+  Expect("ES module .js with top-level await",
+         "import('./cjs/tla.js').then(() => globalThis.tlaRan)", "OK 1");
+  Expect("ES module .js with top-level await in an argument",
+         "import('./cjs/tla-argument.js').then(() => globalThis.tlaArg)",
+         "OK 2");
+  Expect("ES module .js with top-level await in a condition",
+         "import('./cjs/tla-condition.js').then(() => globalThis.tlaCond)",
+         "OK 1");
+  Expect("ES module .js redeclaring const require",
+         "import('./cjs/redeclare.js').then(() => globalThis.redeclared)",
+         "OK 5");
+
+  Expect("ES module importing a CommonJS .js that requires it back",
+         "import('./cjs/cycle-a.mjs').then(m => m.default)",
+         "OK {\"seen\":\"ReferenceError\"}");
+  Expect("CommonJS cycle under import",
+         "import('./cjs/cycle-c.js').then(m => m.default)",
+         "OK {\"early\":1,\"late\":1}");
+  Expect("CommonJS cycle partner saw partial exports",
+         "Promise.resolve(__requireFile('" + g_mode.root +
+             "/cjs/cycle-d.js').sawLate)",
+         "OK false");
+
+  Expect("another extension keeps the platform wrap",
+         "import('./cjs/types.cjs').then(m => m.default)", "OK cjs-ext");
+
+  // The format is detected once per Stat: same size, same token, new text.
+  Expect("detected CommonJS",
+         "import('./cjs/memo-cjs.js').then(m => m.default)", "OK 11");
+  Expect("detected ES module",
+         "import('./cjs/memo-esm.js').then(m => m.default)", "OK 33");
+  {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::HandleScope handleScope(isolate);
+    v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+    v8::Context::Scope contextScope(context);
+    loader::InvalidateModules(
+        isolate, context,
+        {g_mode.root + "/cjs/memo-cjs.js", g_mode.root + "/cjs/memo-esm.js"});
+    g_rt->requireCache.erase(g_mode.root + "/cjs/memo-cjs.js");
+    fake_platform::SetFile(g_mode.root + "/cjs/memo-cjs.js",
+                           "export default 22;  ", "1");
+    fake_platform::SetFile(g_mode.root + "/cjs/memo-esm.js",
+                           "module.exports = 44;", "1");
+  }
+  Expect("a remembered CommonJS format is not detected again",
+         "import('./cjs/memo-cjs.js')",
+         "REJECT SyntaxError: Unexpected token 'export'");
+  Expect("a remembered ES module format is not detected again",
+         "import('./cjs/memo-esm.js')",
+         "REJECT ReferenceError: module is not defined");
+  fake_platform::SetFile(g_mode.root + "/cjs/memo-cjs.js",
+                         "export default 22;  ", "2");
+  Expect("a changed file is detected again",
+         "import('./cjs/memo-cjs.js').then(m => m.default)", "OK 22");
 }
 
 void FacadeCases() {
@@ -1040,6 +1206,7 @@ void RunMode(const Mode& mode) {
     FileAndJsonCases();
     ImportMetaCases();
     InstallFacadeFunction();
+    CommonJsCases();
     FacadeCases();
     HttpCases();
     BindingCases();
@@ -1054,6 +1221,74 @@ void RunMode(const Mode& mode) {
   }
   RunAttributeCases(/*enforce=*/false);
   RunAttributeCases(/*enforce=*/true);
+}
+
+// The format a .js file was detected in outlives the isolate, in its
+// kEsModule code cache file.
+void RunCodeCacheCases() {
+  g_mode = {"code-cache", "/app", "app:///"};
+  std::string dir =
+      (std::filesystem::temp_directory_path() / "ns-mit-XXXXXX").string();
+  V8HOST_CHECK(mkdtemp(dir.data()) != nullptr, "a temporary directory");
+  LoaderConfig& config = fake_platform::MutableLoaderConfig();
+  config = LoaderConfig();
+  config.appRoot = g_mode.root;
+  config.virtualFileRoots = {"/app"};
+  config.codeCacheEnabled = true;
+  config.codeCacheDir = dir;
+  fake_platform::SetFile("/app/cc/cjs.js", "module.exports = 1;", "1");
+  fake_platform::SetFile("/app/cc/esm.js", "const v = 2;\nexport { v };", "1");
+  auto formatOf = [&](const char* path, uint64_t size) {
+    std::optional<loader::CodeCacheEntry> entry =
+        loader::CodeCacheEntryFor(path, loader::CodeCacheKind::kEsModule,
+                                  FileInfo{true, size, "1"}, config);
+    return entry ? loader::FreshModuleFormat(*entry) : std::nullopt;
+  };
+
+  std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+  g_rt = rt.get();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    Expect("cached: CommonJS .js", "import('./cc/cjs.js').then(m => m.default)",
+           "OK 1");
+    Expect("cached: ES module .js", "import('./cc/esm.js').then(m => m.v)",
+           "OK 2");
+    const auto until = Clock::now() + std::chrono::seconds(10);
+    while (
+        Clock::now() < until &&
+        (formatOf("/app/cc/cjs.js", 19) != loader::ModuleFormat::kCommonJs ||
+         formatOf("/app/cc/esm.js", 26) != loader::ModuleFormat::kEsModule)) {
+      g_rt->loop->Turn();
+      g_rt->isolate->PerformMicrotaskCheckpoint();
+      g_rt->loop->WaitForWork(10);
+    }
+  }
+  g_rt = nullptr;
+  v8host::DestroyRuntime(std::move(rt));
+  V8HOST_CHECK(
+      formatOf("/app/cc/cjs.js", 19) == loader::ModuleFormat::kCommonJs,
+      "a CommonJS .js leaves a CommonJS marker");
+  V8HOST_CHECK(
+      formatOf("/app/cc/esm.js", 26) == loader::ModuleFormat::kEsModule,
+      "an ES module .js leaves an ES module cache");
+
+  // Same size and token: only a remembered format explains the outcome.
+  fake_platform::SetFile("/app/cc/cjs.js", "export default 3;  ", "1");
+  rt = v8host::NewRuntime();
+  g_rt = rt.get();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    Expect("cached: a new isolate reads the CommonJS marker",
+           "import('./cc/cjs.js')",
+           "REJECT SyntaxError: Unexpected token 'export'");
+    Expect("cached: a new isolate consumes the ES module cache",
+           "import('./cc/esm.js').then(m => m.v)", "OK 2");
+  }
+  g_rt = nullptr;
+  v8host::DestroyRuntime(std::move(rt));
+  std::filesystem::remove_all(dir);
 }
 
 }  // namespace
@@ -1074,6 +1309,9 @@ int main(int argc, char** argv) {
     if (which == "all" || which == mode.name) {
       RunMode(mode);
     }
+  }
+  if (which == "all" || which == "code-cache") {
+    RunCodeCacheCases();
   }
   return v8host::Finish();
 }

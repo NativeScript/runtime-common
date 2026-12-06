@@ -88,6 +88,13 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
     v8::Isolate* isolate, v8::Local<v8::Context> context, std::string text,
     const std::string& key, const std::string& url, std::string filePath);
 
+// The import of a CommonJS file, named `url`: a synthetic module whose
+// `default` export is platform::RequireFileForImport of the file the
+// registry records for it, read when it evaluates. Register it before it
+// evaluates. Isolate thread.
+v8::Local<v8::Module> CreateCommonJsModule(v8::Isolate* isolate,
+                                           v8::Local<v8::String> url);
+
 // InvalidateModules is about to remove `key`: rejects the import() calls
 // waiting on it, in `context`.
 void RejectInvalidatedImports(v8::Isolate* isolate,

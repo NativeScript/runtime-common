@@ -70,6 +70,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/Loop.cpp
         src/V8Helpers.cpp
         src/loader/CodeCacheQueue.cpp
+        src/loader/CommonJsModule.cpp
         src/loader/FileCompile.cpp
         src/loader/GraphLoad.cpp
         src/loader/ImportMapParse.cpp

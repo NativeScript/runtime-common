@@ -3,16 +3,27 @@
 
 #include <v8.h>
 
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 #include "loader/GraphLoadInternal.h"
 #include "loader/ImportInternal.h"
 #include "loader/RegistryTable.h"
 #include "ns/IsolateState.h"
 #include "ns/LoaderConfig.h"
+#include "ns/loader/CodeCache.h"
 #include "ns/loader/ImportMap.h"
 
 namespace nativescript::common::loader {
+
+// How import took a .js file, for as long as it still has this Stat.
+struct DetectedModuleFormat {
+  uint64_t size = 0;
+  std::string freshnessToken;
+  ModuleFormat format = ModuleFormat::kNone;
+};
 
 struct V8ModuleTraits {
   using Env = v8::Isolate*;
@@ -56,6 +67,8 @@ struct ModuleLoaderState {
   RegistryTable<V8ModuleTraits> registry;
   GraphLoaderState graph;
   ImportState imports;
+  // By path; only files with a freshness token.
+  std::unordered_map<std::string, DetectedModuleFormat> detectedFormats;
   // The target of the require(esm) facade being instantiated, for its
   // resolver; empty otherwise.
   v8::Global<v8::Module> pendingFacadeTarget;

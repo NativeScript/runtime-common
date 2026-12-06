@@ -27,7 +27,6 @@
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleRegistry.h"
-#include "ns/loader/Transitional.h"
 
 // Threads and handoffs. Every arrow names who owns what across it and how
 // loader::Quiesce cancels it.
@@ -454,8 +453,9 @@ bool CanWaitForFileJobs(const GraphLoaderState& graph) {
 
 // Isolate thread. Starts loading the file `resolution` names on the pool and
 // records the job under its key, or returns null when the file is to be
-// compiled inline: not .mjs (other files may be wrapped, Q13), too small to
-// be worth the hop, or the pool refused it. Callers check CanWaitForFileJobs.
+// compiled inline: not .mjs (a .js file needs CompileFileModule's
+// detection), too small to be worth the hop, or the pool refused it. Callers
+// check CanWaitForFileJobs.
 std::shared_ptr<FileModuleJob> DispatchFileModuleJob(
     v8::Isolate* isolate, GraphLoaderState& graph,
     const ModuleResolution& resolution) {
@@ -833,10 +833,9 @@ void CompileLocalModule(const std::shared_ptr<AsyncGraphLoad>& load,
     v8::TryCatch tc(isolate);
     bool compiled = false;
     try {
-      compiled = CompileFileEsModule(isolate, path,
-                                     ModuleOrigin(path, resolution.query,
-                                                  LoaderConfigFor(isolate)),
-                                     platform::FileModuleSourceWrap(path))
+      compiled = CompileFileModule(isolate, context, path,
+                                   ModuleOrigin(path, resolution.query,
+                                                LoaderConfigFor(isolate)))
                      .ToLocal(&mod);
     } catch (JsError& error) {
       NS_TRACE(TraceCategory::kEsm,

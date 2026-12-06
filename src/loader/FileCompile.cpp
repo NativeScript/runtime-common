@@ -1,14 +1,20 @@
 #include "ns/loader/FileCompile.h"
 
+#include <array>
 #include <climits>
 #include <optional>
+#include <string_view>
 #include <utility>
 
+#include "loader/ImportInternal.h"
+#include "loader/LoaderStateInternal.h"
 #include "ns/AppFiles.h"
 #include "ns/JsError.h"
 #include "ns/LoaderConfig.h"
+#include "ns/V8Helpers.h"
 #include "ns/loader/CodeCacheQueue.h"
 #include "ns/loader/LoaderState.h"
+#include "ns/loader/Transitional.h"
 
 namespace nativescript::common::loader {
 
@@ -39,34 +45,42 @@ struct PreparedSource {
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached;
 };
 
-PreparedSource Prepare(v8::Isolate* isolate, const std::string& logicalPath,
-                       const std::string& scriptOrigin, SourceWrap wrap,
-                       CodeCacheKind kind, const char* originFailure) {
-  const std::optional<FileInfo> info = platform::Stat(logicalPath);
+FileInfo StatSource(const std::string& logicalPath) {
+  std::optional<FileInfo> info = platform::Stat(logicalPath);
   if (!info || !info->isFile) {
     throw JsError("Cannot find module " + logicalPath);
   }
-  PreparedSource prepared;
-  {
-    std::string body;
-    if (!platform::ReadFile(logicalPath, body)) {
-      throw JsError("Cannot read module " + logicalPath);
-    }
-    const std::string failure = "Cannot read module " + logicalPath;
-    if (wrap.prefix.empty() && wrap.suffix.empty()) {
-      prepared.text = NewString(isolate, body, failure);
-    } else {
-      std::string wrapped;
-      wrapped.reserve(wrap.prefix.size() + body.size() + wrap.suffix.size());
-      wrapped.append(wrap.prefix).append(body).append(wrap.suffix);
-      body = std::string();
-      prepared.text = NewString(isolate, wrapped, failure);
-    }
+  return std::move(*info);
+}
+
+v8::Local<v8::String> ReadSource(v8::Isolate* isolate,
+                                 const std::string& logicalPath,
+                                 SourceWrap wrap) {
+  std::string body;
+  if (!platform::ReadFile(logicalPath, body)) {
+    throw JsError("Cannot read module " + logicalPath);
   }
+  const std::string failure = "Cannot read module " + logicalPath;
+  if (wrap.prefix.empty() && wrap.suffix.empty()) {
+    return NewString(isolate, body, failure);
+  }
+  std::string wrapped;
+  wrapped.reserve(wrap.prefix.size() + body.size() + wrap.suffix.size());
+  wrapped.append(wrap.prefix).append(body).append(wrap.suffix);
+  body = std::string();
+  return NewString(isolate, wrapped, failure);
+}
+
+PreparedSource Prepare(v8::Isolate* isolate, const std::string& logicalPath,
+                       const std::string& scriptOrigin, SourceWrap wrap,
+                       CodeCacheKind kind, const char* originFailure,
+                       const FileInfo& info) {
+  PreparedSource prepared;
+  prepared.text = ReadSource(isolate, logicalPath, wrap);
   prepared.origin =
       NewString(isolate, scriptOrigin, originFailure + logicalPath);
   const LoaderConfig& config = LoaderConfigFor(isolate);
-  prepared.cache = CodeCacheEntryFor(logicalPath, kind, *info, config);
+  prepared.cache = CodeCacheEntryFor(logicalPath, kind, info, config);
   if (prepared.cache) {
     std::optional<CodeCacheBytes> bytes = LoadCodeCache(*prepared.cache);
     // The cache matches the Stat taken before the read. Only a debug build
@@ -80,18 +94,17 @@ PreparedSource Prepare(v8::Isolate* isolate, const std::string& logicalPath,
   return prepared;
 }
 
-}  // namespace
+constexpr const char* kEsModuleOriginFailure =
+    "Failed to create URL string for ES module ";
 
-v8::MaybeLocal<v8::Module> CompileFileEsModule(v8::Isolate* isolate,
-                                               const std::string& logicalPath,
-                                               const std::string& scriptOrigin,
-                                               SourceWrap wrap) {
-  PreparedSource prepared = Prepare(
-      isolate, logicalPath, scriptOrigin, wrap, CodeCacheKind::kEsModule,
-      "Failed to create URL string for ES module ");
-  v8::ScriptOrigin origin(prepared.origin, 0, 0, false, -1,
-                          v8::Local<v8::Value>(), false, false,
-                          /*is_module=*/true);
+v8::ScriptOrigin ModuleScriptOrigin(v8::Local<v8::String> name) {
+  return v8::ScriptOrigin(name, 0, 0, false, -1, v8::Local<v8::Value>(), false,
+                          false, /*is_module=*/true);
+}
+
+v8::MaybeLocal<v8::Module> CompilePrepared(v8::Isolate* isolate,
+                                           PreparedSource prepared) {
+  v8::ScriptOrigin origin = ModuleScriptOrigin(prepared.origin);
   // The Source owns the cached data; `cached` stays valid for the verdict.
   v8::ScriptCompiler::CachedData* cached = prepared.cached.release();
   v8::ScriptCompiler::Source source(prepared.text, origin, cached);
@@ -110,13 +123,207 @@ v8::MaybeLocal<v8::Module> CompileFileEsModule(v8::Isolate* isolate,
   return module;
 }
 
+bool EndsWith(std::string_view text, std::string_view suffix) {
+  return text.size() >= suffix.size() &&
+         text.substr(text.size() - suffix.size()) == suffix;
+}
+
+// Node's lists (node_contextify.cc), matched against V8's message the same
+// way: a CommonJS compile that fails with one of the first is ES module
+// syntax; with one of the others, the source may be valid only as a module.
+constexpr std::array<std::string_view, 3> kEsModuleSyntaxErrors = {
+    "Cannot use import statement outside a module",
+    "Unexpected token 'export'",
+    "Cannot use 'import.meta' outside a module",
+};
+constexpr std::array<std::string_view, 8> kMaybeEsModuleErrors = {
+    "Identifier 'module' has already been declared",
+    "Identifier 'exports' has already been declared",
+    "Identifier 'require' has already been declared",
+    "Identifier '__filename' has already been declared",
+    "Identifier '__dirname' has already been declared",
+    "await is only valid in async functions and the top level bodies of "
+    "modules",
+    "missing ) after argument list",
+    "SyntaxError: Unexpected",
+};
+
+template <size_t N>
+bool ContainsAny(std::string_view message,
+                 const std::array<std::string_view, N>& needles) {
+  for (std::string_view needle : needles) {
+    if (message.find(needle) != std::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+struct Detection {
+  ModuleFormat format = ModuleFormat::kCommonJs;
+  // The module the second compile made, when there was one.
+  v8::Local<v8::Module> module;
+};
+
+Detection DetectModuleFormat(v8::Isolate* isolate,
+                             v8::Local<v8::Context> context,
+                             v8::Local<v8::String> text,
+                             v8::Local<v8::String> origin) {
+  std::string message;
+  {
+    v8::TryCatch tc(isolate);
+    v8::ScriptOrigin scriptOrigin(origin);
+    v8::ScriptCompiler::Source source(text, scriptOrigin);
+    std::array<v8::Local<v8::String>, 5> params = {
+        ToV8String(isolate, "exports"), ToV8String(isolate, "require"),
+        ToV8String(isolate, "module"), ToV8String(isolate, "__filename"),
+        ToV8String(isolate, "__dirname")};
+    if (!v8::ScriptCompiler::CompileFunction(context, &source, params.size(),
+                                             params.data(), 0, nullptr)
+             .IsEmpty()) {
+      return {};
+    }
+    if (tc.HasTerminated() || isolate->IsExecutionTerminating()) {
+      throw Terminated();
+    }
+    if (tc.Message().IsEmpty()) {
+      return {};
+    }
+    message = ToString(isolate, tc.Message()->Get());
+  }
+  if (ContainsAny(message, kEsModuleSyntaxErrors)) {
+    return {ModuleFormat::kEsModule, {}};
+  }
+  if (!ContainsAny(message, kMaybeEsModuleErrors)) {
+    return {};
+  }
+  v8::TryCatch tc(isolate);
+  v8::ScriptOrigin scriptOrigin = ModuleScriptOrigin(origin);
+  v8::ScriptCompiler::Source source(text, scriptOrigin);
+  v8::Local<v8::Module> module;
+  if (v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(&module)) {
+    return {ModuleFormat::kEsModule, module};
+  }
+  if (tc.HasTerminated() || isolate->IsExecutionTerminating()) {
+    throw Terminated();
+  }
+  return {};
+}
+
+std::optional<ModuleFormat> RememberedFormat(ModuleLoaderState* state,
+                                             const std::string& logicalPath,
+                                             const FileInfo& info) {
+  if (state == nullptr) {
+    return std::nullopt;
+  }
+  auto it = state->detectedFormats.find(logicalPath);
+  if (it == state->detectedFormats.end() || it->second.size != info.size ||
+      it->second.freshnessToken != info.freshnessToken) {
+    return std::nullopt;
+  }
+  return it->second.format;
+}
+
+void RememberFormat(ModuleLoaderState* state, const std::string& logicalPath,
+                    const FileInfo& info, ModuleFormat format) {
+  if (state == nullptr || info.freshnessToken.empty()) {
+    return;
+  }
+  state->detectedFormats[logicalPath] =
+      DetectedModuleFormat{info.size, info.freshnessToken, format};
+}
+
+v8::Local<v8::Module> CommonJsModuleFor(v8::Isolate* isolate,
+                                        const std::string& logicalPath,
+                                        const std::string& scriptOrigin) {
+  return CreateCommonJsModule(
+      isolate,
+      NewString(isolate, scriptOrigin, kEsModuleOriginFailure + logicalPath));
+}
+
+v8::MaybeLocal<v8::Module> CompileJsFileModule(
+    v8::Isolate* isolate, v8::Local<v8::Context> context,
+    const std::string& logicalPath, const std::string& scriptOrigin) {
+  const FileInfo info = StatSource(logicalPath);
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  std::optional<CodeCacheEntry> cache = CodeCacheEntryFor(
+      logicalPath, CodeCacheKind::kEsModule, info, LoaderConfigFor(isolate));
+  std::optional<ModuleFormat> format =
+      RememberedFormat(state, logicalPath, info);
+  if (!format && cache) {
+    format = FreshModuleFormat(*cache);
+    if (format) {
+      RememberFormat(state, logicalPath, info, *format);
+    }
+  }
+  if (format == ModuleFormat::kCommonJs) {
+    return CommonJsModuleFor(isolate, logicalPath, scriptOrigin);
+  }
+  if (format == ModuleFormat::kEsModule) {
+    return CompilePrepared(isolate, Prepare(isolate, logicalPath, scriptOrigin,
+                                            {}, CodeCacheKind::kEsModule,
+                                            kEsModuleOriginFailure, info));
+  }
+
+  v8::Local<v8::String> text = ReadSource(isolate, logicalPath, {});
+  v8::Local<v8::String> origin =
+      NewString(isolate, scriptOrigin, kEsModuleOriginFailure + logicalPath);
+  Detection detection = DetectModuleFormat(isolate, context, text, origin);
+  RememberFormat(state, logicalPath, info, detection.format);
+  if (detection.format == ModuleFormat::kCommonJs) {
+    if (cache) {
+      cache->format = ModuleFormat::kCommonJs;
+      PostCodeCacheWrite(std::move(*cache), nullptr, 0);
+    }
+    return CreateCommonJsModule(isolate, origin);
+  }
+  if (!detection.module.IsEmpty()) {
+    if (cache) {
+      QueueCodeCache(isolate, detection.module->GetUnboundModuleScript(),
+                     std::move(*cache));
+    }
+    return detection.module;
+  }
+  PreparedSource prepared;
+  prepared.text = text;
+  prepared.origin = origin;
+  prepared.cache = std::move(cache);
+  return CompilePrepared(isolate, std::move(prepared));
+}
+
+}  // namespace
+
+v8::MaybeLocal<v8::Module> CompileFileEsModule(v8::Isolate* isolate,
+                                               const std::string& logicalPath,
+                                               const std::string& scriptOrigin,
+                                               SourceWrap wrap) {
+  return CompilePrepared(
+      isolate, Prepare(isolate, logicalPath, scriptOrigin, wrap,
+                       CodeCacheKind::kEsModule, kEsModuleOriginFailure,
+                       StatSource(logicalPath)));
+}
+
+v8::MaybeLocal<v8::Module> CompileFileModule(v8::Isolate* isolate,
+                                             v8::Local<v8::Context> context,
+                                             const std::string& logicalPath,
+                                             const std::string& scriptOrigin) {
+  if (EndsWith(logicalPath, ".mjs")) {
+    return CompileFileEsModule(isolate, logicalPath, scriptOrigin);
+  }
+  if (EndsWith(logicalPath, ".js")) {
+    return CompileJsFileModule(isolate, context, logicalPath, scriptOrigin);
+  }
+  return CompileFileEsModule(isolate, logicalPath, scriptOrigin,
+                             platform::FileModuleSourceWrap(logicalPath));
+}
+
 v8::MaybeLocal<v8::Script> CompileFileClassicScript(
     v8::Isolate* isolate, v8::Local<v8::Context> context,
     const std::string& logicalPath, const std::string& scriptOrigin,
     SourceWrap wrap) {
-  PreparedSource prepared = Prepare(isolate, logicalPath, scriptOrigin, wrap,
-                                    CodeCacheKind::kClassicScript,
-                                    "Failed to create URL string for script ");
+  PreparedSource prepared = Prepare(
+      isolate, logicalPath, scriptOrigin, wrap, CodeCacheKind::kClassicScript,
+      "Failed to create URL string for script ", StatSource(logicalPath));
   v8::ScriptOrigin origin(prepared.origin);
   v8::ScriptCompiler::CachedData* cached = prepared.cached.release();
   v8::ScriptCompiler::Source source(prepared.text, origin, cached);

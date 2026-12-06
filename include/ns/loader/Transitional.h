@@ -3,6 +3,7 @@
 
 #include <v8.h>
 
+#include <string>
 #include <string_view>
 
 #include "ns/loader/FileCompile.h"
@@ -12,11 +13,20 @@
 // runtime, like ns/Platform.h.
 namespace nativescript::common::platform {
 
-// The text a file module at `path` (canonical) is wrapped in before it
-// compiles: none for an ES module. Q13, still open: iOS wraps a .js file
-// reached through import in the CommonJS function wrapper; Android wraps
-// nothing. The views refer to static storage. Isolate thread.
+// The text a file at `path` (canonical) that import compiles as an ES module
+// is wrapped in, when its extension is none of .mjs, .js and .json: iOS
+// wraps it in the CommonJS function wrapper; Android wraps nothing. The views
+// refer to static storage. Isolate thread.
 loader::SourceWrap FileModuleSourceWrap(std::string_view path);
+
+// module.exports of the CommonJS file at `path` (canonical), loaded by the
+// runtime's require() with the cache require() uses: run now unless it is
+// cached already, as a module still running is, with its exports so far.
+// Empty, with an exception pending, when it cannot be loaded or throws;
+// never throws C++. Isolate thread, in `context`. Deleted by step 7, which
+// moves the CommonJS loader.
+v8::MaybeLocal<v8::Value> RequireFileForImport(v8::Local<v8::Context> context,
+                                               const std::string& path);
 
 // Adds `createRequire` to the ns:module binding: the runtime's CommonJS
 // require bound to a directory. False, with an exception pending, when it

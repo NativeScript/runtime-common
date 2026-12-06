@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -93,6 +94,8 @@ struct HostRuntime {
   ns::IsolateStateBag bag;
   bool bagClosed = false;
   std::shared_ptr<HostLoop> loop;
+  // platform::RequireFileForImport's require cache: module objects by path.
+  std::map<std::string, v8::Global<v8::Object>> requireCache;
 };
 
 // Once per process. `flags` goes to v8::V8::SetFlagsFromString first.
