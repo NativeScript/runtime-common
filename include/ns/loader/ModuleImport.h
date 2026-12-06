@@ -15,8 +15,13 @@
 //   the walk made (static import);
 // - a blob: URL, for import() only, from the blob store behind
 //   URL.createObjectURL (URL.InternalAccessor.getData).
-// Import attributes are not read: a module is JSON because its path ends in
-// .json or its response is served as JSON.
+// A module is JSON because its path ends in .json or its response is served
+// as JSON, never because of an import attribute. The `type` attribute is then
+// checked against it (LoaderConfig::enforceImportAttributes): a JSON module
+// imported without `type: "json"`, `type: "json"` on any other module, or
+// another `type` value rejects the import with a TypeError, or, while
+// enforcement is off, is let through and logged once per module by a debug
+// build. Other attribute keys are ignored.
 //
 // Isolate thread, under the Locker.
 namespace nativescript::common::loader {

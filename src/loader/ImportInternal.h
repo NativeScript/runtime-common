@@ -4,6 +4,7 @@
 #include <v8.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -15,6 +16,29 @@ namespace nativescript::common::loader {
 
 struct ModuleLoaderState;
 
+// The `type` import attribute: absent, "json", or a value the loader does not
+// support.
+struct ImportAttributes {
+  enum class Type { kJavaScript, kJson, kUnsupported };
+  Type type = Type::kJavaScript;
+  // The value, for kUnsupported.
+  std::string unsupportedType;
+};
+
+// An import()'s attributes, to check once the type of the module it waits on
+// is known, with what a warning names.
+struct PendingAttributeCheck {
+  ImportAttributes attributes;
+  std::string specifier;
+  std::string importer;
+};
+
+struct ImportWaiter {
+  v8::Global<v8::Promise::Resolver> resolver;
+  // Unset once checked, or when the module's type was known when it queued.
+  std::optional<PendingAttributeCheck> check;
+};
+
 struct PendingJsonModule {
   v8::Global<v8::Module> module;
   v8::Global<v8::Value> value;
@@ -24,9 +48,7 @@ struct ImportState {
   // Keys of http(s) and blob: modules an import() is loading or evaluating.
   // Another import() of one waits in `waiters` instead of starting again.
   std::unordered_set<std::string> inFlight;
-  std::unordered_map<std::string,
-                     std::vector<v8::Global<v8::Promise::Resolver>>>
-      waiters;
+  std::unordered_map<std::string, std::vector<ImportWaiter>> waiters;
   // The promise of each file import() whose graph walk is running, by id:
   // the walk's completion may be dropped off the isolate's thread, so it
   // holds only the id.
@@ -35,6 +57,8 @@ struct ImportState {
   // The parsed value of each JSON module not yet evaluated, by the module's
   // identity hash. Its evaluation steps take the entry.
   std::unordered_multimap<int, PendingJsonModule> pendingJson;
+  // Module URLs an import-attribute warning has been logged for.
+  std::unordered_set<std::string> attributeWarnings;
 };
 
 // The JSON module `text` parses to, registered under `key` and named `url`,

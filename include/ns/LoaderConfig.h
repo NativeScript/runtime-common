@@ -38,6 +38,11 @@ struct LoaderConfig {
   // Diagnostics only. It must never change what JS observes: errors throw the
   // same way in both builds.
   bool isDebug = false;
+  // Import attributes checked as Node and browsers check them: a JSON module
+  // needs `with { type: "json" }`, and `type: "json"` on any other module or
+  // an unsupported `type` rejects the import with a TypeError. Off, the
+  // import goes on, and a debug build logs each mismatch once per module.
+  bool enforceImportAttributes = false;
   bool codeCacheEnabled = false;
   // Absolute, no trailing slash; writable.
   std::string codeCacheDir;

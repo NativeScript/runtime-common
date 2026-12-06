@@ -28,7 +28,7 @@ namespace nativescript::common::loader {
 namespace {
 
 using platform::TraceCategory;
-using Resolvers = std::vector<v8::Global<v8::Promise::Resolver>>;
+using Waiters = std::vector<ImportWaiter>;
 
 // How long a file import()'s graph walk lets its http(s) fetches run.
 constexpr double kFileImportFetchSeconds = 60.0;
@@ -153,43 +153,47 @@ v8::Local<v8::Value> ModuleFailureReason(v8::Isolate* isolate,
 // can run microtasks, and a reaction that imports the same URL again must
 // find the registry, not a list that is about to be dropped.
 
-Resolvers TakeWaiters(ImportState& imports, const std::string& key) {
-  Resolvers resolvers;
+Waiters TakeWaiters(ImportState& imports, const std::string& key) {
+  Waiters waiters;
   auto it = imports.waiters.find(key);
   if (it != imports.waiters.end()) {
-    resolvers.swap(it->second);
+    waiters.swap(it->second);
     imports.waiters.erase(it);
   }
   imports.inFlight.erase(key);
-  return resolvers;
+  return waiters;
 }
 
 void RejectAll(v8::Isolate* isolate, v8::Local<v8::Context> context,
-               Resolvers& resolvers, v8::Local<v8::Value> reason) {
-  for (v8::Global<v8::Promise::Resolver>& waiter : resolvers) {
-    v8::Local<v8::Promise::Resolver> resolver = waiter.Get(isolate);
+               Waiters& waiters, v8::Local<v8::Value> reason) {
+  for (ImportWaiter& waiter : waiters) {
+    v8::Local<v8::Promise::Resolver> resolver = waiter.resolver.Get(isolate);
     if (!resolver.IsEmpty()) {
       resolver->Reject(context, reason).FromMaybe(false);
     }
-    waiter.Reset();
+    waiter.resolver.Reset();
   }
 }
 
 void ResolveAll(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                Resolvers& resolvers, v8::Local<v8::Value> moduleNamespace) {
-  for (v8::Global<v8::Promise::Resolver>& waiter : resolvers) {
-    v8::Local<v8::Promise::Resolver> resolver = waiter.Get(isolate);
+                Waiters& waiters, v8::Local<v8::Value> moduleNamespace) {
+  for (ImportWaiter& waiter : waiters) {
+    v8::Local<v8::Promise::Resolver> resolver = waiter.resolver.Get(isolate);
     if (!resolver.IsEmpty()) {
       resolver->Resolve(context, moduleNamespace).FromMaybe(false);
     }
-    waiter.Reset();
+    waiter.resolver.Reset();
   }
 }
 
 void AddWaiter(v8::Isolate* isolate, ImportState& imports,
                const std::string& key,
-               v8::Local<v8::Promise::Resolver> resolver) {
-  imports.waiters[key].emplace_back(isolate, resolver);
+               v8::Local<v8::Promise::Resolver> resolver,
+               std::optional<PendingAttributeCheck> check = std::nullopt) {
+  ImportWaiter waiter;
+  waiter.resolver.Reset(isolate, resolver);
+  waiter.check = std::move(check);
+  imports.waiters[key].push_back(std::move(waiter));
 }
 
 void ResolveWaiters(v8::Isolate* isolate, v8::Local<v8::Context> context,
@@ -198,16 +202,16 @@ void ResolveWaiters(v8::Isolate* isolate, v8::Local<v8::Context> context,
   if (state == nullptr) {
     return;
   }
-  Resolvers resolvers = TakeWaiters(state->imports, key);
-  if (resolvers.empty()) {
+  Waiters waiters = TakeWaiters(state->imports, key);
+  if (waiters.empty()) {
     return;
   }
   if (module.IsEmpty() || module->GetStatus() != v8::Module::kEvaluated) {
-    RejectAll(isolate, context, resolvers,
+    RejectAll(isolate, context, waiters,
               NewError(isolate, "Module did not finish evaluation: " + key));
     return;
   }
-  ResolveAll(isolate, context, resolvers, module->GetModuleNamespace());
+  ResolveAll(isolate, context, waiters, module->GetModuleNamespace());
 }
 
 void RejectWaiters(v8::Isolate* isolate, v8::Local<v8::Context> context,
@@ -216,8 +220,8 @@ void RejectWaiters(v8::Isolate* isolate, v8::Local<v8::Context> context,
   if (state == nullptr) {
     return;
   }
-  Resolvers resolvers = TakeWaiters(state->imports, key);
-  RejectAll(isolate, context, resolvers, reason);
+  Waiters waiters = TakeWaiters(state->imports, key);
+  RejectAll(isolate, context, waiters, reason);
 }
 
 // Queues `resolver` behind the evaluation of the module under `key` that an
@@ -235,6 +239,191 @@ bool QueueWaiterIfInFlight(v8::Isolate* isolate, ImportState& imports,
            "[dyn-import][http-await] queued waiter for %s status=%s",
            key.c_str(), StatusName(module->GetStatus()));
   return true;
+}
+
+// ── Import attributes ───────────────────────────────────────────────────────
+
+// `attributes` as V8 hands them over: key, value, and for a static import
+// (`stride` 3) the source offset. V8 has already refused non-string values.
+// Keys other than `type` are ignored.
+ImportAttributes ReadImportAttributes(v8::Isolate* isolate,
+                                      v8::Local<v8::FixedArray> attributes,
+                                      int stride) {
+  ImportAttributes result;
+  if (attributes.IsEmpty()) {
+    return result;
+  }
+  const int length = attributes->Length();
+  for (int i = 0; i + 1 < length; i += stride) {
+    v8::Local<v8::Data> key = attributes->Get(i);
+    v8::Local<v8::Data> value = attributes->Get(i + 1);
+    if (!key->IsValue() || !value->IsValue() ||
+        ToString(isolate, key.As<v8::Value>()) != "type") {
+      continue;
+    }
+    std::string type = ToString(isolate, value.As<v8::Value>());
+    if (type == "json") {
+      result.type = ImportAttributes::Type::kJson;
+    } else {
+      result.type = ImportAttributes::Type::kUnsupported;
+      result.unsupportedType = std::move(type);
+    }
+  }
+  return result;
+}
+
+// Whether the module `resolution` names is a JSON module: a file by its
+// extension, an http(s) module once loaded (the loader's only synthetic
+// modules there are JSON). Builtins and blobs are JavaScript.
+bool IsJsonResolution(const ModuleResolution& resolution,
+                      v8::Local<v8::Module> module) {
+  switch (resolution.kind) {
+    case ModuleResolution::Kind::kFile:
+      return EndsWith(resolution.path, ".json");
+    case ModuleResolution::Kind::kHttp:
+      return !module.IsEmpty() && module->IsSyntheticModule();
+    default:
+      return false;
+  }
+}
+
+// The URL attribute errors and warnings name the module by.
+std::string AttributeModuleUrl(v8::Isolate* isolate,
+                               const ModuleResolution& resolution) {
+  switch (resolution.kind) {
+    case ModuleResolution::Kind::kFile:
+      return ReportedModuleUrl(resolution.key, LoaderConfigFor(isolate));
+    case ModuleResolution::Kind::kHttp:
+    case ModuleResolution::Kind::kBlob:
+      return resolution.url;
+    default:
+      return resolution.specifier;
+  }
+}
+
+enum class AttributeProblem { kNone, kUnsupported, kNotJson, kNeedsJson };
+
+AttributeProblem AttributeProblemOf(const ImportAttributes& attributes,
+                                    bool json) {
+  switch (attributes.type) {
+    case ImportAttributes::Type::kUnsupported:
+      return AttributeProblem::kUnsupported;
+    case ImportAttributes::Type::kJson:
+      return json ? AttributeProblem::kNone : AttributeProblem::kNotJson;
+    case ImportAttributes::Type::kJavaScript:
+      return json ? AttributeProblem::kNeedsJson : AttributeProblem::kNone;
+  }
+  return AttributeProblem::kNone;
+}
+
+// Node's wording.
+std::string AttributeProblemMessage(AttributeProblem problem,
+                                    const ImportAttributes& attributes,
+                                    const std::string& url) {
+  switch (problem) {
+    case AttributeProblem::kUnsupported:
+      return "Import attribute \"type\" with value \"" +
+             attributes.unsupportedType + "\" is not supported in " + url;
+    case AttributeProblem::kNotJson:
+      return "Module \"" + url + "\" is not of type \"json\"";
+    case AttributeProblem::kNeedsJson:
+      return "Module \"" + url +
+             "\" needs an import attribute of \"type: json\"";
+    case AttributeProblem::kNone:
+      break;
+  }
+  return std::string();
+}
+
+// Checks an import of the module at `url` against its attributes. Empty
+// when the import goes on; under enforceImportAttributes, the TypeError to
+// reject it with. A debug build logs a mismatch it lets through, once per
+// module.
+v8::Local<v8::Value> CheckImportAttributes(v8::Isolate* isolate,
+                                           ImportState& imports,
+                                           const ImportAttributes& attributes,
+                                           bool json, const std::string& url,
+                                           const std::string& specifier,
+                                           const std::string& importer) {
+  const AttributeProblem problem = AttributeProblemOf(attributes, json);
+  if (problem == AttributeProblem::kNone) {
+    return v8::Local<v8::Value>();
+  }
+  const std::string message = AttributeProblemMessage(problem, attributes, url);
+  const LoaderConfig& config = LoaderConfigFor(isolate);
+  if (config.enforceImportAttributes) {
+    return v8::Exception::TypeError(ToV8String(isolate, message));
+  }
+  if (config.isDebug && imports.attributeWarnings.insert(url).second) {
+    Logf(
+        "NativeScript: %s (\"%s\" imported from %s). Import attributes will "
+        "be enforced in a future release.",
+        message.c_str(), specifier.c_str(), importer.c_str());
+  }
+  return v8::Local<v8::Value>();
+}
+
+// Rejects `resolver` when its import's attributes do not fit the module;
+// true when it did.
+bool RefuseImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                  ImportState& imports, const PendingAttributeCheck& check,
+                  bool json, const std::string& url,
+                  v8::Local<v8::Promise::Resolver> resolver) {
+  v8::Local<v8::Value> error =
+      CheckImportAttributes(isolate, imports, check.attributes, json, url,
+                            check.specifier, check.importer);
+  if (error.IsEmpty()) {
+    return false;
+  }
+  resolver->Reject(context, error).FromMaybe(false);
+  return true;
+}
+
+// The http(s) module under `key` has loaded as `module`: checks the import()s
+// that queued before its type was known, rejecting those that do not fit.
+// False when none is left waiting, and nothing is to link or evaluate.
+bool CheckWaitingAttributes(v8::Isolate* isolate,
+                            v8::Local<v8::Context> context,
+                            const std::string& key,
+                            v8::Local<v8::Module> module,
+                            const std::string& url) {
+  ModuleLoaderState* state = OpenStateFor(isolate);
+  if (state == nullptr) {
+    return false;
+  }
+  auto it = state->imports.waiters.find(key);
+  if (it == state->imports.waiters.end()) {
+    return true;
+  }
+  const bool json = module->IsSyntheticModule();
+  std::vector<std::pair<ImportWaiter, v8::Local<v8::Value>>> refused;
+  std::vector<ImportWaiter>& waiting = it->second;
+  for (auto waiter = waiting.begin(); waiter != waiting.end();) {
+    if (!waiter->check) {
+      ++waiter;
+      continue;
+    }
+    v8::Local<v8::Value> error = CheckImportAttributes(
+        isolate, state->imports, waiter->check->attributes, json, url,
+        waiter->check->specifier, waiter->check->importer);
+    waiter->check.reset();
+    if (error.IsEmpty()) {
+      ++waiter;
+      continue;
+    }
+    refused.emplace_back(std::move(*waiter), error);
+    waiter = waiting.erase(waiter);
+  }
+  const bool anyLeft = !waiting.empty();
+  if (!anyLeft) {
+    TakeWaiters(state->imports, key);
+  }
+  for (auto& [waiter, error] : refused) {
+    v8::Local<v8::Promise::Resolver> resolver = waiter.resolver.Get(isolate);
+    resolver->Reject(context, error).FromMaybe(false);
+    waiter.resolver.Reset();
+  }
+  return anyLeft;
 }
 
 // ── Top-level await ─────────────────────────────────────────────────────────
@@ -273,8 +462,8 @@ void OnWaitedEvaluationFulfilled(
   if (key.IsEmpty() || moduleNamespace.IsEmpty() || state == nullptr) {
     return;
   }
-  Resolvers resolvers = TakeWaiters(state->imports, ToString(isolate, key));
-  ResolveAll(isolate, context, resolvers, moduleNamespace);
+  Waiters waiters = TakeWaiters(state->imports, ToString(isolate, key));
+  ResolveAll(isolate, context, waiters, moduleNamespace);
 }
 
 void OnWaitedEvaluationRejected(
@@ -741,6 +930,9 @@ void FinishHttpImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
     RejectWaiters(isolate, context, key, reason);
     return;
   }
+  if (!CheckWaitingAttributes(isolate, context, key, module, requestUrl)) {
+    return;
+  }
   LinkAndEvaluateForWaiters(isolate, context, key, module, requestUrl,
                             "Instantiation failed (http-loader)",
                             "Evaluation failed (http-loader)",
@@ -749,7 +941,8 @@ void FinishHttpImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
 
 void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
                 ModuleLoaderState& state, const std::string& requestUrl,
-                v8::Local<v8::Promise::Resolver> resolver) {
+                v8::Local<v8::Promise::Resolver> resolver,
+                PendingAttributeCheck check) {
   ImportState& imports = state.imports;
   const std::string key = http::CanonicalizeNormalizedHttpUrlKey(
       requestUrl, CanonicalizationConfigFor(isolate));
@@ -762,10 +955,24 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
              key.c_str());
     RemoveModuleFromRegistry(isolate, key);
   }
+  // An unsupported type needs no fetch to be refused.
+  if (check.attributes.type == ImportAttributes::Type::kUnsupported &&
+      RefuseImport(isolate, context, imports, check, /*json=*/false, requestUrl,
+                   resolver)) {
+    return;
+  }
   if (imports.inFlight.find(key) != imports.inFlight.end()) {
     NS_TRACE(TraceCategory::kEsm, "[dyn-import][http] coalesce in-flight %s",
              key.c_str());
-    AddWaiter(isolate, imports, key, resolver);
+    v8::Local<v8::Module> loaded = FindRegisteredModule(isolate, key);
+    if (loaded.IsEmpty()) {
+      AddWaiter(isolate, imports, key, resolver, std::move(check));
+      return;
+    }
+    if (!RefuseImport(isolate, context, imports, check,
+                      loaded->IsSyntheticModule(), requestUrl, resolver)) {
+      AddWaiter(isolate, imports, key, resolver);
+    }
     return;
   }
 
@@ -774,6 +981,11 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
     const v8::Module::Status status = existing->GetStatus();
     NS_TRACE(TraceCategory::kRegistry, "dyn-cache HIT %s status=%s",
              key.c_str(), StatusName(status));
+    if (status != v8::Module::kErrored &&
+        RefuseImport(isolate, context, imports, check,
+                     existing->IsSyntheticModule(), requestUrl, resolver)) {
+      return;
+    }
     if (status == v8::Module::kErrored) {
       RemoveModuleFromRegistry(isolate, key);
     } else if (IsEvaluationInProgress(status)) {
@@ -800,7 +1012,7 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
   }
 
   imports.inFlight.insert(key);
-  AddWaiter(isolate, imports, key, resolver);
+  AddWaiter(isolate, imports, key, resolver, std::move(check));
   NS_TRACE(TraceCategory::kRegistry, "dyn-cache FRESH-FETCH %s", key.c_str());
   StartModuleGraphLoad(
       isolate, context, ModuleGraphRoot::HttpUrl(requestUrl),
@@ -1142,7 +1354,7 @@ v8::MaybeLocal<v8::Promise> RejectedPromise(v8::Isolate* isolate,
 
 v8::MaybeLocal<v8::Module> ResolveModuleCallback(
     v8::Local<v8::Context> context, v8::Local<v8::String> specifier,
-    v8::Local<v8::FixedArray> /*importAttributes*/,
+    v8::Local<v8::FixedArray> importAttributes,
     v8::Local<v8::Module> referrer) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   if (OpenStateFor(isolate) == nullptr) {
@@ -1158,14 +1370,34 @@ v8::MaybeLocal<v8::Module> ResolveModuleCallback(
     return v8::MaybeLocal<v8::Module>();
   }
   const std::string referrerKey = FindKeyForModule(isolate, referrer);
-  return LoadResolvedModule(
-      isolate, context, ResolveModuleSpecifier(isolate, *spec, referrerKey));
+  const ModuleResolution resolution =
+      ResolveModuleSpecifier(isolate, *spec, referrerKey);
+  v8::Local<v8::Module> module;
+  if (!LoadResolvedModule(isolate, context, resolution).ToLocal(&module)) {
+    return v8::MaybeLocal<v8::Module>();
+  }
+  const ImportAttributes attributes =
+      ReadImportAttributes(isolate, importAttributes, 3);
+  const bool json = IsJsonResolution(resolution, module);
+  ModuleLoaderState* state = OpenStateFor(isolate);
+  if (state != nullptr &&
+      AttributeProblemOf(attributes, json) != AttributeProblem::kNone) {
+    v8::Local<v8::Value> error = CheckImportAttributes(
+        isolate, state->imports, attributes, json,
+        AttributeModuleUrl(isolate, resolution), *spec,
+        ReportedModuleUrl(referrerKey, LoaderConfigFor(isolate)));
+    if (!error.IsEmpty()) {
+      isolate->ThrowException(error);
+      return v8::MaybeLocal<v8::Module>();
+    }
+  }
+  return module;
 }
 
 v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
     v8::Local<v8::Context> context, v8::Local<v8::Data> /*hostDefinedOptions*/,
     v8::Local<v8::Value> resourceName, v8::Local<v8::String> specifier,
-    v8::Local<v8::FixedArray> /*importAttributes*/) {
+    v8::Local<v8::FixedArray> importAttributes) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   ModuleLoaderState* state = OpenStateFor(isolate);
   if (state == nullptr) {
@@ -1194,11 +1426,16 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
   // same module resolves against. Everything below loads what it names and
   // never resolves the specifier again.
   std::string referrerKey;
+  PendingAttributeCheck check;
+  check.attributes = ReadImportAttributes(isolate, importAttributes, 2);
+  check.specifier = rawSpec;
   if (!resourceName.IsEmpty() && resourceName->IsString()) {
-    referrerKey =
-        ReferrerKeyFromOrigin(isolate, ToString(isolate, resourceName));
+    check.importer = ToString(isolate, resourceName);
+    referrerKey = ReferrerKeyFromOrigin(isolate, check.importer);
     NS_TRACE(TraceCategory::kEsm, "[dyn-import][referrer] %s",
              referrerKey.c_str());
+  } else {
+    check.importer = "a script without a name";
   }
   const ModuleResolution resolution =
       ResolveModuleSpecifier(isolate, rawSpec, referrerKey);
@@ -1228,8 +1465,11 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
         v8::Local<v8::Module> builtin;
         if (platform::BuiltinModule(context, resolution.specifier)
                 .ToLocal(&builtin)) {
-          resolver->Resolve(context, builtin->GetModuleNamespace())
-              .FromMaybe(false);
+          if (!RefuseImport(isolate, context, state->imports, check,
+                            /*json=*/false, resolution.specifier, resolver)) {
+            resolver->Resolve(context, builtin->GetModuleNamespace())
+                .FromMaybe(false);
+          }
         } else {
           v8::Local<v8::Value> error =
               tc.HasCaught() ? tc.Exception()
@@ -1242,15 +1482,27 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
         break;
       }
       case ModuleResolution::Kind::kBlob:
-        ImportBlob(isolate, context, *state, normalizedSpec, resolver);
+        if (!RefuseImport(isolate, context, state->imports, check,
+                          /*json=*/false, normalizedSpec, resolver)) {
+          ImportBlob(isolate, context, *state, normalizedSpec, resolver);
+        }
         break;
       case ModuleResolution::Kind::kHttp:
-        ImportHttp(isolate, context, *state, normalizedSpec, resolver);
+        ImportHttp(isolate, context, *state, normalizedSpec, resolver,
+                   std::move(check));
         break;
-      case ModuleResolution::Kind::kFile:
+      case ModuleResolution::Kind::kFile: {
+        const bool json = IsJsonResolution(resolution, {});
+        if (AttributeProblemOf(check.attributes, json) !=
+                AttributeProblem::kNone &&
+            RefuseImport(isolate, context, state->imports, check, json,
+                         AttributeModuleUrl(isolate, resolution), resolver)) {
+          break;
+        }
         ImportFile(isolate, context, *state, resolution, resolver,
                    normalizedSpec);
         break;
+      }
       case ModuleResolution::Kind::kUnresolved:
         SettleFileImport(isolate, context, resolution, resolver,
                          normalizedSpec);
@@ -1268,10 +1520,10 @@ void RejectInvalidatedImports(v8::Isolate* isolate,
                               v8::Local<v8::Context> context,
                               ModuleLoaderState& state,
                               const std::string& key) {
-  Resolvers resolvers = TakeWaiters(state.imports, key);
-  if (!resolvers.empty()) {
+  Waiters waiters = TakeWaiters(state.imports, key);
+  if (!waiters.empty()) {
     RejectAll(
-        isolate, context, resolvers,
+        isolate, context, waiters,
         NewError(isolate, "Module invalidated during dev reload: " + key));
   }
   NS_TRACE(TraceCategory::kEsm,

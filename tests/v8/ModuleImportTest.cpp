@@ -4,10 +4,12 @@
 // Usage: ModuleImportTest [default|ios|android|all] [-v]
 #include <v8.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "FakePlatform.h"
 #include "V8Host.h"
@@ -157,6 +159,24 @@ void WriteFiles() {
   file("/builtin.mjs",
        "import { builtin } from 'ns:test'; export default builtin;");
   file("/badbuiltin.mjs", "import x from 'ns:nope'; export default x;");
+  file("/side.mjs", "globalThis.sideRan = 1; export default 1;");
+  file("/side2.mjs", "globalThis.side2Ran = 1; export default 1;");
+  file("/attr-none.mjs", "import d from './good.json'; export default d.a;");
+  file(
+      "/attr-json.mjs",
+      "import d from './good.json' with { type: 'json' }; export default d.a;");
+  file("/attr-js-as-json.mjs",
+       "import d from './side.mjs' with { type: 'json' }; export default d;");
+  file("/attr-css.mjs",
+       "import d from './good.json' with { type: 'css' }; export default d.a;");
+  file("/attr-two.mjs",
+       "import d from './good.json' with { foo: 'bar', type: 'json' };"
+       " export default d.a;");
+  file(
+      "/attr-assert.mjs",
+      "import d from './good.json' assert { type: 'json' }; export default d;");
+  file("/attr-http.mjs",
+       "import d from 'http://h.test/good.json'; export default d.a;");
 }
 
 void ServeHttp() {
@@ -205,6 +225,12 @@ void ServeHttp() {
     if (path == "/slow.mjs") {
       std::this_thread::sleep_for(std::chrono::milliseconds(150));
       return ok("text/javascript", "export const v = 1;");
+    }
+    if (path == "/c2.json" || path == "/c3.json") {
+      return ok("application/json", "{\"a\": 2}");
+    }
+    if (path == "/side.mjs") {
+      return ok("text/javascript", "globalThis.httpSideRan = 1;");
     }
     if (path == "/t.mjs") {
       return ok("text/javascript", "export default {\"a\": 1};");
@@ -390,6 +416,186 @@ void BlobCases() {
          "Unexpected token ':' (line 1:4)");
 }
 
+// One import-attribute case: its result with enforceImportAttributes off
+// (`permissive`) and on (`enforced`).
+struct AttributeCase {
+  const char* name;
+  const char* expr;
+  const char* permissive;
+  const char* enforced;
+};
+
+const AttributeCase kAttributeCases[] = {
+    {"json without type", "import('./good.json').then(m => m.default.a)",
+     "OK 1",
+     "REJECT TypeError: Module \"{json}good.json\" needs an import attribute "
+     "of \"type: json\""},
+    {"json with type",
+     "import('./good.json', { with: { type: 'json' } }).then(m => m.default.a)",
+     "OK 1", "OK 1"},
+    {"js with type json",
+     "import('./side2.mjs', { with: { type: 'json' } }).then(m => m.default)",
+     "OK 1",
+     "REJECT TypeError: Module \"{json}side2.mjs\" is not of type \"json\""},
+    {"js with type json ran", "Promise.resolve(String(globalThis.side2Ran))",
+     "OK 1", "OK undefined"},
+    {"unsupported type",
+     "import('./good.json', { with: { type: 'css' } }).then(m => m.default.a)",
+     "OK 1",
+     "REJECT TypeError: Import attribute \"type\" with value \"css\" is not "
+     "supported in {json}good.json"},
+    {"two attributes",
+     "import('./good.json', { with: { foo: 'bar', type: 'json' } })"
+     ".then(m => m.default.a)",
+     "OK 1", "OK 1"},
+    {"assert option",
+     "import('./good.json', { assert: { type: 'json' } })"
+     ".then(m => m.default.a)",
+     "OK 1",
+     "REJECT TypeError: Module \"{json}good.json\" needs an import attribute "
+     "of \"type: json\""},
+    {"builtin with type json",
+     "import('ns:test', { with: { type: 'json' } }).then(m => m.builtin)",
+     "OK 42", "REJECT TypeError: Module \"ns:test\" is not of type \"json\""},
+    {"static json without type",
+     "import('./attr-none.mjs').then(m => m.default)", "OK 1",
+     "REJECT Error: Failed to instantiate module: ./attr-none.mjs — TypeError: "
+     "Module \"{json}good.json\" needs an import attribute of \"type: json\""},
+    {"static json with type", "import('./attr-json.mjs').then(m => m.default)",
+     "OK 1", "OK 1"},
+    {"static js with type json",
+     "import('./attr-js-as-json.mjs').then(m => m.default)", "OK 1",
+     "REJECT Error: Failed to instantiate module: ./attr-js-as-json.mjs — "
+     "TypeError: Module \"{json}side.mjs\" is not of type \"json\""},
+    {"static js with type json ran",
+     "Promise.resolve(String(globalThis.sideRan))", "OK 1", "OK undefined"},
+    {"static unsupported type", "import('./attr-css.mjs').then(m => m.default)",
+     "OK 1",
+     "REJECT Error: Failed to instantiate module: ./attr-css.mjs — TypeError: "
+     "Import attribute \"type\" with value \"css\" is not supported in "
+     "{json}good.json"},
+    {"static two attributes", "import('./attr-two.mjs').then(m => m.default)",
+     "OK 1", "OK 1"},
+    {"static assert", "import('./attr-assert.mjs')",
+     "REJECT SyntaxError: Unexpected identifier 'assert'",
+     "REJECT SyntaxError: Unexpected identifier 'assert'"},
+    {"http json without type",
+     "import('http://h.test/good.json').then(m => m.default.a)", "OK 1",
+     "REJECT TypeError: Module \"http://h.test/good.json\" needs an import "
+     "attribute of \"type: json\""},
+    {"http json with type",
+     "import('http://h.test/good.json', { with: { type: 'json' } })"
+     ".then(m => m.default.a)",
+     "OK 1", "OK 1"},
+    {"http json waiters with and without type",
+     "Promise.allSettled([import('http://h.test/c2.json',"
+     " { with: { type: 'json' } }), import('http://h.test/c2.json')])"
+     ".then(r => r.map(x => x.status).join())",
+     "OK fulfilled,fulfilled", "OK fulfilled,rejected"},
+    {"http json waiters all without type",
+     "Promise.allSettled([import('http://h.test/c3.json'),"
+     " import('http://h.test/c3.json')])"
+     ".then(r => r.map(x => x.status).join())",
+     "OK fulfilled,fulfilled", "OK rejected,rejected"},
+    {"http json after refused waiters",
+     "import('http://h.test/c3.json', { with: { type: 'json' } })"
+     ".then(m => m.default.a)",
+     "OK 2", "OK 2"},
+    {"http js with type json",
+     "import('http://h.test/side.mjs', { with: { type: 'json' } })"
+     ".then(() => 'loaded')",
+     "OK loaded",
+     "REJECT TypeError: Module \"http://h.test/side.mjs\" is not of type "
+     "\"json\""},
+    {"http js with type json ran",
+     "Promise.resolve(String(globalThis.httpSideRan))", "OK 1", "OK undefined"},
+    {"http unsupported type",
+     "import('http://h.test/tla.mjs', { with: { type: 'css' } })"
+     ".then(m => m.v)",
+     "OK 7",
+     "REJECT TypeError: Import attribute \"type\" with value \"css\" is not "
+     "supported in http://h.test/tla.mjs"},
+    {"static http json without type",
+     "import('./attr-http.mjs').then(m => m.default)", "OK 1",
+     "REJECT Error: Failed to instantiate module: ./attr-http.mjs — "
+     "TypeError: Module \"http://h.test/good.json\" needs an import attribute "
+     "of \"type: json\""},
+};
+
+// Runs every attribute case in a runtime of its own. Permissive runs with
+// isDebug set, and checks that each module mismatched is logged once.
+void RunAttributeCases(bool enforce) {
+  LoaderConfig& config = fake_platform::MutableLoaderConfig();
+  const LoaderConfig saved = config;
+  config.isDebug = !enforce;
+  config.enforceImportAttributes = enforce;
+  std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+  config = saved;
+  g_rt = rt.get();
+  fake_platform::ClearMessages();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    for (const AttributeCase& c : kAttributeCases) {
+      const std::string name =
+          std::string(enforce ? "enforced: " : "permissive: ") + c.name;
+      Expect(name.c_str(), c.expr, enforce ? c.enforced : c.permissive);
+    }
+  }
+  g_rt = nullptr;
+  v8host::DestroyRuntime(std::move(rt));
+  std::vector<std::string> warnings;
+  for (const std::string& message : fake_platform::LoggedMessages()) {
+    if (message.find("Import attributes will be enforced") !=
+        std::string::npos) {
+      warnings.push_back(message);
+    }
+  }
+  if (enforce) {
+    V8HOST_CHECK(warnings.empty(), "enforcement logs no warning");
+    return;
+  }
+  const std::string expected[] = {
+      "Module \"{json}good.json\" needs an import attribute of \"type: "
+      "json\" (\"./good.json\" imported from {json}entry.js)",
+      "Module \"{json}side2.mjs\" is not of type \"json\" (\"./side2.mjs\" "
+      "imported from {json}entry.js)",
+      "Module \"ns:test\" is not of type \"json\" (\"ns:test\" imported "
+      "from {json}entry.js)",
+      "Module \"{json}side.mjs\" is not of type \"json\" (\"./side.mjs\" "
+      "imported from {json}attr-js-as-json.mjs)",
+      "Module \"http://h.test/good.json\" needs an import attribute of "
+      "\"type: json\" (\"http://h.test/good.json\" imported from "
+      "{json}entry.js)",
+      "Module \"http://h.test/c2.json\" needs an import attribute of \"type: "
+      "json\" (\"http://h.test/c2.json\" imported from {json}entry.js)",
+      "Module \"http://h.test/c3.json\" needs an import attribute of \"type: "
+      "json\" (\"http://h.test/c3.json\" imported from {json}entry.js)",
+      "Module \"http://h.test/side.mjs\" is not of type \"json\" "
+      "(\"http://h.test/side.mjs\" imported from {json}entry.js)",
+      "Import attribute \"type\" with value \"css\" is not supported in "
+      "http://h.test/tla.mjs (\"http://h.test/tla.mjs\" imported from "
+      "{json}entry.js)",
+  };
+  for (const std::string& line : expected) {
+    const std::string want = "NativeScript: " + Expand(line) +
+                             ". Import attributes will be enforced in a "
+                             "future release.";
+    const auto count = std::count(warnings.begin(), warnings.end(), want);
+    if (count != 1) {
+      std::fprintf(stderr, "[%s] warning logged %d times: %s\n", g_mode.name,
+                   static_cast<int>(count), want.c_str());
+      V8HOST_CHECK(false, "each mismatched module is logged once");
+    }
+  }
+  if (warnings.size() != std::size(expected)) {
+    for (const std::string& warning : warnings) {
+      std::fprintf(stderr, "[%s] logged: %s\n", g_mode.name, warning.c_str());
+    }
+    V8HOST_CHECK(false, "no other attribute warning");
+  }
+}
+
 void ImportAfterQuiesce() {
   loader::Quiesce(g_rt->isolate);
   const std::string returned =
@@ -420,6 +626,7 @@ void RunMode(const Mode& mode) {
     config.virtualFileRoots = {"/app"};
   }
   WriteFiles();
+  fake_platform::ClearMessages();
   std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
   g_rt = rt.get();
   {
@@ -432,6 +639,12 @@ void RunMode(const Mode& mode) {
   }
   g_rt = nullptr;
   v8host::DestroyRuntime(std::move(rt));
+  for (const std::string& message : fake_platform::LoggedMessages()) {
+    V8HOST_CHECK(message.find("Import attributes") == std::string::npos,
+                 "a release build logs no attribute warning");
+  }
+  RunAttributeCases(/*enforce=*/false);
+  RunAttributeCases(/*enforce=*/true);
 }
 
 }  // namespace
