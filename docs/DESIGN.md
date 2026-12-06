@@ -530,7 +530,7 @@ iOS adopts `IsolateState` only after that lands.
 |---|---|
 | `LoadNativeModule(path)` | Android `.so` addons and `system_lib://` |
 | `ReportFatalToDeveloper(title, msg, stack)` | iOS error modal |
-| `TraceModuleLoad(path)` → RAII scope | Android profiler frames and crash breadcrumbs |
+| `LoaderConfig::moduleRunScope(name, body, data)` (built in step 8, replaces `TraceModuleLoad`): calls `body(data)` inside the runtime's per-module scope. The loader brackets each CommonJS module's function call (named by its path) and each ES module evaluation it starts (named by the root's registry key; V8 evaluates the root's whole graph inside it, and a CommonJS module imported there gets a nested scope). Null by default, so a runtime without one pays one pointer test | Android profiler frames (`instrumentation::Frame`) and crash breadcrumbs (`CrashBreadcrumbs::ModuleScope`) |
 | `ExternalMemoryCharge(isolate, bytes)` | iOS charges through its gate id; Android uses `v8::ExternalMemoryAccounter`. Same V8, so probably the plain accounter for both; needs a check against #507 |
 
 ---
@@ -622,7 +622,7 @@ class RequireResolveCache;   // found resolutions by (fromDir, specifier)
 
 // package.json, V8-free (ns/loader/PackageJson.h)
 PackageInfo ParsePackageJson(std::string_view text);
-class PackageJsonCache;      // one read per package.json while it exists
+class PackageJsonCache;      // one Stat per use, read again when it changed
 
 // Per isolate (ns/loader/CommonJs.h)
 const RequireResolution* CachedRequireResolution(v8::Isolate*,
@@ -640,11 +640,18 @@ v8::Local<v8::Function> RequireFunctionFor(v8::Local<v8::Context>,
 v8::Local<v8::Value> RequireFile(v8::Local<v8::Context>,
                                  const std::string& path);   // import of CJS
 // ns/loader/ModuleIdentity.h: a file: URL's path, virtual roots mapped
-// (require directories use it).
+// (ns:module's createRequire uses it; require directories are canonical
+// paths, never mapped).
 std::string FileUrlPathToPath(std::string_view path, const LoaderConfig&);
+// ns/loader/RequireResolver.h: the format require() gives a resolved path
+// (RunCommonJsEntry dispatches on it).
+RequireResolution::Format RequireFormatOf(std::string_view path,
+                                          const LoaderConfig&);
 
 // Entries (ns/loader/Boot.h): RunMainEntry takes a CommonJS entry too;
-// HoldBoot is gone.
+// HoldBoot is gone. A .mjs entry runs as an ES module; a JSON or addon
+// entry throws "Cannot run <path> as an entry: it is not a JavaScript
+// module".
 v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context>,
                                              const std::string& path);
 
@@ -673,8 +680,18 @@ std::optional<v8::MaybeLocal<v8::Value>> RequireNativeAddon(
 ```
 
 `LoaderConfig` gains `walkNodeModules`, `globalModuleRoots`,
-`nativeLibraryScheme`, `nativeAddonExtensions` and
-`commonJsThisHasExtends`; `CodeCacheKind` gains `kCommonJsFunction`.
+`nativeLibraryScheme`, `nativeAddonExtensions`, `commonJsThisHasExtends`
+and the optional hook (§4.8)
+
+```cpp
+// On the isolate's thread, under its Locker; `name` lives until the call
+// returns; `body` throws no C++ exception and may leave a V8 exception
+// pending. Null for none.
+void (*moduleRunScope)(const char* name, void (*body)(void* data),
+                       void* data) = nullptr;
+```
+
+`CodeCacheKind` gains `kCommonJsFunction`.
 `ns/loader/Transitional.h` is gone: `platform::RequireFileForImport` and
 `platform::InstallCreateRequireBinding` are no longer up-calls.
 
@@ -3067,7 +3084,9 @@ These are cheap and catch most port-style regressions without a device.
        and `.ts` load as CommonJS.
      - Every path is `CanonicalFilePath`, so a file reached by `require` and
        by `import` under the same spelling has one path (B1).
-     - Only files are probed (§4.3); directories are never `Stat`ed.
+     - Only files are probed (§4.3), plus one `Stat` per package-name
+       lookup directory (`<dir>/node_modules` and each global root): one
+       that is not a directory is skipped without probing inside it.
    - **Errors** (Q9, Q10): "Cannot find module '<spec>' (tried <last
      candidate>)", the parenthesis omitted when nothing was tried, with
      `code: 'MODULE_NOT_FOUND'` and `requireStack: []`; "Unable to locate
@@ -3075,8 +3094,9 @@ These are cheap and catch most port-style regressions without a device.
      'ERR_INVALID_PACKAGE_CONFIG'`. `RequireError` builds the error object
      the same way in Debug and Release.
    - **Memos** (Q4, Q23): each `ModuleLoaderState` keeps a
-     `PackageJsonCache` (each `package.json` read once while it exists; a
-     missing one is never remembered) and a `RequireResolveCache` keyed by
+     `PackageJsonCache` (one `Stat` per use; a `package.json` is read
+     again when its size or freshness token changed, and a missing one is
+     dropped, never remembered) and a `RequireResolveCache` keyed by
      `fromDir '\0' specifier` (an empty `fromDir` keys as `appRoot`),
      holding found resolutions only. A lookup is heterogeneous: no
      allocation, no `Stat`. `InvalidateModules` clears both. The runtime
@@ -3084,10 +3104,12 @@ These are cheap and catch most port-style regressions without a device.
      again with `ResolveRequireFor` when the module is gone.
    - **Boot cost.** A missing candidate costs four file probes, plus one
      `package.json` probe and three index probes when it is tried as a
-     directory: eight per node_modules directory walked. A package name
-     served from `tns-core-modules` three directories below `appRoot` costs
-     46 `Stat`s on its first resolution per (directory, specifier); a
-     relative `./x` that names `x.js`, 2. Measured on an M-series Mac,
+     directory: eight per node_modules directory walked that exists, one
+     per missing one (the review round's directory `Stat`). A package name
+     served from `tns-core-modules` three directories below `appRoot` cost
+     46 `Stat`s on its first resolution per (directory, specifier) as
+     first built; a relative `./x` that names `x.js`, 2. The timings below
+     predate the directory `Stat` and the `package.json` `Stat` per use. Measured on an M-series Mac,
      Release, real APFS `stat` (`RequireResolverTest bench` has the fake-FS
      variant), per resolution: `./x` → `x.js` 2.3–3 µs; an exact file
      1.7–2.5 µs; a package `main` 15 µs cold, 5 µs once its `package.json`
@@ -3178,7 +3200,10 @@ These are cheap and catch most port-style regressions without a device.
          `resolveEntryPath` (`:58-66`) become JNI wrappers over
          `ResolveMainEntry` and `ResolveEntry`. `bootstrapApp`'s
          "Application entry point file not found" text and its
-         `./bootstrap` fallback stay in the wrapper.
+         `./bootstrap` fallback stay in the wrapper, whose error names the
+         last candidate tried (the `./bootstrap` resolution's
+         `attempted`). `ResolveMainEntry`'s `attempted` is the package.json
+         `main` it tried.
        - `ModuleInternal.cpp`: delete the `MODULE_CLASS`,
          `RESOLVE_PATH_METHOD_ID` and `GET_APPLICATION_FILES_PATH_METHOD_ID`
          lookups (`:91-100`, `:905-907`; `ModuleInternal.h:156-158`).
@@ -3194,11 +3219,14 @@ These are cheap and catch most port-style regressions without a device.
          and a bare name throws `ERR_WORKER_PATH` from the constructor.
          Delete the retry against the app root (`:1834-1842`):
          `ResolveEntry` retries from the app root itself.
-         `Module.resolveEntryPath`'s other callers (`Runtime.java:929`
-         with `bootstrapApp`'s path, `:936` with `RuntimeHelper.java:211`'s
-         `app/tns-java-classes.js`) pass absolute paths and are
-         unaffected; they move to `ResolveMainEntry` and an absolute
-         `ResolveEntry`.
+         `Module.resolveEntryPath`'s other callers: `Runtime.java:929`
+         with `bootstrapApp`'s path and `:936` with
+         `RuntimeHelper.java:211`'s `app/tns-java-classes.js` pass absolute
+         paths, which `ResolveEntry` now probes (they passed verbatim);
+         `createJSInstance` passes a `@JavaScriptImplementation`'s
+         `javaScriptFile`, a relative or bare name, which the Java wrapper
+         prefixes with `./` unless it starts with `./`, `../` or `~/`. The
+         wrapper keeps that prefix: `ResolveEntry` rejects a bare name.
        - The order changes: Android searched `tns-core-modules` first and
          read `app/tns_modules` in place of `app/node_modules`
          (`Module.java:134-160`, `:336-338`). No shared spec pins either
@@ -3295,13 +3323,16 @@ These are cheap and catch most port-style regressions without a device.
        `__requireOverride` is not read (Q18).
      - `RequireFunctionFor(context, dir, options)`: one native function per
        (canonical dir, policy, deadline, timeout behaviour, pump) per
-       isolate (Q24), `name` "require", `length` 1, not a constructor.
-       A directory below `virtualFileRoots` (`/app`) is under appRoot, as
-       in a `file:` URL: `ns-module.js` hands the binding a `file:` URL's
-       path, and iOS's legacy `import.meta.url` is `file:///app/…`.
-       `module.require === require` inside a module, and two modules in
-       one directory share it. `ns:module`'s binding `createRequire(baseDir,
-       pumping, deadlineSeconds, throwOnTimeout, pumpRunLoop)` returns it.
+       isolate (Q24) while anything holds it, `name` "require", `length`
+       1, not a constructor. `module.require === require` inside a module,
+       and two modules in one directory share it. `ns:module`'s binding
+       `createRequire(baseDir, pumping, deadlineSeconds, throwOnTimeout,
+       pumpRunLoop)` returns it for `FileUrlPathToPath(baseDir)`: a
+       directory below `virtualFileRoots` (`/app`) is under appRoot, as in
+       a `file:` URL, since `ns-module.js` hands the binding a `file:`
+       URL's path and iOS's legacy `import.meta.url` is `file:///app/…`.
+       A runtime calling `RequireFunctionFor` with such a path maps it
+       itself.
      - `RequireFile(context, path)`: import of a CommonJS file, through
        the same cache.
      - `RunMainEntry` runs a CommonJS entry itself (no `HoldBoot`);
@@ -3326,7 +3357,8 @@ These are cheap and catch most port-style regressions without a device.
        whose code throws leaves the cache. Import of a CommonJS file and
        a query-less import of a JSON file read the same entry, in either
        order (Q7); a query keeps its own value, as in Node.
-     - `invalidateModules` drops the entries of the paths it names (Q17);
+     - `invalidateModules` drops the entries of the paths it names, and
+       of a CommonJS file every import of it (Q17);
        `Quiesce` drops all of them, the require functions and
        `require.main`.
      - Builtins: `ns:`/`node:` names return `platform::BuiltinModule`'s
@@ -3487,9 +3519,74 @@ These are cheap and catch most port-style regressions without a device.
      detection cases, the top-level-await text included.
    - **Runtimes adopt:** nothing beyond 8.4; neither runtime has
      `require.resolve` or `require.main` today.
-   - **Open:** a `.js` file detected as an ES module is resolved again on
-     each require (its module is cached by the registry, its resolution
-     by the memo only).
+
+   **Built: 8.4–8.5 review round (2026-12-06).**
+   - **Invalidation:** `InvalidateModules` of a CommonJS file's key drops
+     its require cache entry and every registry key recorded for that
+     file (one per query), so no import keeps the old exports while
+     `require()` runs the file again.
+   - **Module-run hook (§4.8):** `LoaderConfig::moduleRunScope`, with
+     the name as a `const char*` (Android's `ModuleScope` takes one).
+     Android main opens `tns::instrumentation::Frame("LoadModule <path>")`
+     and `CrashBreadcrumbs::ModuleScope` in `ModuleInternal::LoadModule`
+     (`ModuleInternal.cpp:813-818`), once per CommonJS module; the
+     adoption branch dropped them, and implements the hook with the two
+     instead. ES modules had no scope; the core gives each evaluation root
+     one. iOS leaves it null.
+   - **Require functions** are held weakly: one stays the same function
+     while anything holds it, and entries whose function was collected are
+     pruned when the table doubles, so minting one per (directory,
+     options) stays bounded by the live ones.
+   - **Costs of a cached `require()`:** the Node-API up-call runs once
+     per bare name: a name it declined is never asked again (an addon
+     registering that name later is not found by it), and the order stays
+     builtin, addon, file (I25), whatever `require.resolve` remembered. A
+     `.js` detected as an ES module is remembered as one. A cached
+     `require()` makes no `Stat`, read or up-call and allocates nothing
+     (`RequireTest` pins the counts). A missing `node_modules` directory
+     costs one `Stat` instead of eight.
+   - **Entries:** `RunCommonJsEntry` runs a `.mjs` as an ES module, and a
+     JSON or addon entry throws "Cannot run <path> as an entry: it is not
+     a JavaScript module" (so does `RunMainEntry`). A worker entry may be
+     `~x`; `require('~')` is the app root as a directory only.
+   - **Directories:** a require function's directory is its canonical
+     path; only ns:module's `createRequire` maps a virtual root (a file:
+     URL's path) to the app root, so a real directory below a virtual
+     root keeps its own siblings.
+   - **A main entry that throws** stays `require.main` (`id` ".",
+     `loaded` false) and leaves the require cache, so a later entry sees it
+     as `require.main` and booting it again runs it again.
+   - **Watch:** each nested `require()` costs about 2 KB of native stack
+     (the review hit a RangeError at depth 487 on the test host's main
+     thread). Nothing obvious to trim; a deep chain on a worker's smaller
+     stack is the case to measure.
+   - **Behaviour changes for the release notes**, verified against the
+     runtimes' current code:
+     - Android parsed package.json with `org.json` (comments, trailing
+       commas, single quotes and unquoted keys accepted, a numeric `main`
+       coerced); the core's parser is strict JSON.
+     - iOS fell back to `index.js` silently when the app's package.json
+       did not parse; it now fails with `ERR_INVALID_PACKAGE_CONFIG`
+       ("Unable to locate main entry in <app>/package.json").
+     - iOS's Debug-only "***** JavaScript exception occurred *****"
+       banner is gone; a failed main entry logs "Fatal: the main module
+       failed to run".
+     - Errors rethrown from `require()` carry no `fullMessage` on Android
+       (only `NativeScriptException::ReThrowToV8` attached it).
+     - Worker `onerror`: a throwing entry's text is unchanged (minus
+       `fullMessage`); iOS's missing entry was "Worker script does not
+       exist: <path>" and is now "Cannot find module '<spec>' (tried
+       <path>)"; Android's missing entry throws from the constructor; a
+       bare name throws `ERR_WORKER_PATH`.
+     - A package.json `main` starting with `/` is a device path; both
+       runtimes resolved it inside the package.
+     - Android's worker global `require` resolved from the calling
+       module's directory; it is bound to the app root, as on iOS.
+     - Unchanged, for the record: a script-style CommonJS main entry
+       never waited for its timers, and still does not.
+   - **Android adoption:** `appRootAliases` (`Runtime.java:915`) must keep
+     pairing `/data/user/0/<pkg>` with `/data/data/<pkg>`: the require
+     cache now keys through it, where `getCanonicalPath` folded the two.
 
 Follow-on, on the same foundation, from the infrastructure report's ranking,
 easiest first:
