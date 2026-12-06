@@ -1,0 +1,445 @@
+// import(), static import and JSON modules against real V8, under the
+// default configuration and under the iOS and Android configurations.
+//
+// Usage: ModuleImportTest [default|ios|android|all] [-v]
+#include <v8.h>
+
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <thread>
+
+#include "FakePlatform.h"
+#include "V8Host.h"
+#include "ns/V8Helpers.h"
+#include "ns/http/ModuleTransport.h"
+#include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
+#include "ns/loader/ModuleRegistry.h"
+
+using namespace nativescript::common;
+using v8host::Clock;
+using v8host::HostRuntime;
+
+namespace {
+
+struct Mode {
+  const char* name;
+  std::string root;
+  // How a file under the app root appears in a JSON parse error.
+  std::string jsonUrlPrefix;
+};
+
+HostRuntime* g_rt = nullptr;
+Mode g_mode;
+bool g_verbose = false;
+
+std::string Run(const std::string& code) {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  v8::Context::Scope contextScope(context);
+  v8::TryCatch tryCatch(isolate);
+  const std::string origin = loader::ModuleOrigin(
+      g_mode.root + "/entry.js", "", loader::LoaderConfigFor(isolate));
+  v8::ScriptOrigin scriptOrigin(ToV8String(isolate, origin));
+  v8::Local<v8::Script> script;
+  if (!v8::Script::Compile(context, ToV8String(isolate, code), &scriptOrigin)
+           .ToLocal(&script)) {
+    return "COMPILE FAIL " + ToString(isolate, tryCatch.Exception());
+  }
+  v8::Local<v8::Value> result;
+  if (!script->Run(context).ToLocal(&result)) {
+    return "THROW " + ToString(isolate, tryCatch.Exception());
+  }
+  return ToString(isolate, result);
+}
+
+void Pump(int ms) {
+  const auto until = Clock::now() + std::chrono::milliseconds(ms);
+  while (Clock::now() < until) {
+    g_rt->loop->Turn();
+    g_rt->isolate->PerformMicrotaskCheckpoint();
+    if (Run("globalThis.__done === true") == "true") {
+      return;
+    }
+    g_rt->loop->WaitForWork(1);
+  }
+}
+
+// Awaits `expr` in an async function and reports "OK <value>" or
+// "REJECT <constructor name>: <message>".
+std::string Settle(const std::string& expr, int ms = 2000) {
+  Run("globalThis.__done = false; globalThis.__out = 'PENDING';");
+  Run("(async () => { try { const r = await (" + expr +
+      "); __out = 'OK ' + (typeof r === 'string' ? r : JSON.stringify(r)); }"
+      " catch (e) { __out = 'REJECT ' + (e && e.constructor &&"
+      " e.constructor.name) + ': ' + (e && e.message); }"
+      " finally { __done = true; } })(); 0");
+  Pump(ms);
+  return Run("__out");
+}
+
+std::string Expand(std::string text) {
+  for (const auto& [from, to] :
+       {std::pair<std::string, std::string>{"{json}", g_mode.jsonUrlPrefix},
+        {"{root}", g_mode.root}}) {
+    for (size_t at = text.find(from); at != std::string::npos;
+         at = text.find(from, at + to.size())) {
+      text.replace(at, from.size(), to);
+    }
+  }
+  return text;
+}
+
+void Expect(const char* name, const std::string& expr,
+            const std::string& expected) {
+  const std::string actual = Settle(expr);
+  const std::string want = Expand(expected);
+  if (g_verbose) {
+    std::printf("[%s] %-48s %s\n", g_mode.name, name, actual.c_str());
+  }
+  if (actual != want) {
+    std::fprintf(stderr, "[%s] %s\n  expected: %s\n  actual:   %s\n",
+                 g_mode.name, name, want.c_str(), actual.c_str());
+    V8HOST_CHECK(false, name);
+  }
+}
+
+// Microtask turns from import(spec) to its settlement.
+std::string Ticks(const char* spec) {
+  return Settle(
+      std::string("(() => { let n = 0; let stop = false;"
+                  " const spin = () => { if (!stop && n < 100000) { n++;"
+                  " Promise.resolve().then(spin); } };"
+                  " Promise.resolve().then(spin); return import(") +
+      spec + ").then(() => { stop = true; return n; }); })()");
+}
+
+void ExpectSameTicks(const char* name, const char* a, const char* b) {
+  const std::string ta = Ticks(a);
+  const std::string tb = Ticks(b);
+  if (ta != tb || ta.rfind("OK ", 0) != 0) {
+    std::fprintf(stderr, "[%s] %s: %s took %s, %s took %s\n", g_mode.name, name,
+                 a, ta.c_str(), b, tb.c_str());
+    V8HOST_CHECK(false, name);
+  }
+}
+
+void WriteFiles() {
+  auto file = [](const char* path, const char* text) {
+    fake_platform::SetFile(g_mode.root + path, text, "1");
+  };
+  file("/good.json", "{\"a\": 1, \"b\": [true, null]}");
+  file("/comma.json", "{\"a\": 1,}");
+  file("/comment.json", "// c\n{\"a\": 1}");
+  file("/inject.json", "{\"a\":1};globalThis.pwned=1");
+  file("/empty.json", "");
+  file("/proto.json", "{\"__proto__\": {\"x\": 1}}");
+  file("/bom.json", "\xEF\xBB\xBF[1,2]");
+  file("/arr.json", "[1,2]");
+  file("/arr-inject.json", "[1];globalThis.pwned2=1");
+  file("/static-good.mjs", "import d from './good.json'; export default d.a;");
+  file("/static-bad.mjs", "import d from './comma.json'; export default d;");
+  file("/static-arr.mjs", "import d from './arr.json'; export default d;");
+  file("/static-arr-inject.mjs",
+       "import d from './arr-inject.json'; export default d;");
+  file("/esm-default.mjs", "export default {\"a\": 1};");
+  file("/tla.mjs", "await null; export const v = 7;");
+  file("/tla-reject.mjs",
+       "await Promise.reject(new TypeError('boom')); export const v = 1;");
+  file("/throws.mjs", "throw new RangeError('eval boom');");
+  file("/linkfail.mjs",
+       "import { nope } from './good2.mjs'; export default nope;");
+  file("/good2.mjs", "export const yes = 1;");
+  file("/syntax.mjs", "export default (;");
+  file("/empty-static.mjs", "import x from ''; export default x;");
+  file("/builtin.mjs",
+       "import { builtin } from 'ns:test'; export default builtin;");
+  file("/badbuiltin.mjs", "import x from 'ns:nope'; export default x;");
+}
+
+void ServeHttp() {
+  http::HttpLoaderConfig config;
+  config.isDebug = true;
+  config.allowRemoteModules = true;
+  fake_platform::SetConfig(config);
+  fake_platform::Transport().SetResponder([](const http::AttemptRequest& r) {
+    const std::string path = r.url.substr(r.url.find('/', 8));
+    auto ok = [&](const char* type, const char* body) {
+      http::AttemptOutcome outcome = fake_platform::Ok(r.url, body);
+      outcome.contentType = type;
+      return outcome;
+    };
+    if (path == "/good.json" || path == "/c.json" || path == "/t.json") {
+      return ok("application/json", "{\"a\": 1}");
+    }
+    if (path == "/bad.json") {
+      return ok("application/json", "{\"a\": 1,}");
+    }
+    if (path == "/imports-bad.mjs") {
+      return ok("text/javascript",
+                "import d from './bad.json'; export default d;");
+    }
+    if (path == "/tla.mjs") {
+      return ok("text/javascript", "await null; export const v = 7;");
+    }
+    if (path == "/tla-reject.mjs") {
+      return ok("text/javascript",
+                "await Promise.reject(new TypeError('boom'));"
+                " export const v = 1;");
+    }
+    if (path == "/throws.mjs") {
+      return ok("text/javascript", "throw new RangeError('eval boom');");
+    }
+    if (path == "/linkfail.mjs") {
+      return ok("text/javascript",
+                "import { nope } from './good2.mjs'; export default nope;");
+    }
+    if (path == "/good2.mjs") {
+      return ok("text/javascript", "export const yes = 1;");
+    }
+    if (path == "/syntax.mjs") {
+      return ok("text/javascript", "export default (;");
+    }
+    if (path == "/slow.mjs") {
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      return ok("text/javascript", "export const v = 1;");
+    }
+    if (path == "/t.mjs") {
+      return ok("text/javascript", "export default {\"a\": 1};");
+    }
+    http::AttemptOutcome outcome;
+    outcome.arrived = true;
+    outcome.status = 404;
+    outcome.finalUrl = r.url;
+    return outcome;
+  });
+}
+
+void FileAndJsonCases() {
+  Expect("json", "import('./good.json').then(m => m.default)",
+         "OK {\"a\":1,\"b\":[true,null]}");
+  Expect("json twice has one namespace",
+         "Promise.all([import('./good.json'), import('./good.json')])"
+         ".then(([a, b]) => a === b)",
+         "OK true");
+  Expect("json trailing comma", "import('./comma.json')",
+         "REJECT SyntaxError: {json}comma.json: Expected double-quoted "
+         "property name in JSON at position 8 (line 1 column 9)");
+  Expect("json comment", "import('./comment.json')",
+         "REJECT SyntaxError: {json}comment.json: Unexpected token '/', "
+         "\"// c\n{\"a\": 1}\" is not valid JSON");
+  Expect("json is never evaluated as JS",
+         "import('./inject.json').then(m => String(globalThis.pwned))",
+         "REJECT SyntaxError: {json}inject.json: Unexpected non-whitespace "
+         "character after JSON at position 7 (line 1 column 8)");
+  Expect("json injection did not run",
+         "Promise.resolve(String(globalThis.pwned))", "OK undefined");
+  Expect("json empty", "import('./empty.json')",
+         "REJECT SyntaxError: {json}empty.json: Unexpected end of JSON input");
+  Expect("json __proto__ is an own key",
+         "import('./proto.json').then(m => [Object.getPrototypeOf(m.default)"
+         " === Object.prototype, Object.keys(m.default)])",
+         "OK [true,[\"__proto__\"]]");
+  Expect("json BOM", "import('./bom.json').then(m => m.default)", "OK [1,2]");
+  Expect("json failure is retried", "import('./comma.json')",
+         "REJECT SyntaxError: {json}comma.json: Expected double-quoted "
+         "property name in JSON at position 8 (line 1 column 9)");
+  Expect("json namespace keys",
+         "import('./good.json').then(m => Object.keys(m))", "OK [\"default\"]");
+  Expect("static json", "import('./static-good.mjs').then(m => m.default)",
+         "OK 1");
+  Expect("static json bad", "import('./static-bad.mjs')",
+         "REJECT Error: Failed to instantiate module: ./static-bad.mjs — "
+         "SyntaxError: {json}comma.json: Expected double-quoted property name "
+         "in JSON at position 8 (line 1 column 9)");
+  Expect("static json array", "import('./static-arr.mjs').then(m => m.default)",
+         "OK [1,2]");
+  Expect("static json array injection", "import('./static-arr-inject.mjs')",
+         "REJECT Error: Failed to instantiate module: ./static-arr-inject.mjs "
+         "— SyntaxError: {json}arr-inject.json: Unexpected non-whitespace "
+         "character after JSON at position 3 (line 1 column 4)");
+  Expect("static json injection did not run",
+         "Promise.resolve(String(globalThis.pwned2))", "OK undefined");
+
+  Expect("top-level await", "import('./tla.mjs').then(m => m.v)", "OK 7");
+  Expect("top-level await rejects", "import('./tla-reject.mjs')",
+         "REJECT TypeError: boom");
+  Expect("evaluation throws", "import('./throws.mjs')",
+         "REJECT RangeError: eval boom");
+  Expect("link failure", "import('./linkfail.mjs')",
+         "REJECT Error: Failed to instantiate module: ./linkfail.mjs — "
+         "SyntaxError: The requested module './good2.mjs' does not provide an "
+         "export named 'nope'");
+  Expect("syntax error", "import('./syntax.mjs')",
+         "REJECT SyntaxError: Unexpected token ';'");
+  Expect("missing", "import('./missing.mjs')",
+         "REJECT Error: Cannot find module './missing.mjs' (tried "
+         "{root}/missing.mjs)");
+  Expect("empty specifier", "import('')",
+         "REJECT Error: Cannot find module '' (tried )");
+  Expect("static empty specifier", "import('./empty-static.mjs')",
+         "REJECT Error: Failed to instantiate module: ./empty-static.mjs");
+  Expect("NUL in specifier", "import('./a\\u0000b')",
+         "REJECT Error: Cannot resolve module specifier \"./a\\u0000b\": a "
+         "module specifier must not contain U+0000");
+
+  Expect("builtin", "import('ns:test').then(m => m.builtin)", "OK 42");
+  Expect("unknown builtin", "import('ns:nope')",
+         "REJECT Error: No such built-in module: ns:nope");
+  Expect("static builtin", "import('./builtin.mjs').then(m => m.default)",
+         "OK 42");
+  Expect("static unknown builtin", "import('./badbuiltin.mjs')",
+         "REJECT Error: Failed to instantiate module: ./badbuiltin.mjs — "
+         "Error: No such built-in module: ns:nope");
+
+  ExpectSameTicks("first JSON import takes as long as a module",
+                  "'./good.json?t1'", "'./esm-default.mjs?t1'");
+  ExpectSameTicks("cached JSON import takes as long as a module",
+                  "'./good.json?t1'", "'./esm-default.mjs?t1'");
+}
+
+void HttpCases() {
+  Expect("http json", "import('http://h.test/good.json').then(m => m.default)",
+         "OK {\"a\":1}");
+  Expect("http json bad root", "import('http://h.test/bad.json')",
+         "REJECT Error: JSON module failed to compile: http://h.test/bad.json "
+         "— Uncaught SyntaxError: http://h.test/bad.json: Expected "
+         "double-quoted property name in JSON at position 8 (line 1 column 9)");
+  Expect("http json bad static", "import('http://h.test/imports-bad.mjs')",
+         "REJECT Error: Instantiation failed (http-loader): "
+         "http://h.test/imports-bad.mjs — Uncaught SyntaxError: "
+         "http://h.test/bad.json: Expected double-quoted property name in "
+         "JSON at position 8 (line 1 column 9)");
+  Expect("http json coalesces",
+         "Promise.all([import('http://h.test/c.json'),"
+         " import('http://h.test/c.json')]).then(([a, b]) => a === b)",
+         "OK true");
+  Expect("http 404", "import('http://h.test/missing.mjs')",
+         "REJECT Error: HTTP import failed: http://h.test/missing.mjs "
+         "(status=404)");
+  Expect("http top-level await",
+         "import('http://h.test/tla.mjs').then(m => m.v)", "OK 7");
+  Expect("http top-level await rejects",
+         "import('http://h.test/tla-reject.mjs')", "REJECT TypeError: boom");
+  Expect("http evaluation throws", "import('http://h.test/throws.mjs')",
+         "REJECT RangeError: eval boom");
+  Expect("http link failure", "import('http://h.test/linkfail.mjs')",
+         "REJECT Error: Instantiation failed (http-loader): "
+         "http://h.test/linkfail.mjs — Uncaught SyntaxError: The requested "
+         "module './good2.mjs' does not provide an export named 'nope'");
+  Expect("http syntax error", "import('http://h.test/syntax.mjs')",
+         "REJECT Error: HTTP import compile failed: http://h.test/syntax.mjs "
+         "— Uncaught SyntaxError: Unexpected token ';' (line 1:16)");
+  Expect("http cached", "import('http://h.test/tla.mjs').then(m => m.v)",
+         "OK 7");
+  ExpectSameTicks("cached http JSON import takes as long as a module",
+                  "'http://h.test/t.json'", "'http://h.test/t.mjs'");
+
+  Run("globalThis.__done = false; globalThis.__out = 'PENDING';"
+      " import('http://h.test/slow.mjs').then(() => { __out = 'OK'; },"
+      " e => { __out = 'REJECT ' + e.constructor.name + ': ' + e.message; })"
+      ".finally(() => { __done = true; });");
+  {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::HandleScope handleScope(isolate);
+    v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+    v8::Context::Scope contextScope(context);
+    loader::InvalidateModules(isolate, context, {"http://h.test/slow.mjs"});
+  }
+  Pump(2000);
+  const std::string invalidated = Run("__out");
+  V8HOST_CHECK(invalidated ==
+                   "REJECT Error: Module invalidated during dev reload: "
+                   "http://h.test/slow.mjs",
+               "an import in flight rejects when its module is invalidated");
+  Expect("http import after invalidation",
+         "import('http://h.test/slow.mjs').then(m => m.v)", "OK 1");
+}
+
+void BlobCases() {
+  Expect("blob without URL", "import('blob:nativescript/abc')",
+         "REJECT Error: URL constructor not available");
+  Run("globalThis.URL = function URL() {};"
+      " URL.InternalAccessor = { getData(u) {"
+      " const texts = { 'blob:nativescript/ok': \"export const name = 'blob'\","
+      " 'blob:nativescript/syntax': 'export default (;',"
+      " 'blob:nativescript/tla':"
+      " 'await Promise.reject(new TypeError(\\'blob boom\\'));',"
+      " 'blob:nativescript/json': '{\"a\":1}' };"
+      " return u in texts ? { blob: { text() {"
+      " return Promise.resolve(texts[u]); } } } : undefined; } };");
+  Expect("blob", "import('blob:nativescript/ok').then(m => m.name)", "OK blob");
+  Expect("blob with fragment",
+         "import('blob:nativescript/ok#f').then(m => m.name)", "OK blob");
+  Expect("blob coalesces",
+         "Promise.all([import('blob:nativescript/ok'),"
+         " import('blob:nativescript/ok')]).then(([a, b]) => a === b)",
+         "OK true");
+  Expect("blob not found", "import('blob:nativescript/zzz')",
+         "REJECT Error: Blob not found: blob:nativescript/zzz");
+  Expect("blob of another origin", "import('blob:other/zzz')",
+         "REJECT Error: Blob not found: blob:other/zzz");
+  Expect("blob syntax error", "import('blob:nativescript/syntax')",
+         "REJECT Error: Failed to compile blob module: Uncaught SyntaxError: "
+         "Unexpected token ';' (line 1:16)");
+  Expect("blob top-level await rejects", "import('blob:nativescript/tla')",
+         "REJECT TypeError: blob boom");
+  Expect("blob JSON text is JS", "import('blob:nativescript/json')",
+         "REJECT Error: Failed to compile blob module: Uncaught SyntaxError: "
+         "Unexpected token ':' (line 1:4)");
+}
+
+void RunMode(const Mode& mode) {
+  g_mode = mode;
+  LoaderConfig& config = fake_platform::MutableLoaderConfig();
+  config = LoaderConfig();
+  config.appRoot = mode.root;
+  if (std::string(mode.name) == "ios") {
+    config.virtualFileRoots = {"/app"};
+    config.appRootOrigin = "file:///app";
+    config.legacyOrigins = true;
+    config.reportedPathPrefix = "/base";
+  } else if (std::string(mode.name) == "android") {
+    config.appRootOrigin = "file://" + mode.root;
+    config.legacyOrigins = true;
+    config.virtualFileRoots = {"/app", "/android_asset/app"};
+  } else {
+    config.virtualFileRoots = {"/app"};
+  }
+  WriteFiles();
+  std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+  g_rt = rt.get();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    FileAndJsonCases();
+    HttpCases();
+    BlobCases();
+  }
+  g_rt = nullptr;
+  v8host::DestroyRuntime(std::move(rt));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  const std::string which = argc > 1 ? argv[1] : "all";
+  g_verbose = argc > 2 && std::string(argv[2]) == "-v";
+  v8host::InitializeV8("");
+  ServeHttp();
+  const Mode modes[] = {
+      {"default", "/app", "app:///"},
+      {"ios", "/base/app", "file:///app/"},
+      {"android", "/data/user/0/pkg/files/app",
+       "file:///data/user/0/pkg/files/app/"},
+  };
+  for (const Mode& mode : modes) {
+    if (which == "all" || which == mode.name) {
+      RunMode(mode);
+    }
+  }
+  return v8host::Finish();
+}
