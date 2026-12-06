@@ -48,10 +48,8 @@ RequireResolution ResolveRequireFor(v8::Isolate* isolate,
 // kInvalidEntryPath.
 JsError RequireError(v8::Isolate* isolate, const RequireResolution& resolution);
 
-// Adds to `context`'s global object:
-// - `require`: RequireFunctionFor(appRoot, Require(kSyncStrict));
-// - `__nativeRequire(id, dir)`: require() of `id` from the absolute
-//   directory `dir`, under Require(kSyncStrict).
+// Adds `require` to `context`'s global object:
+// RequireFunctionFor(appRoot, Require(kSyncStrict)).
 void InstallCommonJs(v8::Local<v8::Context> context);
 
 // The require function of a module in `dir` whose ES modules load under

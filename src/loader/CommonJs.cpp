@@ -666,20 +666,6 @@ void MainGetter(v8::Local<v8::Name>,
   info.GetReturnValue().Set(state->mainModule.Get(isolate));
 }
 
-void NativeRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-  v8::Isolate* isolate = info.GetIsolate();
-  v8::HandleScope scope(isolate);
-  v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  const std::string specifier =
-      StringArgument(isolate, "id", Argument(info, 0));
-  const std::string dir = StringArgument(isolate, "dir", Argument(info, 1));
-  ModuleLoaderState& state = OpenState(isolate);
-  const std::shared_ptr<const LoaderConfig> config = state.config;
-  info.GetReturnValue().Set(RequireFrom(
-      context, specifier, AbsoluteDir(dir, *config),
-      ModuleEvaluationOptions::Require(ModuleEvaluationPolicy::kSyncStrict)));
-}
-
 v8::Local<v8::Function> NewFunction(v8::Local<v8::Context> context,
                                     v8::FunctionCallback callback,
                                     v8::Local<v8::Value> data, int length,
@@ -756,9 +742,6 @@ void InstallCommonJs(v8::Local<v8::Context> context) {
            RequireFunctionFor(context, config->appRoot,
                               ModuleEvaluationOptions::Require(
                                   ModuleEvaluationPolicy::kSyncStrict)));
-  SetValue(context, global, "__nativeRequire",
-           NewFunction(context, GuardedCallback<NativeRequireCallback>,
-                       v8::Local<v8::Value>(), 2, "__nativeRequire"));
 }
 
 v8::Local<v8::Function> RequireFunctionFor(

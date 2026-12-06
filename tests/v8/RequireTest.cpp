@@ -1,7 +1,7 @@
 // require() in the core (ns/loader/CommonJs.h) against real V8: the require
 // cache and module objects, JSON shared with import, builtins and native
 // addons, require(esm) and its detection, require.resolve and require.main,
-// createRequire, __nativeRequire, invalidation and teardown.
+// createRequire, invalidation and teardown.
 //
 // Usage: RequireTest [-v]
 #include <v8.h>
@@ -423,18 +423,10 @@ void TestCreateRequire() {
            "Received 'app'");
   ExpectEq("no base", Run("__ns.createRequire(1)"),
            "THROW TypeError: createRequire expects a base directory string");
-  ExpectEq("__nativeRequire",
-           Run("[__nativeRequire('./x', '/other'), __nativeRequire('pkg', "
-               "'/app/sub'),"
-               " __nativeRequire.name, __nativeRequire.length]"),
-           "[\"other\",\"pkg\",\"__nativeRequire\",2]");
-  ExpectEq("__nativeRequire without a directory", Run("__nativeRequire('./x')"),
-           "THROW TypeError: The \"dir\" argument must be of type string. "
-           "Received undefined [ERR_INVALID_ARG_TYPE]");
-  ExpectEq("__nativeRequire with a relative directory",
-           Run("__nativeRequire('./x', 'other')"),
-           "THROW TypeError: The \"dir\" argument must be an absolute path. "
-           "Received 'other'");
+  ExpectEq("a base outside the app root",
+           Run("__ns.createRequire('/other/')('./x')"), "\"other\"");
+  ExpectEq("no __nativeRequire", Run("typeof __nativeRequire"),
+           "\"undefined\"");
 }
 
 std::string Boot(const std::string& path) {
