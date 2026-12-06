@@ -126,6 +126,9 @@ struct FileModuleJob {
   std::vector<std::shared_ptr<AsyncGraphLoad>> waiters;
   // The result has been registered or dropped.
   bool finalized = false;
+  // Its completion ran without a main context and left the result here: a
+  // walk that reaches the key finalizes it instead of waiting.
+  bool delivered = false;
   // Removed from the registry while loading: the result is dropped.
   bool superseded = false;
 };

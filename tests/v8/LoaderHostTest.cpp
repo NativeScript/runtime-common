@@ -677,6 +677,51 @@ void ScenarioOffHomeThread() {
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
 }
 
+// S9: file jobs land while the runtime has no main context: the walks waiting
+// on them still complete, and the resolver finalizes what they left.
+void ScenarioNoMainContext() {
+  const GraphSpec files = InstallFileGraph("/app/s9/", 30, 91, 0.8);
+  std::unique_ptr<HostRuntime> rt = NewRuntime();
+  {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    v8::HandleScope handleScope(rt->isolate);
+    v8::Local<v8::Context> context = rt->context.Get(rt->isolate);
+    v8::Context::Scope contextScope(context);
+    v8host::mainContextEmpty = true;
+    auto done = std::make_shared<int>(0);
+    loader::StartModuleGraphLoad(
+        rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
+        std::nullopt, [done](bool, const std::string&, v8::Local<v8::Context>) {
+          (*done)++;
+        });
+    const auto until = Clock::now() + std::chrono::seconds(10);
+    while (*done == 0 && Clock::now() < until) {
+      rt->loop->Turn();
+      rt->loop->WaitForWork(1);
+    }
+    v8host::mainContextEmpty = false;
+    V8HOST_CHECK(*done == 1, "S9 the walk completed without a main context");
+    // A later walk over the same modules finds the results left with their
+    // jobs.
+    loader::StartModuleGraphLoad(
+        rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
+        std::nullopt, [done](bool, const std::string&, v8::Local<v8::Context>) {
+          (*done)++;
+        });
+    const auto until2 = Clock::now() + std::chrono::seconds(10);
+    while (*done == 1 && Clock::now() < until2) {
+      rt->loop->Turn();
+      rt->loop->WaitForWork(1);
+    }
+    V8HOST_CHECK(*done == 2, "S9 a later walk completed");
+    V8HOST_CHECK(InstantiateAndEvaluate(rt->isolate, context, files.paths[0]),
+                 "S9 evaluated");
+  }
+  DestroyRuntime(std::move(rt));
+  std::printf("S9: done\n");
+}
+
 // S11: background compiles under a small heap, with an isolate thread that
 // does not pump: a compile that needs a GC parks until the drain serves it.
 void ScenarioGcDuringDrain(int rounds) {
@@ -815,6 +860,7 @@ int main(int argc, char** argv) {
   if (Selected(which, "s7", true)) ScenarioResolverRace();
   if (Selected(which, "s8", true)) ScenarioReplacedLoop();
   if (Selected(which, "s8-child", false)) ScenarioReplacedLoopChild();
+  if (Selected(which, "s9", true)) ScenarioNoMainContext();
   if (Selected(which, "s13", true)) ScenarioOffHomeThread();
   if (Selected(which, "s11", false)) ScenarioGcDuringDrain(stressRounds);
   if (Selected(which, "s12", true)) ScenarioTerminateWhileParked();

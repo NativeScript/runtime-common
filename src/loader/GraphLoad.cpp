@@ -875,13 +875,14 @@ void OnFileModuleJobCompleted(const std::shared_ptr<FileModuleJob>& job) {
   if (state == nullptr) {
     return;
   }
+  // Without a main context the result stays with the job, for the resolver's
+  // FinalizeFinishedFileModule; the walks still go on in their own contexts.
   v8::Local<v8::Context> context = platform::MainContext(isolate);
-  if (context.IsEmpty()) {
-    return;
-  }
-  {
+  if (!context.IsEmpty()) {
     v8::Context::Scope contextScope(context);
     FinalizeFileModuleJob(isolate, context, *state, *job);
+  } else {
+    job->delivered = true;
   }
   std::vector<std::shared_ptr<AsyncGraphLoad>> waiters =
       std::move(job->waiters);
@@ -956,9 +957,21 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
     }
     // A job is not waited for off the home thread either: the inline compile
     // registers first, and the job's finalize then defers to it.
+    v8::Local<v8::Context> context = WalkContext(isolate, graph, *load);
     std::shared_ptr<FileModuleJob> job;
-    if (CanWaitForFileJobs(graph)) {
-      auto jobIt = graph.fileJobs.find(key);
+    auto jobIt = graph.fileJobs.find(key);
+    if (jobIt != graph.fileJobs.end() && jobIt->second->delivered) {
+      if (!context.IsEmpty()) {
+        const std::shared_ptr<FileModuleJob> delivered = jobIt->second;
+        FinalizeFileModuleJob(isolate, context, state, *delivered);
+        v8::Local<v8::Module> mod = LiveRegistered(isolate, key);
+        if (!mod.IsEmpty()) {
+          load->compiledCount++;
+          WalkModuleRequests(load, state, mod, key);
+          return;
+        }
+      }
+    } else if (CanWaitForFileJobs(graph)) {
       job = jobIt != graph.fileJobs.end()
                 ? jobIt->second
                 : DispatchFileModuleJob(isolate, graph, resolution);
@@ -968,7 +981,6 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
       job->waiters.push_back(load);
       return;
     }
-    v8::Local<v8::Context> context = WalkContext(isolate, graph, *load);
     if (!context.IsEmpty()) {
       CompileLocalModule(load, state, context, resolution);
     }
