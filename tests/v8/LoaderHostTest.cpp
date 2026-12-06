@@ -3,8 +3,9 @@
 // parking, invalidation, termination, and teardown of runtimes mid-walk on
 // several threads sharing the compile pool.
 //
-// Usage: LoaderHostTest [scenario|all] [stress threads] [stress rounds]
+// Usage: LoaderHostTest [scenario,...|all] [stress threads] [stress rounds]
 //                       [V8 flags] [code cache dir]
+// "all" leaves out s11.
 #include <v8.h>
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -684,6 +686,23 @@ void ScenarioTerminateWhileParked() {
               loader::HasPendingGraphWork() ? 1 : 0);
 }
 
+bool Selected(const std::string& which, std::string_view scenario, bool inAll) {
+  if (which == "all") {
+    return inAll;
+  }
+  std::string_view rest = which;
+  for (;;) {
+    const size_t comma = rest.find(',');
+    if (rest.substr(0, comma) == scenario) {
+      return true;
+    }
+    if (comma == std::string_view::npos) {
+      return false;
+    }
+    rest.remove_prefix(comma + 1);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -704,15 +723,15 @@ int main(int argc, char** argv) {
   fake_platform::SetConfig(httpConfig);
   InstallHttpResponder();
 
-  if (which == "all" || which == "s1") ScenarioSyncFileGraph();
-  if (which == "all" || which == "s3") ScenarioSyncHttpGraph();
-  if (which == "all" || which == "s5") ScenarioParkedWalk();
-  if (which == "all" || which == "s6") ScenarioSupersede();
-  if (which == "all" || which == "s7") ScenarioResolverRace();
-  if (which == "s11") ScenarioGcDuringDrain(stressRounds);
-  if (which == "all" || which == "s12") ScenarioTerminateWhileParked();
-  if (which == "all" || which == "s4") ScenarioTerminateDuringPump();
-  if (which == "all" || which == "s2") {
+  if (Selected(which, "s1", true)) ScenarioSyncFileGraph();
+  if (Selected(which, "s3", true)) ScenarioSyncHttpGraph();
+  if (Selected(which, "s5", true)) ScenarioParkedWalk();
+  if (Selected(which, "s6", true)) ScenarioSupersede();
+  if (Selected(which, "s7", true)) ScenarioResolverRace();
+  if (Selected(which, "s11", false)) ScenarioGcDuringDrain(stressRounds);
+  if (Selected(which, "s12", true)) ScenarioTerminateWhileParked();
+  if (Selected(which, "s4", true)) ScenarioTerminateDuringPump();
+  if (Selected(which, "s2", true)) {
     ScenarioTeardownStress(stressThreads, stressRounds);
   }
 

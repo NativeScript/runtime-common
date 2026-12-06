@@ -184,5 +184,11 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             target_compile_options(${test} PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
             add_test(NAME ${test} COMMAND ${test})
         endforeach ()
+        # Teardown with the loop stopped before loader::Quiesce, under a heap
+        # small enough that background compiles wait on the isolate for GCs.
+        add_test(NAME LoaderHostTestShutdownFirst
+                COMMAND LoaderHostTest s11,s2 3 4 "--jitless --no-lazy --max-old-space-size=9")
+        set_tests_properties(LoaderHostTestShutdownFirst PROPERTIES
+                ENVIRONMENT HOST_SHUTDOWN_FIRST=1 TIMEOUT 120)
     endif ()
 endif ()

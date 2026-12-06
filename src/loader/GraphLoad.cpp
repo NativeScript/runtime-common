@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_set>
 #include <utility>
@@ -64,6 +65,10 @@ constexpr size_t kOffThreadCompileThresholdBytes = 32 * 1024;
 // the hop costs the walk more latency than the isolate's thread saves.
 constexpr size_t kOffThreadCacheConsumeThresholdBytes = 256 * 1024;
 constexpr double kDefaultPumpedTimeoutSeconds = 60.0;
+// How long Quiesce waits for background compiles once the loop that would
+// serve their GC requests has stopped.
+constexpr std::chrono::seconds kUnservedDrainLimit{10};
+constexpr std::chrono::milliseconds kUnservedCollectionInterval{100};
 
 std::atomic<int> g_walksInFlight{0};
 
@@ -1343,12 +1348,41 @@ void QuiesceGraphLoads(v8::Isolate* isolate, ModuleLoaderState& state) {
     v8::Isolate::DisallowJavascriptExecutionScope noJs(
         isolate,
         v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
-    const bool waited = liveness->CloseAndDrain([liveness, &loop] {
-      CompilePool::Shared().Discard(liveness);
-      if (loop != nullptr) {
-        loop->RunNestableV8Tasks();
-      }
-    });
+    std::optional<Clock::time_point> unservedSince;
+    Clock::time_point lastCollection;
+    const bool waited = liveness->CloseAndDrain(
+        [isolate, liveness, &loop, &unservedSince, &lastCollection] {
+          CompilePool::Shared().Discard(liveness);
+          if (loop != nullptr && !loop->IsStopped()) {
+            loop->RunNestableV8Tasks();
+            return;
+          }
+          // A stopped loop runs no V8 task, and a background compile may be
+          // waiting for the GC that V8 posted to it: any full GC on this
+          // thread releases it.
+          const Clock::time_point now = Clock::now();
+          if (!unservedSince) {
+            unservedSince = now;
+            Logf(
+                "NativeScript: loader::Quiesce ran after the event loop "
+                "stopped; collecting garbage on this thread for the "
+                "background compiles it waits for. Quiesce before the loop "
+                "shuts down.");
+          }
+          // Spaced out: a full GC every round would starve the compile it
+          // waits for.
+          if (now - lastCollection >= kUnservedCollectionInterval) {
+            isolate->LowMemoryNotification();
+            lastCollection = Clock::now();
+          }
+          if (now - *unservedSince > kUnservedDrainLimit) {
+            Logf(
+                "NativeScript: loader::Quiesce gave up after %.0f s waiting "
+                "for background compiles with the event loop stopped",
+                std::chrono::duration<double>(kUnservedDrainLimit).count());
+            std::abort();
+          }
+        });
     if (waited) {
       g_counters.teardownWaits.fetch_add(1, std::memory_order_relaxed);
     }

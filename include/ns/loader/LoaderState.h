@@ -42,6 +42,10 @@ const LoaderConfig& LoaderConfigFor(v8::Isolate* isolate);
 // (LivenessFor), and waits for every compile-pool section of this isolate to
 // end, running only nestable V8 tasks meanwhile, with microtasks suppressed
 // and JavaScript disallowed. Idempotent.
+//
+// Called after the loop stopped, it collects garbage on this thread instead
+// of running V8 tasks, logs once, and aborts when the sections still have not
+// ended after 10 s.
 void Quiesce(v8::Isolate* isolate);
 
 // Whether Quiesce ran: work that would outlive the call must not start.
