@@ -486,6 +486,19 @@ void TestCreateRequire() {
   ExpectEq("createRequire through a virtual root",
            Run("__ns.createRequire('/virtual/sub') === require('./sub/twin')"),
            "true");
+  ExpectEq("createRequire of an app: URL names its file's directory",
+           Run("__ns.createRequire('app:///sub/twin.js?x#y') === "
+               "require('./sub/twin')"),
+           "true");
+  ExpectEq("createRequire of an app: URL ending in '/'",
+           Run("__ns.createRequire('app:///sub/') === require('./sub/twin')"),
+           "true");
+  ExpectEq("createRequire of the app root's app: URL",
+           Run("__ns.createRequire('app:///') === __ns.createRequire('/app')"),
+           "true");
+  ExpectEq("an app: URL that names no path", Run("__ns.createRequire('app:x')"),
+           "THROW TypeError: The argument 'filename' must be a file URL "
+           "object, file URL string, or absolute path string.");
   ExpectEq(
       "a pumping require is another function",
       Run("__ns.createRequire('/app/sub', true) !== require('./sub/twin')"),

@@ -387,6 +387,28 @@ void StreamedCompileStatsCallback(
   info.GetReturnValue().Set(stats);
 }
 
+// The directory a require created for an app: URL resolves against: the URL's
+// directory when its path ends in '/', else the directory holding the file it
+// names.
+std::string AppUrlRequireDir(const std::string& url,
+                             const LoaderConfig& config) {
+  const std::optional<platform::UrlParts> parts =
+      platform::ParseUrl(url, std::string_view());
+  const std::optional<std::string> path = FileUrlToPath(url, config);
+  if (!parts || !path) {
+    throw JsError(
+        "The argument 'filename' must be a file URL object, file URL string, "
+        "or absolute path string.",
+        JsErrorType::kTypeError);
+  }
+  if (!parts->pathname.empty() && parts->pathname.back() == '/') {
+    return *path;
+  }
+  const size_t slash = path->find_last_of('/');
+  return slash == 0 || slash == std::string::npos ? std::string("/")
+                                                  : path->substr(0, slash);
+}
+
 void CreateRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   v8::HandleScope handleScope(isolate);
@@ -420,8 +442,11 @@ void CreateRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   // ns-module.js hands over a file: URL's path, so a virtual root names the
   // app root here.
   std::string dir = ToString(isolate, info[0]);
+  const LoaderConfig& config = LoaderConfigFor(isolate);
   if (!dir.empty() && dir[0] == '/') {
-    dir = FileUrlPathToPath(dir, LoaderConfigFor(isolate));
+    dir = FileUrlPathToPath(dir, config);
+  } else if (dir.rfind("app:", 0) == 0) {
+    dir = AppUrlRequireDir(dir, config);
   }
   info.GetReturnValue().Set(RequireFunctionFor(context, dir, options));
 }

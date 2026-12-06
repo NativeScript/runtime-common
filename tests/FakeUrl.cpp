@@ -110,6 +110,9 @@ struct Pieces {
   bool opaque = false;
   std::string host;
   std::string path;
+  // An authority with nothing after it (`app://h`): a non-special URL's
+  // path is then empty, not "/".
+  bool pathOmitted = false;
   std::optional<std::string> query;
 };
 
@@ -168,6 +171,7 @@ std::optional<Pieces> ParseAbsolute(std::string_view input) {
     pieces.path = rest;
     return pieces;
   }
+  pieces.pathOmitted = rest.empty();
   if (rest.empty() || rest[0] != '/') {
     rest = "/" + rest;
   }
@@ -180,7 +184,7 @@ UrlParts Serialize(const Pieces& pieces) {
   parts.protocol = pieces.scheme + ":";
   parts.host = pieces.host;
   const bool emptyPath =
-      !IsSpecial(pieces.scheme) && pieces.path == "/" && pieces.hasAuthority;
+      !IsSpecial(pieces.scheme) && pieces.pathOmitted && pieces.hasAuthority;
   if (pieces.opaque) {
     // The C0 control percent-encode set.
     for (const char c : pieces.path) {
@@ -263,10 +267,12 @@ std::optional<UrlParts> ParseUrl(std::string_view rawInput,
     }
   } else if (relative[0] == '/') {
     resolved->path = relative;
+    resolved->pathOmitted = false;
   } else {
     resolved->path =
         resolved->path.substr(0, resolved->path.find_last_of('/') + 1) +
         relative;
+    resolved->pathOmitted = false;
   }
   resolved->query = query;
   return Serialize(*resolved);

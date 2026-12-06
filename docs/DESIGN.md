@@ -3145,6 +3145,14 @@ These are cheap and catch most port-style regressions without a device.
        since wrapping in `new URL` does not help here. The `type` option
        (`'module'` or `'classic'`) is not read: the format comes from the
        file, as in Node, whose `Worker` has no such option.
+     - **`createRequire` of an `app:` URL** (decided 2026-12-06): under
+       `appSchemeOrigins`, `import.meta.url` is an `app:` URL, so
+       `createRequire(import.meta.url)` must take one. `ns-module.js`
+       hands an `app:` URL (string or URL object) to the native mint as
+       is; the mint maps it with `FileUrlToPath` and takes its directory,
+       or the path itself when the URL's path ends in `/` (`app:///` is
+       the app root). `file:` URLs keep their JS handling, which reads a
+       string's `#` as part of the path, as legacy origins spell it.
      - **Documented difference from Node** (decided 2026-12-06): `./` and
        `../` worker names resolve against the calling file's directory
        first, the browser's rule, and when nothing is found there, against

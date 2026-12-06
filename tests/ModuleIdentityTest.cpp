@@ -293,6 +293,10 @@ void TestAppSchemeOrigins() {
          "app: opaque path with dot segments");
   Expect(OriginToPath("app:///%2e%2e/etc/x.mjs", config),
          std::string("/root/app/etc/x.mjs"), "app: encoded dot segments");
+  Expect(FileUrlToPath("app:///", config), std::string("/root/app"),
+         "app: the app root");
+  Expect(FileUrlToPath("app:///sub/", config), std::string("/root/app/sub"),
+         "app: a directory");
 }
 
 // OriginToPath undoes ModuleOrigin for every file name it can spell.

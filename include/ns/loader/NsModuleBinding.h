@@ -17,13 +17,16 @@ namespace nativescript::common::loader {
 //   changes nothing.
 // - invalidateModules(urls), getLoadedModuleUrls();
 // - setHttpCacheEnabled(enabled), clearHttpCache();
-// - createRequire(baseDir, pumping, deadlineSeconds, throwOnTimeout,
-//   pumpRunLoop): RequireFunctionFor(dir, options), `dir` being
-//   FileUrlPathToPath(baseDir) since ns-module.js hands over a file: URL's
-//   path, and `options` Require(pumping ? kSyncPumping : kSyncStrict) with
-//   each of the last three that is not undefined applied. A deadline that is
-//   not a positive finite number throws a TypeError, as a base directory that
-//   is not an absolute path string does.
+// - createRequire(base, pumping, deadlineSeconds, throwOnTimeout,
+//   pumpRunLoop): RequireFunctionFor(dir, options). An absolute `base` is a
+//   directory, and `dir` is FileUrlPathToPath(base), since ns-module.js
+//   hands over a file: URL's path. An app: URL `base` names a file under
+//   appRoot (FileUrlToPath), and `dir` is its directory, or the path itself
+//   when the URL's path ends in '/'. `options` is Require(pumping ?
+//   kSyncPumping : kSyncStrict) with each of the last three that is not
+//   undefined applied. A deadline that is not a positive finite number
+//   throws a TypeError, as a base that is neither does, or an app: URL that
+//   names no path.
 // With `diagnostics` (debug builds), test diagnostics too:
 // canonicalizeHttpUrlKey(url), remoteUrlMatchesAllowlist(url, entries),
 // httpFetchDiagnostics(url) and streamedCompileStats().
