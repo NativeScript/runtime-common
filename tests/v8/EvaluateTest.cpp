@@ -425,13 +425,9 @@ std::string Boot(const std::string& relOrUrl,
       pending);
 }
 
+// A CommonJS entry, which the boot holds for graph walks alone.
 std::string Hold(const loader::BootOptions& options) {
-  return BootText([&] {
-    loader::BootResult result;
-    result.outcome =
-        loader::HoldBoot(g_rt->context.Get(g_rt->isolate), options);
-    return result;
-  });
+  return Boot("/main-cjs.js", options);
 }
 
 // __handOff(): the hand-off predicate turns true.
@@ -439,21 +435,12 @@ void HandOffCallback(const v8::FunctionCallbackInfo<v8::Value>&) {
   g_handOff = true;
 }
 
-// __runMain(rel) / __holdBoot(): a nested boot call, throwing what it throws.
+// __runMain(rel): a nested boot call, throwing what it throws.
 void RunMainCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   try {
     (void)loader::RunMainEntry(isolate->GetCurrentContext(),
                                Spec(ToString(isolate, info[0])), StrictBoot());
-  } catch (const JsError& error) {
-    error.ThrowToV8(isolate);
-  }
-}
-
-void HoldBootCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-  v8::Isolate* isolate = info.GetIsolate();
-  try {
-    (void)loader::HoldBoot(isolate->GetCurrentContext(), StrictBoot());
   } catch (const JsError& error) {
     error.ThrowToV8(isolate);
   }
@@ -474,7 +461,6 @@ void InstallNatives() {
       {"__evict", EvictCallback},
       {"__handOff", HandOffCallback},
       {"__runMain", RunMainCallback},
-      {"__holdBoot", HoldBootCallback},
       {"__quiesce", QuiesceCallback},
   };
   for (const auto& [name, callback] : natives) {
@@ -591,8 +577,11 @@ void WriteFiles() {
   File("/main-reenter.mjs",
        "try { __runMain('/main-sync.mjs'); } catch (e) {"
        " globalThis.reenterMain = e.message; }"
-       " try { __holdBoot(); } catch (e) {"
+       " try { __runMain('/main-cjs.js'); } catch (e) {"
        " globalThis.reenterHold = e.message; }");
+  File("/main-cjs.js",
+       "globalThis.cjsMainRuns = (globalThis.cjsMainRuns || 0) + 1;"
+       " globalThis.cjsMainIsMain = require.main === module;");
   File("/released-runs.mjs",
        "globalThis.releasedRuns = (globalThis.releasedRuns || 0) + 1;"
        " export const v = await new Promise(r => globalThis.releaseRuns = r);");
@@ -1144,14 +1133,15 @@ void BootCases() {
     Run("import('http://h.test/slow.mjs')");
     Check(loader::HasPendingGraphWork(g_rt->isolate),
           "the import() walk is running");
-    ExpectEq("HoldBoot holds for graph walks", Hold(StrictBoot()), "settled");
+    ExpectEq("a CommonJS entry holds for graph walks", Hold(StrictBoot()),
+             "settled");
     ExpectEq("until they ran", Run("String(globalThis.slowRan)"), "1");
   });
 
   WithRuntime([] {
     Run("import('http://h.test/slow.mjs')");
     g_handOff = true;
-    ExpectEq("HoldBoot hands off", Hold(HandOffWhenAsked()),
+    ExpectEq("a CommonJS entry hands off", Hold(HandOffWhenAsked()),
              "handed-off empty");
     Run("import('http://h.test/slow.mjs?late')");
     ExpectEq("walks running past the deadline do not fail the boot",
@@ -1164,7 +1154,7 @@ void BootCases() {
              "settled");
     ExpectEq("RunMainEntry throws", Run("reenterMain"),
              "A boot call is already running on this isolate");
-    ExpectEq("HoldBoot throws", Run("reenterHold"),
+    ExpectEq("RunMainEntry of a CommonJS entry throws", Run("reenterHold"),
              "A boot call is already running on this isolate");
   });
 
@@ -1470,7 +1460,7 @@ void BootEdgeCases() {
     const std::string closing =
         "JsError The module loader is shutting down | Error: The module "
         "loader is shutting down";
-    ExpectEq("HoldBoot after Quiesce", Hold(StrictBoot()), closing);
+    ExpectEq("a CommonJS entry after Quiesce", Hold(StrictBoot()), closing);
     ExpectEq("RunMainEntry after Quiesce", Boot("/main-sync.mjs", StrictBoot()),
              closing);
   });

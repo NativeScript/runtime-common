@@ -17,6 +17,12 @@ bool IsNormalPath(std::string_view path);
 // FileUrlToPath.
 bool IsFileOrAppUrl(std::string_view s);
 
+// appRoot followed by `tail` read as a path below it: dot segments resolved
+// and a ".." at the root dropped, as in a URL's path. The form `~/`
+// specifiers and app-root scope keys name.
+std::string AppRootRelativePath(std::string_view tail,
+                                const LoaderConfig& config);
+
 // CanonicalFilePath in place: a path that is already canonical is neither
 // copied nor reallocated.
 void CanonicalizeFilePath(std::string& path, const LoaderConfig& config);

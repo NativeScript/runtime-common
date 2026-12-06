@@ -13,7 +13,6 @@ namespace nativescript::common::loader {
 // holds the isolate paused.
 inline constexpr double kModuleSettleSeconds = 60.0;
 
-// The integer values cross into the require factory's JS and back: keep them.
 enum class ModuleEvaluationPolicy {
   // Node's require(esm): a graph with top-level await is refused before it
   // evaluates, and the evaluation must have settled when Evaluate() returns.

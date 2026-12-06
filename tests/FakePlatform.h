@@ -40,12 +40,16 @@ void SetConfig(const http::HttpLoaderConfig& config);
 nativescript::common::LoaderConfig& MutableLoaderConfig();
 
 // The app files platform::Stat and platform::ReadFile serve, by logical path.
-// A file set unreadable stats normally and fails every read.
+// A file set unreadable stats normally and fails every read. Stat reports
+// every directory above a file as a directory.
 void SetFile(const std::string& path, std::string contents,
              std::string freshnessToken, bool readable = true);
+// Something Stat reports as not a regular file, and ReadFile cannot read.
+void SetDirectory(const std::string& path);
 void RemoveFile(const std::string& path);
 void ClearFiles();
 extern std::atomic<int> statCalls;
+extern std::atomic<int> readCalls;
 
 class FakeTransport : public http::ModuleTransport {
  public:

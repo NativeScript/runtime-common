@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "loader/EvaluateInternal.h"
+#include "loader/ModuleRunScope.h"
 #include "ns/Deadline.h"
 #include "ns/JsError.h"
 #include "ns/Loop.h"
@@ -298,7 +299,10 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraphUntil(
   v8::Local<v8::Value> result;
   {
     v8::TryCatch tryCatch(isolate);
-    if (!module->Evaluate(context).ToLocal(&result)) {
+    v8::MaybeLocal<v8::Value> evaluation;
+    InModuleRunScope(LoaderConfigFor(isolate), key,
+                     [&] { evaluation = module->Evaluate(context); });
+    if (!evaluation.ToLocal(&result)) {
       EvictInstance(isolate, key, module);
       if (tryCatch.HasTerminated() || IsTerminating(isolate, loop.get())) {
         ThrowTerminated(key, "evaluate");

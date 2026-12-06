@@ -8,8 +8,10 @@
 #include <utility>
 #include <vector>
 
+#include "loader/CommonJsInternal.h"
 #include "loader/ImportInternal.h"
 #include "loader/LoaderStateInternal.h"
+#include "loader/ModuleRunScope.h"
 #include "ns/AppFiles.h"
 #include "ns/JsError.h"
 #include "ns/Loop.h"
@@ -643,16 +645,34 @@ v8::MaybeLocal<v8::Module> LoadJsonFileModule(
   if (!existing.IsEmpty() && existing->GetStatus() != v8::Module::kErrored) {
     return existing;
   }
+  const std::string url =
+      ReportedModuleUrl(resolution.key, LoaderConfigFor(isolate));
+  if (resolution.key == resolution.path) {
+    // Without a query, the value is require()'s, as in Node.
+    if (!existing.IsEmpty()) {
+      RemoveModuleFromRegistry(isolate, resolution.key);
+    }
+    v8::Local<v8::Value> value;
+    try {
+      value = RequireJsonFile(context, resolution.path, url);
+    } catch (const JsError& error) {
+      error.ThrowToV8(isolate);
+      return v8::MaybeLocal<v8::Module>();
+    } catch (const Terminated& terminated) {
+      terminated.ThrowToV8(isolate);
+      return v8::MaybeLocal<v8::Module>();
+    }
+    return CreateJsonModuleWithValue(isolate, value, resolution.key, url,
+                                     resolution.path);
+  }
   std::string text;
   if (!platform::ReadFile(resolution.path, text)) {
     isolate->ThrowException(
         NewError(isolate, "Cannot read module " + resolution.path));
     return v8::MaybeLocal<v8::Module>();
   }
-  return CreateJsonModule(
-      isolate, context, std::move(text), resolution.key,
-      ReportedModuleUrl(resolution.key, LoaderConfigFor(isolate)),
-      resolution.path);
+  return CreateJsonModule(isolate, context, std::move(text), resolution.key,
+                          url, resolution.path);
 }
 
 // The file module `resolution` names: its registry entry unless it errored,
@@ -781,7 +801,14 @@ void LinkAndEvaluateForImport(v8::Isolate* isolate,
     // await is still pending reports that too, and Evaluate() hands back its
     // pending capability, so this import settles after that evaluation.
     v8::Local<v8::Value> evaluation;
-    if (!module->Evaluate(context).ToLocal(&evaluation)) {
+    v8::MaybeLocal<v8::Value> evaluated;
+    const LoaderConfig& config = LoaderConfigFor(isolate);
+    InModuleRunScope(config,
+                     config.moduleRunScope != nullptr
+                         ? FindKeyForModule(isolate, module)
+                         : std::string(),
+                     [&] { evaluated = module->Evaluate(context); });
+    if (!evaluated.ToLocal(&evaluation)) {
       NS_TRACE(TraceCategory::kEsm, "[dyn-import] evaluation failed %s",
                normalizedSpec.c_str());
       // A synthetic module's steps throw rather than reject: what a CommonJS
@@ -1078,7 +1105,10 @@ void LinkAndEvaluateForWaiters(
     v8::Local<v8::Value> evaluation;
     {
       v8::TryCatch evaluateTc(isolate);
-      if (!module->Evaluate(context).ToLocal(&evaluation)) {
+      v8::MaybeLocal<v8::Value> evaluated;
+      InModuleRunScope(LoaderConfigFor(isolate), key,
+                       [&] { evaluated = module->Evaluate(context); });
+      if (!evaluated.ToLocal(&evaluation)) {
         RemoveModuleFromRegistry(isolate, key);
         v8::Local<v8::Value> reason =
             ModuleFailureReason(isolate, evaluateTc, evaluateStage, reasonUrl);
@@ -1324,7 +1354,10 @@ void OnBlobText(const v8::FunctionCallbackInfo<v8::Value>& info) {
     v8::Local<v8::Value> evaluation;
     {
       v8::TryCatch evaluateTc(isolate);
-      if (!module->Evaluate(context).ToLocal(&evaluation)) {
+      v8::MaybeLocal<v8::Value> evaluated;
+      InModuleRunScope(LoaderConfigFor(isolate), key,
+                       [&] { evaluated = module->Evaluate(context); });
+      if (!evaluated.ToLocal(&evaluation)) {
         RemoveModuleFromRegistry(isolate, key);
         v8::Local<v8::Value> reason = ModuleFailureReason(
             isolate, evaluateTc, "Failed to evaluate blob module", key);

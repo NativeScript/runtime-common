@@ -78,6 +78,22 @@ struct ImportState {
   bool parkedRetryPosted = false;
 };
 
+// `text` parsed as JSON, a UTF-8 BOM dropped first; empty with a
+// SyntaxError "<label>: <V8's message>" pending when it is not JSON. Isolate
+// thread, with `context` entered.
+v8::MaybeLocal<v8::Value> ParseJsonText(v8::Isolate* isolate,
+                                        v8::Local<v8::Context> context,
+                                        std::string text,
+                                        const std::string& label);
+
+// A JSON module whose default export is `value`, registered under `key` and
+// named `url`, not yet linked. Isolate thread.
+v8::MaybeLocal<v8::Module> CreateJsonModuleWithValue(v8::Isolate* isolate,
+                                                     v8::Local<v8::Value> value,
+                                                     const std::string& key,
+                                                     const std::string& url,
+                                                     std::string filePath);
+
 // The JSON module `text` parses to, registered under `key` and named `url`,
 // not yet linked: a synthetic module whose default export is the parsed
 // value. A UTF-8 BOM is dropped first, as the UTF-8 decode of a fetched body
@@ -91,7 +107,7 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
 
 // The import of a CommonJS file, named `url`: a synthetic module whose
 // `default` and `module.exports` exports, as in Node, are
-// platform::RequireFileForImport of the file the registry records for it,
+// loader::RequireFile of the file the registry records for it,
 // read when it evaluates. Register it before it
 // evaluates. Isolate thread.
 v8::Local<v8::Module> CreateCommonJsModule(v8::Isolate* isolate,

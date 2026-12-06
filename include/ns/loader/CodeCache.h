@@ -23,18 +23,20 @@
 // the payload.
 namespace nativescript::common::loader {
 
-// V8 rejects a cache of the other kind, and one file can be compiled both
+// V8 rejects a cache of another kind, and one file can be compiled several
 // ways (require() and import), so each kind has a file of its own.
 enum class CodeCacheKind : uint32_t {
   kClassicScript = 1,
   kEsModule = 2,
+  // A CommonJS function from ScriptCompiler::CompileFunction.
+  kCommonJsFunction = 3,
 };
 
 // How import takes a source, recorded in its kEsModule cache file. A .js
 // file that is CommonJS gets a file with no payload: a marker that spares the
 // next import the detection compile.
 enum class ModuleFormat : uint32_t {
-  kNone = 0,  // a classic script's cache
+  kNone = 0,  // a kClassicScript or kCommonJsFunction cache
   kCommonJs = 1,
   kEsModule = 2,
 };
@@ -49,7 +51,7 @@ struct CodeCacheEntry {
   // whose names collide read as a miss, never as each other's cache.
   std::string key;
   CodeCacheKind kind = CodeCacheKind::kEsModule;
-  // kNone for kClassicScript; kEsModule or kCommonJs for kEsModule.
+  // kEsModule or kCommonJs for kEsModule; kNone for the other kinds.
   ModuleFormat format = ModuleFormat::kEsModule;
   // The source's Stat, taken before the source was read.
   FileInfo source;
@@ -63,14 +65,15 @@ std::string CodeCacheKey(std::string_view logicalPath,
                          std::string_view appRoot);
 
 // 16 lowercase hex digits of the 64-bit FNV-1a hash of `key`, then ".cache"
-// for a classic script or ".mcache" for an ES module.
+// for a classic script, ".mcache" for an ES module or ".fcache" for a
+// CommonJS function. Empty for a kind this build does not know.
 std::string CodeCacheFileName(std::string_view key, CodeCacheKind kind);
 
 // The entry for the source at `logicalPath` as `source` describes it, whether
 // or not a cache file exists yet; nullopt when caching is off: the loader
 // config has codeCacheEnabled false or no codeCacheDir, `source` is not a
-// file, or it has no freshness token. The format is kEsModule for kEsModule
-// and kNone for kClassicScript. Any thread.
+// file, it has no freshness token, or `kind` is unknown. The format is
+// kEsModule for kEsModule and kNone for the other kinds. Any thread.
 std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
                                                 CodeCacheKind kind,
                                                 const FileInfo& source,

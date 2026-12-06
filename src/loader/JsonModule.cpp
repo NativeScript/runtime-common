@@ -70,39 +70,23 @@ v8::MaybeLocal<v8::Value> JsonModuleEvaluationSteps(
 
 }  // namespace
 
-v8::MaybeLocal<v8::Module> CreateJsonModule(
-    v8::Isolate* isolate, v8::Local<v8::Context> context, std::string text,
-    const std::string& key, const std::string& url, std::string filePath) {
-  ModuleLoaderState* state = LoaderStateFor(isolate);
-  if (state == nullptr) {
-    return v8::MaybeLocal<v8::Module>();
-  }
-  v8::EscapableHandleScope scope(isolate);
-  v8::Local<v8::Module> existing = FindRegisteredModule(isolate, key);
-  if (!existing.IsEmpty()) {
-    if (existing->GetStatus() != v8::Module::kErrored) {
-      return scope.Escape(existing);
-    }
-    RemoveModuleFromRegistry(isolate, key);
-  }
-
+v8::MaybeLocal<v8::Value> ParseJsonText(v8::Isolate* isolate,
+                                        v8::Local<v8::Context> context,
+                                        std::string text,
+                                        const std::string& label) {
   if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
     text.erase(0, 3);
   }
+  v8::EscapableHandleScope scope(isolate);
   v8::Local<v8::String> source;
-  v8::Local<v8::String> name;
   if (text.size() > static_cast<size_t>(v8::String::kMaxLength) ||
       !v8::String::NewFromUtf8(isolate, text.data(), v8::NewStringType::kNormal,
                                static_cast<int>(text.size()))
-           .ToLocal(&source) ||
-      !v8::String::NewFromUtf8(isolate, url.data(), v8::NewStringType::kNormal,
-                               static_cast<int>(url.size()))
-           .ToLocal(&name)) {
+           .ToLocal(&source)) {
     isolate->ThrowException(v8::Exception::RangeError(
-        ToV8String(isolate, "Module too large: " + url)));
-    return v8::MaybeLocal<v8::Module>();
+        ToV8String(isolate, "Module too large: " + label)));
+    return v8::MaybeLocal<v8::Value>();
   }
-
   v8::Local<v8::Value> value;
   std::string syntaxError;
   {
@@ -113,9 +97,10 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
         if (tc.HasCaught()) {
           tc.ReThrow();
         }
-        return v8::MaybeLocal<v8::Module>();
+        return v8::MaybeLocal<v8::Value>();
       }
-      syntaxError = url + ": " + ErrorMessage(isolate, context, tc.Exception());
+      syntaxError =
+          label + ": " + ErrorMessage(isolate, context, tc.Exception());
     }
   }
   // Thrown once the parse's TryCatch is gone, which would catch it.
@@ -123,9 +108,29 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
     NS_TRACE(TraceCategory::kEsm, "[json] %s", syntaxError.c_str());
     isolate->ThrowException(
         v8::Exception::SyntaxError(ToV8String(isolate, syntaxError)));
+    return v8::MaybeLocal<v8::Value>();
+  }
+  return scope.Escape(value);
+}
+
+v8::MaybeLocal<v8::Module> CreateJsonModuleWithValue(v8::Isolate* isolate,
+                                                     v8::Local<v8::Value> value,
+                                                     const std::string& key,
+                                                     const std::string& url,
+                                                     std::string filePath) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
     return v8::MaybeLocal<v8::Module>();
   }
-
+  v8::EscapableHandleScope scope(isolate);
+  v8::Local<v8::String> name;
+  if (!v8::String::NewFromUtf8(isolate, url.data(), v8::NewStringType::kNormal,
+                               static_cast<int>(url.size()))
+           .ToLocal(&name)) {
+    isolate->ThrowException(v8::Exception::RangeError(
+        ToV8String(isolate, "Module too large: " + url)));
+    return v8::MaybeLocal<v8::Module>();
+  }
   const std::array<v8::Local<v8::String>, 1> exportNames{
       ToV8String(isolate, "default")};
   v8::Local<v8::Module> module = v8::Module::CreateSyntheticModule(
@@ -139,6 +144,30 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
                         v8::Global<v8::Value>(isolate, value)});
   NS_TRACE(TraceCategory::kEsm, "[json] parsed %s", url.c_str());
   SetRegisteredModule(isolate, key, module, std::move(filePath));
+  return scope.Escape(module);
+}
+
+v8::MaybeLocal<v8::Module> CreateJsonModule(
+    v8::Isolate* isolate, v8::Local<v8::Context> context, std::string text,
+    const std::string& key, const std::string& url, std::string filePath) {
+  if (LoaderStateFor(isolate) == nullptr) {
+    return v8::MaybeLocal<v8::Module>();
+  }
+  v8::EscapableHandleScope scope(isolate);
+  v8::Local<v8::Module> existing = FindRegisteredModule(isolate, key);
+  if (!existing.IsEmpty()) {
+    if (existing->GetStatus() != v8::Module::kErrored) {
+      return scope.Escape(existing);
+    }
+    RemoveModuleFromRegistry(isolate, key);
+  }
+  v8::Local<v8::Value> value;
+  v8::Local<v8::Module> module;
+  if (!ParseJsonText(isolate, context, std::move(text), url).ToLocal(&value) ||
+      !CreateJsonModuleWithValue(isolate, value, key, url, std::move(filePath))
+           .ToLocal(&module)) {
+    return v8::MaybeLocal<v8::Module>();
+  }
   return scope.Escape(module);
 }
 

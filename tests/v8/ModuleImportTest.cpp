@@ -23,13 +23,13 @@
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleTransport.h"
 #include "ns/loader/CodeCache.h"
+#include "ns/loader/CommonJs.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/NsModuleBinding.h"
 #include "ns/loader/RequireEsm.h"
-#include "ns/loader/Transitional.h"
 
 using namespace nativescript::common;
 using v8host::Clock;
@@ -180,14 +180,16 @@ void FacadeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
 }
 
-// __requireFile(path): platform::RequireFileForImport, as require() runs it.
+// __requireFile(path): loader::RequireFile, as import of CommonJS runs it.
 void RequireFileCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  v8::Local<v8::Value> exports;
-  if (platform::RequireFileForImport(isolate->GetCurrentContext(),
-                                     ToString(isolate, info[0]))
-          .ToLocal(&exports)) {
-    info.GetReturnValue().Set(exports);
+  try {
+    info.GetReturnValue().Set(loader::RequireFile(isolate->GetCurrentContext(),
+                                                  ToString(isolate, info[0])));
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
   }
 }
 
@@ -258,6 +260,10 @@ void WriteFiles() {
   file("/linkfail.mjs",
        "import { nope } from './good2.mjs'; export default nope;");
   file("/good2.mjs", "export const yes = 1;");
+  file("/scoped/app/a.mjs", "export { default } from 'scoped-dep';");
+  file("/scoped/app/target.mjs", "export default 'app';");
+  file("/scoped/tilde/a.mjs", "export { default } from 'scoped-dep';");
+  file("/scoped/tilde/target.mjs", "export default 'tilde';");
   file("/syntax.mjs", "export default (;");
   file("/empty-static.mjs", "import x from ''; export default x;");
   file("/builtin.mjs",
@@ -324,10 +330,7 @@ void WriteFiles() {
        "import d from './exports.js'; export default d.b;");
   file("/cjs/cycle-a.mjs",
        "import b from './cycle-b.js'; export const a = 'A'; export default b;");
-  file("/cjs/cycle-b.js",
-       "const a = require('./cycle-a.mjs'); let seen;"
-       " try { seen = a.a; } catch (e) { seen = e.constructor.name; }"
-       " module.exports = { seen };");
+  file("/cjs/cycle-b.js", "require('./cycle-a.mjs'); module.exports = {};");
   file("/cjs/cycle-c.js",
        "exports.early = 1; const d = require('./cycle-d.js');"
        " exports.late = d.fromC;");
@@ -651,7 +654,8 @@ void CommonJsCases() {
 
   Expect("ES module importing a CommonJS .js that requires it back",
          "import('./cjs/cycle-a.mjs').then(m => m.default)",
-         "OK {\"seen\":\"ReferenceError\"}");
+         "REJECT Error: Cannot require() ES Module " + g_mode.root +
+             "/cjs/cycle-a.mjs in a cycle.");
   Expect("CommonJS cycle under import",
          "import('./cjs/cycle-c.js').then(m => m.default)",
          "OK {\"early\":1,\"late\":1}");
@@ -680,7 +684,6 @@ void CommonJsCases() {
     loader::InvalidateModules(
         isolate, context,
         {g_mode.root + "/cjs/memo-cjs.js", g_mode.root + "/cjs/memo-esm.js"});
-    g_rt->requireCache.erase(g_mode.root + "/cjs/memo-cjs.js");
     fake_platform::SetFile(g_mode.root + "/cjs/memo-cjs.js",
                            "export default 22;  ", "1");
     fake_platform::SetFile(g_mode.root + "/cjs/memo-esm.js",
@@ -818,8 +821,11 @@ void BindingCases() {
          "\"createRequire\"]");
   Expect("ns:module member names", "Promise.resolve(__ns.configureLoader.name)",
          "OK configureLoader");
-  Expect("createRequire is the runtime's",
-         "Promise.resolve(__ns.createRequire('/d'))", "OK require:/d");
+  Expect("createRequire is the core's require",
+         "Promise.resolve([__ns.createRequire('/d').name,"
+         " __ns.createRequire('/d') === __ns.createRequire('/d/'),"
+         " __ns.createRequire('/d') !== __ns.createRequire('/d', true)])",
+         "OK [\"require\",true,true]");
 
   Expect("configureLoader without an object",
          "(async () => __ns.configureLoader(5))()",
@@ -851,6 +857,14 @@ void BindingCases() {
          " 'mapped-x': './good2.mjs' } } }); return (await import('mapped-x'))"
          ".yes; })()",
          "OK 1");
+  Expect("import-map scope keys spelled app:/// and ~/ match file importers",
+         "(async () => { __ns.configureLoader({ importMap: { imports: {"
+         " 'mapped-x': './good2.mjs' }, scopes: {"
+         " 'app:///scoped/app/': { 'scoped-dep': './target.mjs' },"
+         " '~/scoped/tilde/': { 'scoped-dep': './target.mjs' } } } });"
+         " return [(await import('./scoped/app/a.mjs')).default,"
+         " (await import('./scoped/tilde/a.mjs')).default].join(); })()",
+         "OK app,tilde");
   Expect("configureLoader bad canonicalization",
          "(async () => __ns.configureLoader({ canonicalization: 1 }))()",
          "REJECT TypeError: configureLoader: canonicalization must be an "
@@ -1304,8 +1318,15 @@ void RunCodeCacheCases() {
   V8HOST_CHECK(
       formatOf("/app/cc/esm.js", 26) == loader::ModuleFormat::kEsModule,
       "an ES module .js leaves an ES module cache");
+  std::optional<loader::CodeCacheEntry> function = loader::CodeCacheEntryFor(
+      "/app/cc/cjs.js", loader::CodeCacheKind::kCommonJsFunction,
+      FileInfo{true, 19, "1"}, config);
+  V8HOST_CHECK(function && loader::HasFreshCodeCache(*function),
+               "a CommonJS .js leaves a function cache, queued before the "
+               "ES module's");
 
-  // Same size and token: only a remembered format explains the outcome.
+  // Same size and token: only a remembered format explains the outcome, and
+  // V8 checks the function's cache against the source's length alone.
   fake_platform::SetFile("/app/cc/cjs.js", "export default 3;  ", "1");
   rt = v8host::NewRuntime();
   g_rt = rt.get();
@@ -1313,8 +1334,7 @@ void RunCodeCacheCases() {
     v8::Locker locker(rt->isolate);
     v8::Isolate::Scope isolateScope(rt->isolate);
     Expect("cached: a new isolate reads the CommonJS marker",
-           "import('./cc/cjs.js')",
-           "REJECT SyntaxError: Unexpected token 'export'");
+           "import('./cc/cjs.js').then(m => m.default)", "OK 1");
     Expect("cached: a new isolate consumes the ES module cache",
            "import('./cc/esm.js').then(m => m.v)", "OK 2");
   }

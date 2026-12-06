@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "loader/CommonJsInternal.h"
 #include "loader/EvaluateInternal.h"
 #include "loader/LoaderStateInternal.h"
 #include "ns/Deadline.h"
@@ -13,6 +14,7 @@
 #include "ns/Trace.h"
 #include "ns/loader/GraphLoad.h"
 #include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleRegistry.h"
 
 namespace nativescript::common::loader {
@@ -40,15 +42,24 @@ class BootScope {
   ModuleLoaderState* state_;
 };
 
+std::string CommonJsEntryPath(v8::Isolate* isolate, const std::string& path) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (path.empty() || path[0] != '/' || state == nullptr) {
+    throw JsError("A CommonJS entry must be an absolute file path: '" + path +
+                  "'");
+  }
+  return CanonicalFilePath(path, *state->config);
+}
+
 std::string Seconds(double seconds) {
   char text[32];
   std::snprintf(text, sizeof(text), "%g", seconds);
   return text;
 }
 
-// `entry` may be empty (HoldBoot); `module` and `key` are its module and
-// registry key. `owns`: the boot started the evaluation, so a termination or
-// the deadline evicts it.
+// `entry` may be empty (a CommonJS entry); `module` and `key` are its module
+// and registry key. `owns`: the boot started the evaluation, so a termination
+// or the deadline evicts it.
 BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
                 v8::Local<v8::Module> module, v8::Local<v8::Promise> entry,
                 const std::string& key, bool owns, const BootOptions& options,
@@ -142,6 +153,12 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   BootScope scope(isolate);
   const Deadline deadline = DeadlineAfterSeconds(options.deadlineSeconds);
+  if (!IsEsModuleEntry(pathOrUrl) &&
+      RunCommonJsEntryFile(context, CommonJsEntryPath(isolate, pathOrUrl),
+                           true)) {
+    return Hold(isolate, context, v8::Local<v8::Module>(),
+                v8::Local<v8::Promise>(), "", false, options, deadline);
+  }
   ModuleEvaluationOptions evaluation;
   evaluation.policy = ModuleEvaluationPolicy::kAsync;
   const LoadedModule loaded =
@@ -153,14 +170,13 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
               loaded.started, options, deadline);
 }
 
-BootOutcome HoldBoot(v8::Local<v8::Context> context,
-                     const BootOptions& options) {
-  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  BootScope scope(isolate);
-  return Hold(isolate, context, v8::Local<v8::Module>(),
-              v8::Local<v8::Promise>(), "", false, options,
-              DeadlineAfterSeconds(options.deadlineSeconds))
-      .outcome;
+v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context> context,
+                                             const std::string& path) {
+  if (RunCommonJsEntryFile(
+          context, CommonJsEntryPath(v8::Isolate::GetCurrent(), path), false)) {
+    return v8::MaybeLocal<v8::Promise>();
+  }
+  return RunEsModuleEntry(context, path);
 }
 
 v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,

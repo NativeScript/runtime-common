@@ -189,8 +189,9 @@ bool ParseImportMap(v8::Isolate* isolate, std::string_view json,
                         "scope '" + *scopeKey + "'", &section, error)) {
         return false;
       }
-      map.scopes.emplace_back(ImportMapScopePrefix(*scopeKey),
-                              std::move(section));
+      map.scopes.emplace_back(
+          ImportMapScopePrefix(*scopeKey, LoaderConfigFor(isolate)),
+          std::move(section));
     }
   }
 

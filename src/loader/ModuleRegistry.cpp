@@ -35,6 +35,7 @@ void EraseKey(v8::Isolate* isolate, ModuleLoaderState& state,
   }
   SupersedeFileJob(state.graph, key);
   ForgetPendingJson(isolate, state, key);
+  ForgetDetectedCommonJsFunction(state, state.registry.FilePathFor(key));
   const size_t before = state.registry.Size();
   if (state.registry.Erase(isolate, key)) {
     if (!IsHttpRegistryKey(key)) {
@@ -122,6 +123,8 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
   if (state == nullptr || urls.empty()) {
     return;
   }
+  state->packages.Clear();
+  state->requireResolutions.Clear();
   const LoaderConfig& config = LoaderConfigFor(isolate);
   std::unordered_set<std::string> seen;
   std::vector<std::string> keys;
@@ -137,14 +140,36 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
     }
   }
 
+  // A CommonJS file's import keys (one per query) all wrap its one require
+  // cache entry, so they go together: no import may keep the old exports
+  // while require() runs the file again.
+  std::vector<std::string> paths;
+  for (size_t i = 0, named = keys.size(); i < named; ++i) {
+    std::string path(state->registry.FilePathFor(keys[i]));
+    if (state->requireCache.count(path) == 0) {
+      continue;
+    }
+    for (std::string& sibling : state->registry.KeysRecordedFor(path)) {
+      if (seen.insert(sibling).second) {
+        keys.push_back(std::move(sibling));
+      }
+    }
+    paths.push_back(std::move(path));
+  }
+
   size_t hits = 0;
   for (const std::string& key : keys) {
-    const bool present = state->registry.Contains(key);
+    const bool present =
+        state->registry.Contains(key) || state->requireCache.count(key) != 0;
     hits += present ? 1 : 0;
     NS_TRACE(TraceCategory::kRegistry, "invalidate %s key=%s",
              present ? "HIT " : "MISS", key.c_str());
     RejectInvalidatedImports(isolate, context, *state, key);
     EraseKey(isolate, *state, key, key);
+    state->requireCache.erase(key);
+  }
+  for (const std::string& path : paths) {
+    state->requireCache.erase(path);
   }
   NS_TRACE(TraceCategory::kRegistry,
            "invalidate summary unique=%zu hits=%zu misses=%zu (registry "

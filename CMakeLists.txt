@@ -61,6 +61,8 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/loader/EvaluationPolicy.cpp
         src/loader/ImportMap.cpp
         src/loader/ModuleIdentity.cpp
+        src/loader/PackageJson.cpp
+        src/loader/RequireResolver.cpp
         src/loader/Resolver.cpp
 )
 
@@ -72,6 +74,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/V8Helpers.cpp
         src/loader/Boot.cpp
         src/loader/CodeCacheQueue.cpp
+        src/loader/CommonJs.cpp
         src/loader/CommonJsModule.cpp
         src/loader/Evaluate.cpp
         src/loader/FileCompile.cpp
@@ -138,6 +141,8 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
+            PackageJsonTest
+            RequireResolverTest
             ResolverTest
     )
     if (NS_ADA_DIR)
@@ -184,7 +189,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
         set_target_properties(ns_runtime_common_v8 PROPERTIES CXX_EXTENSIONS OFF)
         target_compile_options(ns_runtime_common_v8 PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
         target_link_libraries(ns_runtime_common_v8 PUBLIC ns_test_url ${NS_V8_LIBS} Threads::Threads)
-        foreach (test EvaluateTest LoaderHostTest ModuleImportTest)
+        foreach (test CommonJsCompileTest CommonJsTest EvaluateTest LoaderHostTest ModuleImportTest RequireTest)
             add_executable(${test} tests/v8/${test}.cpp)
             target_link_libraries(${test} PRIVATE ns_runtime_common_v8)
             set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)

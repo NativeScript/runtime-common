@@ -5,8 +5,8 @@
 #include "loader/ImportInternal.h"
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
+#include "ns/loader/CommonJs.h"
 #include "ns/loader/ModuleRegistry.h"
-#include "ns/loader/Transitional.h"
 
 namespace nativescript::common::loader {
 
@@ -25,11 +25,7 @@ v8::MaybeLocal<v8::Value> CommonJsModuleEvaluationSteps(
   }
   v8::Local<v8::Value> exports;
   try {
-    if (!platform::RequireFileForImport(context,
-                                        ModuleFilePathForKey(isolate, key))
-             .ToLocal(&exports)) {
-      return v8::MaybeLocal<v8::Value>();
-    }
+    exports = RequireFile(context, ModuleFilePathForKey(isolate, key));
   } catch (const JsError& error) {
     error.ThrowToV8(isolate);
     return v8::MaybeLocal<v8::Value>();

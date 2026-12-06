@@ -3,6 +3,7 @@
 
 #include <v8.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -39,6 +40,40 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
     const std::string& logicalPath, const std::string& scriptOrigin,
     SourceWrap wrap);
 
+// The parameters of a CommonJS function, in Node's order: callers pass the
+// arguments in this order.
+inline constexpr std::array<std::string_view, 5> kCommonJsParameters = {
+    "exports", "require", "module", "__filename", "__dirname"};
+
+// The CommonJS function for the file at `logicalPath`, compiled in `context`
+// with ScriptCompiler::CompileFunction and kCommonJsParameters. No text is
+// added to the source, so V8's lines and columns are the file's. Fails as
+// CompileFileEsModule does; its cache is a kCommonJsFunction file.
+// When CompileFileModule's detection compiled the file as CommonJS for the
+// same Stat, `scriptOrigin` and `context`, returns that function without
+// reading the file again; a detection compile serves one call. Isolate
+// thread, under the Locker, inside a HandleScope.
+v8::MaybeLocal<v8::Function> CompileFileCommonJs(
+    v8::Isolate* isolate, v8::Local<v8::Context> context,
+    const std::string& logicalPath, const std::string& scriptOrigin);
+
+struct RequiredSource {
+  // Empty, with V8's exception pending, when the file did not compile.
+  v8::Local<v8::Function> function;
+  // The file is an ES module for require(esm); `function` is empty.
+  bool esModule = false;
+};
+
+// require()'s compile of the file at `logicalPath`: CompileFileCommonJs,
+// except that a .js file CompileFileModule would detect as an ES module (by
+// the same rules, and the same remembered format) is reported as `esModule`
+// instead of failing to compile. A .js file that compiles is remembered as
+// CommonJS for import. Fails otherwise as CompileFileCommonJs does.
+RequiredSource CompileFileForRequire(v8::Isolate* isolate,
+                                     v8::Local<v8::Context> context,
+                                     const std::string& logicalPath,
+                                     const std::string& scriptOrigin);
+
 // The file module import loads from `logicalPath`, by its extension:
 // - .mjs: an ES module.
 // - .js: an ES module when it has ES module syntax, otherwise CommonJS, as
@@ -47,7 +82,7 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
 //   export statement or import.meta, or on top-level await or a redeclared
 //   CommonJS name and it then compiles as a module. A CommonJS file becomes a
 //   synthetic module whose `default` and `module.exports` exports are
-//   platform::RequireFileForImport of the file, read when it evaluates; its
+//   loader::RequireFile of the file, read when it evaluates; its
 //   syntax errors surface there. The format is remembered for the file's
 //   Stat: in the isolate, and across isolates and boots in the kEsModule code
 //   cache file while the code cache is on.

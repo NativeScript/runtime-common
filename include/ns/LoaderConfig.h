@@ -43,11 +43,38 @@ struct LoaderConfig {
   // an unsupported `type` rejects the import with a TypeError. Off, the
   // import goes on, and a debug build logs each mismatch once per module.
   bool enforceImportAttributes = false;
+  // require() of a package name looks in the node_modules directories from
+  // the requiring module's up to appRoot's (ns/loader/RequireResolver.h).
+  // False skips them and leaves only globalModuleRoots.
+  bool walkNodeModules = true;
+  // Where require() looks for a package name after the node_modules
+  // directories, in order. Absolute, canonical, no trailing slash.
+  std::vector<std::string> globalModuleRoots;
+  // A require() specifier starting with this names a native library by what
+  // follows it, never a file ("system_lib://" on Android). Empty for none.
+  std::string nativeLibraryScheme;
+  // Extensions, dot included, of files require() loads as native addons
+  // (".so" on Android).
+  std::vector<std::string> nativeAddonExtensions;
+  // `this` at a CommonJS module's top level: false, a new empty object;
+  // true, a new object whose __extends is global.__extends, as TypeScript's
+  // emitted `this && this.__extends` helper reads it (Android).
+  bool commonJsThisHasExtends = false;
   bool codeCacheEnabled = false;
   // Absolute, no trailing slash; writable.
   std::string codeCacheDir;
   // The string passed to v8::V8::SetFlagsFromString (see ns/V8Flags.h).
   std::string v8Flags;
+  // Optional, null for none: runs `body(data)` once, inside whatever scope
+  // the runtime keeps per module (profiler frames, crash breadcrumbs). The
+  // loader brackets each CommonJS module's function call, named by its path,
+  // and each ES module evaluation it starts, named by the root's registry
+  // key (V8 evaluates the root's whole graph inside it; a CommonJS module
+  // imported there gets its own nested scope). On the isolate's thread,
+  // under its Locker; `name` lives until the call returns; `body` throws no
+  // C++ exception and may leave a V8 exception pending.
+  void (*moduleRunScope)(const char* name, void (*body)(void* data),
+                         void* data) = nullptr;
 };
 
 namespace platform {

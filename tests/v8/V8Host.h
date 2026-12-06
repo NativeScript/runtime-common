@@ -8,7 +8,6 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,7 +18,7 @@
 
 // The V8-linked tests' runtime: a host Loop and the platform functions the
 // fake platform cannot provide without V8 (ns/IsolateState.h, ns/Loop.h,
-// ns/RuntimeAccess.h, ns/loader/Transitional.h). One HostRuntime per isolate,
+// ns/RuntimeAccess.h). One HostRuntime per isolate,
 // each on whichever thread creates it.
 namespace v8host {
 
@@ -94,8 +93,6 @@ struct HostRuntime {
   ns::IsolateStateBag bag;
   bool bagClosed = false;
   std::shared_ptr<HostLoop> loop;
-  // platform::RequireFileForImport's require cache: module objects by path.
-  std::map<std::string, v8::Global<v8::Object>> requireCache;
 };
 
 // Once per process. `flags` goes to v8::V8::SetFlagsFromString first.
@@ -114,6 +111,8 @@ void DestroyRuntime(std::unique_ptr<HostRuntime> rt);
 
 // platform::MainContext returns empty while this is set.
 extern std::atomic<bool> mainContextEmpty;
+// Calls of platform::RequireNativeAddon.
+extern std::atomic<int> nativeAddonCalls;
 // Loops destroyed, and tasks dropped by a stopped loop, off their home thread.
 extern std::atomic<int> loopDestroyedOffThread;
 extern std::atomic<int> tasksDroppedOffThread;

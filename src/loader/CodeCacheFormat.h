@@ -19,7 +19,7 @@
 //  36  key, token, payload
 namespace nativescript::common::loader {
 
-inline constexpr uint32_t kCodeCacheFormatVersion = 2;
+inline constexpr uint32_t kCodeCacheFormatVersion = 3;
 inline constexpr size_t kCodeCacheFixedHeaderBytes = 36;
 
 struct CodeCacheHeader {

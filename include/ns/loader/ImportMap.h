@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "ns/LoaderConfig.h"
 #include "ns/http/ModuleFetch.h"
 
 // The loader vocabulary: everything a dev client teaches one isolate's
@@ -65,12 +66,19 @@ bool AddImportMapEntry(ImportMapSection& section, std::string_view label,
                        std::string_view key, std::string_view target,
                        std::string* error);
 
-// The referrer prefix a scope key matches. A referrer key of an http(s)
-// module is spelled by platform::NormalizeHttpModuleUrl, so an http(s) scope
-// key is spelled the same way, except that a key written with no path stays
-// path-less: the parser's "/" would narrow it. Any other scope key is used as
-// written.
-std::string ImportMapScopePrefix(std::string_view scopeKey);
+// The referrer prefix a scope key matches. A file module is matched by its
+// path, an http(s) module by its key:
+// - an http(s) key is spelled by platform::NormalizeHttpModuleUrl, as the
+//   keys of http(s) modules are, except that a key written with no path stays
+//   path-less: the parser's "/" would narrow it;
+// - a file: or app: key names the path FileUrlToPath gives under `config`,
+//   with the trailing '/' it was written with; one FileUrlToPath refuses is
+//   kept as written, and so matches no module;
+// - a "~/" key names the path below appRoot that a "~/" specifier names, with
+//   its trailing '/';
+// - any other key is used as written.
+std::string ImportMapScopePrefix(std::string_view scopeKey,
+                                 const LoaderConfig& config);
 
 // Keeps one scope per prefix, the last one added, orders the scopes most
 // specific first and indexes each section's prefix entries. Call once every

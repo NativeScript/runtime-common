@@ -328,6 +328,18 @@ void CanonicalizeFilePath(std::string& path, const LoaderConfig& config) {
   UseAppRootSpelling(path, config);
 }
 
+std::string AppRootRelativePath(std::string_view tail,
+                                const LoaderConfig& config) {
+  std::string below;
+  below.reserve(tail.size() + 1);
+  below.append("/").append(tail);
+  below = NormalizePath(below);
+  if (below == "/") {
+    return config.appRoot;
+  }
+  return config.appRoot + below;
+}
+
 bool IsFileOrAppUrl(std::string_view s) {
   auto hasScheme = [s](std::string_view scheme) {
     if (s.size() < scheme.size()) {
@@ -572,21 +584,26 @@ std::optional<std::string> FileUrlToPath(std::string_view url,
   if (app) {
     return UnderAppRoot(*path, config);
   }
+  return FileUrlPathToPath(*path, config);
+}
+
+std::string FileUrlPathToPath(std::string_view path,
+                              const LoaderConfig& config) {
   if (StartsWith(config.appRootOrigin, kFileScheme)) {
     const std::optional<std::string_view> rest = Below(
-        *path,
+        path,
         std::string_view(config.appRootOrigin).substr(kFileScheme.size()));
     if (rest) {
       return UnderAppRoot(*rest, config);
     }
   }
   for (const std::string& root : config.virtualFileRoots) {
-    const std::optional<std::string_view> rest = Below(*path, root);
+    const std::optional<std::string_view> rest = Below(path, root);
     if (rest) {
       return UnderAppRoot(*rest, config);
     }
   }
-  return CanonicalFilePath(*path, config);
+  return CanonicalFilePath(path, config);
 }
 
 }  // namespace nativescript::common::loader
