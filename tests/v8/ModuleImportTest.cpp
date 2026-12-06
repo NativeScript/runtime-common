@@ -391,6 +391,18 @@ void BlobCases() {
          "Unexpected token ':' (line 1:4)");
 }
 
+void ImportAfterQuiesce() {
+  loader::Quiesce(g_rt->isolate);
+  const std::string returned =
+      Run("globalThis.__q = 'pending'; const p = import('./good.json');"
+          " p.then(() => { __q = 'resolved'; }, () => { __q = 'rejected'; });"
+          " p instanceof Promise");
+  V8HOST_CHECK(returned == "true", "import() after Quiesce returns a promise");
+  Pump(100);
+  const std::string settled = Run("__q");
+  V8HOST_CHECK(settled == "pending", "import() after Quiesce never settles");
+}
+
 void RunMode(const Mode& mode) {
   g_mode = mode;
   LoaderConfig& config = fake_platform::MutableLoaderConfig();
@@ -417,6 +429,7 @@ void RunMode(const Mode& mode) {
     FileAndJsonCases();
     HttpCases();
     BlobCases();
+    ImportAfterQuiesce();
   }
   g_rt = nullptr;
   v8host::DestroyRuntime(std::move(rt));

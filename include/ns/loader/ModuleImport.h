@@ -34,7 +34,8 @@ v8::MaybeLocal<v8::Module> ResolveModuleCallback(
 // `resourceName`. It settles with the module's namespace once the module has
 // evaluated, top-level await included, or rejects with why it could not be
 // loaded, linked or evaluated. Concurrent imports of one http(s) or blob: URL
-// share one load.
+// share one load. After loader::Quiesce it returns a promise that never
+// settles, as the imports in flight at teardown never do, and runs nothing.
 v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
     v8::Local<v8::Context> context, v8::Local<v8::Data> hostDefinedOptions,
     v8::Local<v8::Value> resourceName, v8::Local<v8::String> specifier,

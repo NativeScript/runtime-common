@@ -1164,7 +1164,11 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   ModuleLoaderState* state = OpenStateFor(isolate);
   if (state == nullptr) {
-    return v8::MaybeLocal<v8::Promise>();
+    v8::Local<v8::Promise::Resolver> never;
+    if (!v8::Promise::Resolver::New(context).ToLocal(&never)) {
+      return v8::MaybeLocal<v8::Promise>();
+    }
+    return never->GetPromise();
   }
   const std::optional<std::string> spec = SpecifierUtf8(isolate, specifier);
   if (!spec.has_value()) {
