@@ -311,6 +311,25 @@ std::shared_ptr<Loop> LoopFor(v8::Isolate* isolate) {
 
 loader::SourceWrap FileModuleSourceWrap(std::string_view) { return {}; }
 
+// createRequire(dir) returns "require:<dir>".
+bool InstallCreateRequireBinding(v8::Local<v8::Context> context,
+                                 v8::Local<v8::Object> binding) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  v8::Local<v8::Function> function;
+  return v8::Function::New(
+             context,
+             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+               v8::Isolate* isolate = info.GetIsolate();
+               info.GetReturnValue().Set(ToV8String(
+                   isolate, "require:" + ToString(isolate, info[0])));
+             })
+             .ToLocal(&function) &&
+         binding
+             ->CreateDataProperty(context, ToV8String(isolate, "createRequire"),
+                                  function)
+             .FromMaybe(false);
+}
+
 // One builtin, ns:test, exporting `builtin`.
 v8::MaybeLocal<v8::Module> BuiltinModule(v8::Local<v8::Context> context,
                                          const std::string& specifier) {

@@ -20,6 +20,7 @@
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
+#include "ns/loader/NsModuleBinding.h"
 #include "ns/loader/RequireEsm.h"
 
 using namespace nativescript::common;
@@ -590,6 +591,119 @@ void HttpCases() {
          "import('http://h.test/slow.mjs').then(m => m.v)", "OK 1");
 }
 
+void BindingCases() {
+  {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::HandleScope handleScope(isolate);
+    v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+    v8::Context::Scope contextScope(context);
+    for (const auto& [name, diagnostics] :
+         {std::pair<const char*, bool>{"__ns", true}, {"__nsRelease", false}}) {
+      v8::Local<v8::Object> binding = v8::Object::New(isolate);
+      V8HOST_CHECK(loader::BuildNsModuleBinding(context, binding, diagnostics),
+                   "the ns:module binding builds");
+      context->Global()
+          ->Set(context, ToV8String(isolate, name), binding)
+          .Check();
+    }
+  }
+  Expect("ns:module members", "Promise.resolve(Object.keys(__ns))",
+         "OK [\"configureLoader\",\"invalidateModules\","
+         "\"getLoadedModuleUrls\",\"setHttpCacheEnabled\",\"clearHttpCache\","
+         "\"createRequire\",\"canonicalizeHttpUrlKey\","
+         "\"remoteUrlMatchesAllowlist\",\"httpFetchDiagnostics\","
+         "\"streamedCompileStats\"]");
+  Expect("ns:module members without diagnostics",
+         "Promise.resolve(Object.keys(__nsRelease))",
+         "OK [\"configureLoader\",\"invalidateModules\","
+         "\"getLoadedModuleUrls\",\"setHttpCacheEnabled\",\"clearHttpCache\","
+         "\"createRequire\"]");
+  Expect("ns:module member names", "Promise.resolve(__ns.configureLoader.name)",
+         "OK configureLoader");
+  Expect("createRequire is the runtime's",
+         "Promise.resolve(__ns.createRequire('/d'))", "OK require:/d");
+
+  Expect("configureLoader without an object",
+         "(async () => __ns.configureLoader(5))()",
+         "REJECT TypeError: configureLoader expects a config object");
+  Expect("configureLoader unknown option",
+         "(async () => __ns.configureLoader({ importMaps: {} }))()",
+         "REJECT TypeError: configureLoader: unknown option 'importMaps'");
+  Expect("configureLoader function importMap",
+         "(async () => __ns.configureLoader({ importMap() {} }))()",
+         "REJECT TypeError: configureLoader: importMap must be an object or a "
+         "JSON string");
+  Expect("configureLoader importMap whose toJSON returns undefined",
+         "(async () => __ns.configureLoader({ importMap: { toJSON() {} } }))()",
+         "REJECT TypeError: configureLoader: importMap must be an object or a "
+         "JSON string");
+  Expect("configureLoader importMap whose toJSON throws",
+         "(async () => __ns.configureLoader({ importMap: { toJSON() {"
+         " throw new RangeError('tj'); } } }))()",
+         "REJECT RangeError: tj");
+  Expect("configureLoader bad pattern",
+         "(async () => __ns.configureLoader({ importMap: { imports: {"
+         " 'mapped-x': './good2.mjs' } }, volatilePatterns: [1] }))()",
+         "REJECT TypeError: configureLoader: volatilePatterns[0] must be a "
+         "string");
+  Expect("a rejected configureLoader changes nothing", "import('mapped-x')",
+         "REJECT Error: Cannot find module 'mapped-x' (tried {root}/mapped-x)");
+  Expect("configureLoader installs an import map",
+         "(async () => { __ns.configureLoader({ importMap: { imports: {"
+         " 'mapped-x': './good2.mjs' } } }); return (await import('mapped-x'))"
+         ".yes; })()",
+         "OK 1");
+  Expect("configureLoader bad canonicalization",
+         "(async () => __ns.configureLoader({ canonicalization: 1 }))()",
+         "REJECT TypeError: configureLoader: canonicalization must be an "
+         "object");
+
+  Expect("invalidateModules without an array",
+         "(async () => __ns.invalidateModules('x'))()",
+         "REJECT TypeError: invalidateModules expects an array of URL strings");
+  Expect("invalidateModules with a non-string",
+         "(async () => __ns.invalidateModules(['a', 1]))()",
+         "REJECT TypeError: invalidateModules: urls[1] must be a string");
+  Expect("getLoadedModuleUrls lists http modules",
+         "Promise.resolve(__ns.getLoadedModuleUrls()"
+         ".includes('http://h.test/good.json'))",
+         "OK true");
+  Expect("invalidateModules drops a module",
+         "Promise.resolve((__ns.invalidateModules(['http://h.test/good.json']),"
+         " __ns.getLoadedModuleUrls().includes('http://h.test/good.json')))",
+         "OK false");
+  Expect("setHttpCacheEnabled without a boolean",
+         "(async () => __ns.setHttpCacheEnabled(1))()",
+         "REJECT TypeError: setHttpCacheEnabled expects a boolean");
+
+  Expect(
+      "canonicalizeHttpUrlKey",
+      "Promise.resolve(__ns.canonicalizeHttpUrlKey('HTTP://H.test/a.mjs#f'))",
+      "OK http://h.test/a.mjs");
+  Expect("canonicalizeHttpUrlKey of a non-URL",
+         "Promise.resolve(__ns.canonicalizeHttpUrlKey('nope'))", "OK nope");
+  Expect("remoteUrlMatchesAllowlist",
+         "Promise.resolve([__ns.remoteUrlMatchesAllowlist("
+         "'https://h.test/a/b.mjs', ['https://h.test/a/']),"
+         " __ns.remoteUrlMatchesAllowlist('https://h.test/c.mjs',"
+         " ['https://h.test/a/'])])",
+         "OK [true,false]");
+  Expect(
+      "remoteUrlMatchesAllowlist with a bad entry",
+      "(async () => __ns.remoteUrlMatchesAllowlist('https://h.test/', [1]))()",
+      "REJECT TypeError: remoteUrlMatchesAllowlist expects a URL string and "
+      "an array of strings");
+  Expect(
+      "httpFetchDiagnostics",
+      "Promise.resolve(__ns.httpFetchDiagnostics('http://localhost:5173/x'))",
+      "OK {\"transport\":\"fake\",\"hostClass\":\"loopback\","
+      "\"concurrency\":6}");
+  Expect("streamedCompileStats",
+         "Promise.resolve(Object.keys(__ns.streamedCompileStats()))",
+         "OK [\"finalized\",\"discarded\",\"fellBack\",\"running\","
+         "\"teardownWaits\"]");
+}
+
 void BlobCases() {
   Expect("blob without URL", "import('blob:nativescript/abc')",
          "REJECT Error: URL constructor not available");
@@ -928,6 +1042,7 @@ void RunMode(const Mode& mode) {
     InstallFacadeFunction();
     FacadeCases();
     HttpCases();
+    BindingCases();
     BlobCases();
     ImportAfterQuiesce();
   }

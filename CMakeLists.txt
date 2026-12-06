@@ -77,6 +77,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/loader/LoaderState.cpp
         src/loader/ModuleImport.cpp
         src/loader/ModuleRegistry.cpp
+        src/loader/NsModuleBinding.cpp
         src/loader/RequireEsm.cpp
 )
 
