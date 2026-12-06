@@ -2700,6 +2700,14 @@ These are cheap and catch most port-style regressions without a device.
        EventLoopTests "runs an ES module worker entry whose top-level await
        parks past the yield window" and the "outlived the settle window"
        spec must still pass on adoption; their names may need rewording.
+     - A local worker entry whose top-level await rejects within 1 s took
+       the synchronous error route and now takes the one a later rejection
+       already takes. iOS: the worker's own `onerror` runs first and the
+       worker keeps running, where before the parent got the error with
+       its line and the worker was terminated. Android: the worker's
+       `onerror` gets "Unhandled promise rejection: <detail>" instead of
+       the error. A body that throws before its first await keeps the
+       synchronous route. No test pins the fast case.
    - **JS-visible changes, iOS:** a late main-entry rejection is fatal (it
      was missed, B1); a failing http entry reports the loader's reason
      inside "Cannot load ES module" (B3); an ES main entry has no 1 s window
@@ -2725,8 +2733,8 @@ These are cheap and catch most port-style regressions without a device.
      ada), V8-linked ASan and plain, TSan on `CodeCacheTest`,
      `ModuleImportTest`, `LoaderHostTest` and `EvaluateTest`, clang-format
      22.1.8; syntax-checked against iOS's and NDK 27's headers.
-   - **Adoption, iOS** (paths under `NativeScript/`, lines at the survey of
-     2026-12-06):
+   - **Adoption, iOS** (paths under `NativeScript/`, lines at both
+     runtimes' `feat/runtime-common`, iOS `12cd4fe0`):
      - Add `Boot.cpp`, `Evaluate.cpp` and `EvaluationPolicy.cpp` to the
        RuntimeCommon target.
      - `runtime/Tasks.h`/`.cpp`: add `static bool Empty()`.
@@ -2769,7 +2777,8 @@ These are cheap and catch most port-style regressions without a device.
      - `inspector/JsV8InspectorClient.mm` (1560): `inspector_modules.mjs`
        through `RunEsModuleEntry`; its catches (1561-1568) already cover
        `JsError` and `Terminated`.
-   - **Adoption, Android** (paths under `test-app/runtime/src/main/`):
+   - **Adoption, Android** (paths under `test-app/runtime/src/main/`, lines
+     at `80193feec`):
      - Nothing to list in the build.
      - `java/com/tns/Runtime.java` `run()` (922-930): call a new main-only
        JNI method. Its C++ side calls `loader::RunMainEntry(context, path,
@@ -2808,6 +2817,17 @@ These are cheap and catch most port-style regressions without a device.
      - `cpp/JsV8InspectorClient.cpp` `init()` (1218-1246): catch `JsError`
        and `Terminated` around `registerModules()`; it catches only
        `NativeScriptException` (1242-1245).
+   - **Specs to add on adoption** (shared tests, both runtimes): one module
+     instance for `import()` then `require()` of the same `.mjs`, and the
+     reverse, which gates Q5; a `createPumpingRequire` of a module whose
+     top-level await is still running gets its settled exports (Q8); a
+     `require()` cycle through a static import throws
+     `ERR_REQUIRE_CYCLE_MODULE` (Q9). Comments that describe the entry
+     pump go stale: Android `esmEntryTimerWorker.mjs` (its timer now fires
+     in the worker's loop), `esmEntryNeverSettlesWorker.mjs` and the
+     terminate spec in `testWorkerEsmEntry.js`, iOS
+     `workerTerminate/parkedEntryWorker.mjs` and the "any point of its
+     startup" spec in `WorkerTerminateTests.js`; their expectations hold.
    - **Left for step 8:** the CommonJS main entry moves into
      `RunMainEntry`, and `HoldBoot` loses its last caller; `require()`'s
      resolver, cache and wrapper; the `createRequire` binding and
