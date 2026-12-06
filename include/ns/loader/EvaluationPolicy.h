@@ -13,11 +13,6 @@ namespace nativescript::common::loader {
 // holds the isolate paused.
 inline constexpr double kModuleSettleSeconds = 60.0;
 
-// How long a local worker or tooling entry's top-level await may run inside
-// the entry call. Past it the entry returns its pending evaluation promise
-// and the event loop finishes it.
-inline constexpr double kLocalEntryYieldSeconds = 1.0;
-
 // The integer values cross into the require factory's JS and back: keep them.
 enum class ModuleEvaluationPolicy {
   // Node's require(esm): a graph with top-level await is refused before it

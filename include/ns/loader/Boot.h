@@ -70,12 +70,13 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
 BootOutcome HoldBoot(v8::Local<v8::Context> context,
                      const BootOptions& options);
 
-// A worker's or a tool's ES module entry: a local file gets
-// kLocalEntryYieldSeconds to settle, pumping nestable V8 tasks only, and past
-// that its pending evaluation promise is returned for the event loop to
-// finish; an http(s) entry gets kModuleSettleSeconds with platform work and
-// throws when the deadline passes. Empty when the evaluation settled. Throws
-// what LoadEsModule throws.
+// A worker's or a tool's ES module entry. A local file is evaluated without
+// pumping: a top-level await still running returns its pending evaluation
+// promise at once, for the caller's event loop to settle. An http(s) entry
+// is waited for, pumping platform work, up to kModuleSettleSeconds, and
+// throws when the deadline passes. Empty when the evaluation fulfilled.
+// Throws what LoadEsModule throws, a body that throws before its first
+// await included.
 v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
                                              const std::string& pathOrUrl);
 

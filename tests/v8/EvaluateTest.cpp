@@ -1114,13 +1114,25 @@ void BootCases() {
           [&] { return loader::RunEsModuleEntry(context, Spec(relOrUrl)); });
     };
     ExpectEq("a synchronous worker entry", entry("/sync.mjs").text, "empty");
-    const auto start = Clock::now();
-    ExpectEq("a worker entry past the window", entry("/tla-timer.mjs").text,
+    Outcome fast = entry("/tla-task.mjs");
+    ExpectEq("a worker entry's top-level await is not pumped", fast.text,
              "promise pending");
+    const auto start = Clock::now();
+    Outcome parked = entry("/tla-timer.mjs");
     const double ms =
         std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    Check(ms >= 900 && ms < 1500, "waits the window, running no timer",
-          std::to_string(static_cast<int>(ms)) + " ms");
+    ExpectEq("a worker entry returns its pending promise", parked.text,
+             "promise pending");
+    Check(ms < 100, "at once", std::to_string(static_cast<int>(ms)) + " ms");
+    Pump(400);
+    Check(fast.promise.Get(isolate)->State() == v8::Promise::kFulfilled &&
+              parked.promise.Get(isolate)->State() == v8::Promise::kFulfilled,
+          "the event loop settles both");
+    ExpectEq("a worker entry that throws before its first await",
+             entry("/throws.mjs").text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws.mjs") + " — eval boom | RangeError: eval boom");
+    Check(!Registered("/throws.mjs"), "is evicted");
     ExpectEq("an http worker entry", entry("http://h.test/plain.mjs").text,
              "empty");
   });

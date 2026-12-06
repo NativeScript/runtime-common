@@ -141,17 +141,30 @@ BootOutcome HoldBoot(v8::Local<v8::Context> context,
 v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
                                              const std::string& pathOrUrl) {
   ModuleEvaluationOptions options;
-  options.policy = ModuleEvaluationPolicy::kSyncPumping;
-  if (platform::NormalizeHttpModuleUrl(pathOrUrl).empty()) {
-    options.deadlineSeconds = kLocalEntryYieldSeconds;
-    options.timeoutBehavior =
-        ModuleEvaluationOptions::TimeoutBehavior::kReturnPending;
-  } else {
+  if (!platform::NormalizeHttpModuleUrl(pathOrUrl).empty()) {
+    // The dev client needs an http entry's failure synchronously.
+    options.policy = ModuleEvaluationPolicy::kSyncPumping;
     options.deadlineSeconds = kModuleSettleSeconds;
     options.timeoutBehavior = ModuleEvaluationOptions::TimeoutBehavior::kThrow;
     options.pumpPlatformWork = true;
+    return LoadModuleGraph(context, pathOrUrl, options).promise;
   }
-  return LoadModuleGraph(context, pathOrUrl, options).promise;
+  options.policy = ModuleEvaluationPolicy::kAsync;
+  const LoadedModule loaded = LoadModuleGraph(context, pathOrUrl, options);
+  v8::Local<v8::Promise> promise;
+  if (!loaded.promise.ToLocal(&promise)) {
+    return v8::MaybeLocal<v8::Promise>();
+  }
+  switch (promise->State()) {
+    case v8::Promise::kFulfilled:
+      return v8::MaybeLocal<v8::Promise>();
+    case v8::Promise::kRejected:
+      ThrowEvaluationRejection(v8::Isolate::GetCurrent(), context, promise,
+                               loaded.key);
+    case v8::Promise::kPending:
+      break;
+  }
+  return promise;
 }
 
 }  // namespace nativescript::common::loader
