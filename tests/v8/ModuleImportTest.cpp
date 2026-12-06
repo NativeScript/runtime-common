@@ -121,14 +121,16 @@ void Expect(const char* name, const std::string& expr,
 }
 
 // Microtask turns from import(spec) to its settlement.
-std::string Ticks(const char* spec) {
-  return Settle(
-      std::string("(() => { let n = 0; let stop = false;"
-                  " const spin = () => { if (!stop && n < 100000) { n++;"
-                  " Promise.resolve().then(spin); } };"
-                  " Promise.resolve().then(spin); return import(") +
-      spec + ").then(() => { stop = true; return n; }); })()");
+std::string TicksExpr(const char* spec) {
+  return std::string(
+             "(() => { let n = 0; let stop = false;"
+             " const spin = () => { if (!stop && n < 100000) { n++;"
+             " Promise.resolve().then(spin); } };"
+             " Promise.resolve().then(spin); return import(") +
+         spec + ").then(() => { stop = true; return n; }); })()";
 }
+
+std::string Ticks(const char* spec) { return Settle(TicksExpr(spec)); }
 
 void ExpectSameTicks(const char* name, const char* a, const char* b) {
   const std::string ta = Ticks(a);
@@ -530,6 +532,12 @@ void FileAndJsonCases() {
                   "'./good.json?t1'", "'./esm-default.mjs?t1'");
   ExpectSameTicks("cached JSON import takes as long as a module",
                   "'./good.json?t1'", "'./esm-default.mjs?t1'");
+  ExpectSameTicks("an evaluated module settles as its first import did",
+                  "'./esm-default.mjs?t2'", "'./esm-default.mjs?t2'");
+  Expect("turns to import an evaluated module",
+         TicksExpr("'./esm-default.mjs?t2'"), "OK 2");
+  Expect("turns to import an evaluated module with top-level await",
+         TicksExpr("'./tla.mjs'"), "OK 2");
 }
 
 void ImportMetaCases() {
