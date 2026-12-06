@@ -47,10 +47,11 @@ std::string Seconds(double seconds) {
 }
 
 // `entry` may be empty (HoldBoot); `module` and `key` are its module and
-// registry key.
+// registry key. `owns`: the boot started the evaluation, so a termination or
+// the deadline evicts it.
 BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
                 v8::Local<v8::Module> module, v8::Local<v8::Promise> entry,
-                const std::string& key, const BootOptions& options,
+                const std::string& key, bool owns, const BootOptions& options,
                 const Deadline& deadline) {
   const auto state = [&entry] {
     return entry.IsEmpty() ? v8::Promise::kFulfilled : entry->State();
@@ -89,7 +90,7 @@ BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
   }
 
   if (terminated) {
-    if (state() == v8::Promise::kPending) {
+    if (owns && state() == v8::Promise::kPending) {
       EvictInstance(isolate, key, module);
     }
     NS_TRACE(TraceCategory::kEsm, "[boot][terminated] %s", key.c_str());
@@ -121,7 +122,9 @@ BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
                     "home thread cannot wait for it");
     }
     NS_TRACE(TraceCategory::kEsm, "[boot][timeout] %s", key.c_str());
-    EvictInstance(isolate, key, module);
+    if (owns) {
+      EvictInstance(isolate, key, module);
+    }
     throw JsError("The main entry module '" + key + "' never settled within " +
                   Seconds(options.deadlineSeconds) + "s");
   }
@@ -146,8 +149,8 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
   // Empty when nothing is left to settle.
   v8::Local<v8::Promise> promise;
   (void)loaded.promise.ToLocal(&promise);
-  return Hold(isolate, context, loaded.module, promise, loaded.key, options,
-              deadline);
+  return Hold(isolate, context, loaded.module, promise, loaded.key,
+              loaded.started, options, deadline);
 }
 
 BootOutcome HoldBoot(v8::Local<v8::Context> context,
@@ -155,7 +158,7 @@ BootOutcome HoldBoot(v8::Local<v8::Context> context,
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   BootScope scope(isolate);
   return Hold(isolate, context, v8::Local<v8::Module>(),
-              v8::Local<v8::Promise>(), "", options,
+              v8::Local<v8::Promise>(), "", false, options,
               DeadlineAfterSeconds(options.deadlineSeconds))
       .outcome;
 }

@@ -1086,6 +1086,16 @@ void BootCases() {
   });
 
   WithRuntime([] {
+    Run("import('./released-runs.mjs')");
+    Pump(20);
+    ExpectPrefix("the deadline on an entry an import() started",
+                 Boot("/released-runs.mjs", StrictBoot(0.1)),
+                 "JsError The main entry module '" + Key("/released-runs.mjs") +
+                     "' never settled within 0.1s");
+    Check(Registered("/released-runs.mjs"), "leaves it registered");
+  });
+
+  WithRuntime([] {
     ExpectEq("termination outranks settlement",
              Boot("/tla-settle-terminate.mjs", StrictBoot()), "Terminated");
     Check(Registered("/tla-settle-terminate.mjs"),

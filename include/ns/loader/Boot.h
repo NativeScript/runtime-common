@@ -54,7 +54,8 @@ struct BootResult {
 //   <reason's message>") when the evaluation rejects, synchronously or later
 //   during the hold, also when handOff is true by then; the root is evicted;
 // - JsError "The main entry module '<key>' never settled within <N>s" when
-//   the deadline passes with the evaluation pending; the root is evicted. A
+//   the deadline passes with the evaluation pending; the root is evicted if
+//   this call started its evaluation (not an earlier import()). A
 //   deadline that passes with only graph walks running returns kSettled;
 // - JsError "The main entry module '<key>' is still evaluating, and a boot
 //   off the event loop's home thread cannot wait for it": the hold never
@@ -64,7 +65,7 @@ struct BootResult {
 // - JsError "A boot call is already running on this isolate" when called
 //   from inside RunMainEntry or HoldBoot;
 // - Terminated when the isolate is terminating, which outranks a boot that
-//   settled; a pending entry is evicted.
+//   settled; a pending entry is evicted as at the deadline.
 BootResult RunMainEntry(v8::Local<v8::Context> context,
                         const std::string& pathOrUrl,
                         const BootOptions& options);

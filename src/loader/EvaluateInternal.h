@@ -17,6 +17,8 @@ struct LoadedModule {
   std::string key;
   // What EvaluateModuleGraph returned for the root.
   v8::MaybeLocal<v8::Promise> promise;
+  // Whether this load called Evaluate() on the root, and so may evict it.
+  bool started = false;
 };
 
 // LoadEsModule, with the module, its key and its evaluation promise. The walk

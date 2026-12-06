@@ -445,6 +445,7 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
     }
   }
   loaded.module = module;
+  loaded.started = module->GetStatus() == v8::Module::kInstantiated;
   loaded.promise =
       EvaluateModuleGraphUntil(context, module, key, options, deadline);
   return loaded;

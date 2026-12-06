@@ -27,11 +27,11 @@ namespace nativescript::common::loader {
 // is evicted, and only while `key` still maps to `module`: on a failed
 // Evaluate(), and on a termination or a kThrow deadline with the promise
 // still pending. An evaluation started elsewhere (an import()) is waited for
-// and left registered. Under kThrow the promise is marked handled before
-// pumping; under kReturnPending it is not, since the caller gets it back.
-// Under kSyncPumping, options.deadlineSeconds bounds the wait, and
-// loader::Quiesce ends it.
-// Throws:
+// and left registered. A rejection evicts `module` whoever started it, while
+// `key` still maps to it, so the next load evaluates it again. Under kThrow the
+// promise is marked handled before pumping; under kReturnPending it is not,
+// since the caller gets it back. Under kSyncPumping, options.deadlineSeconds
+// bounds the wait, and loader::Quiesce ends it. Throws:
 // - JsError "require() cannot load ES module '<key>': the module graph
 //   contains top-level await. ..." under kSyncStrict, before evaluating, so
 //   the graph stays loadable through import();
