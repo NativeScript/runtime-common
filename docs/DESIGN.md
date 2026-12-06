@@ -1,16 +1,13 @@
 # A shared module-loader core for the iOS and Android runtimes
 
-Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
-repository and its build wiring) is done, step 4 (the app-file seam and the
-code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
-HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
-as six units with its questions decided; unit 6.1, module identity, is built in
-`ns/loader/ModuleIdentity.h`, and unit 6.2, loader state and the registry, in
-`ns/loader/LoaderState.h` and `ns/loader/ModuleRegistry.h`; 6.3, the
-resolver, in `ns/loader/Resolver.h`; 6.4, the graph walk, in
-`ns/loader/GraphLoad.h`. F3 (a submodule repository), F7 (the
-`nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
-open. iOS #622 has since merged (052675a1); its Android port is
+Status: proposal, 2026-12-04, updated 2026-12-06. Steps 1–6 of §9 are built
+and adopted by both runtimes' draft PRs: the build wiring, the foundation
+headers, the loop interface, the app-file seam and code cache
+(`ns/AppFiles.h`, `ns/loader/`), the HTTP policy core (`ns/http/`) and the
+ESM core (`ns/loader/`). Step 7, the evaluation layer and main-entry boot, is
+built in `ns/loader/Evaluate.h` and `ns/loader/Boot.h`. Step 8, the CommonJS
+core, has its questions decided. F3 (a submodule repository), F7 (the
+`nativescript::common` namespace), D1–D10, A1–A10 and C1–C5 are decided. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
 
 Baseline: NativeScript/ios `origin/main` 73c99f9f, NativeScript/android
@@ -159,8 +156,8 @@ Already identical in substance:
  │   esm/   registry, identity, import maps, resolver, graph     │
  │          walk, dynamic import, import.meta, ns:module binding │
  │   cjs/   resolver (node_modules walk), wrapper, require cache │
- │   eval/  EvaluateModuleGraph, settle policies, entry probes,  │
- │          boot backstop loop                                   │
+ │   eval/  EvaluateModuleGraph, settle policies, main-entry     │
+ │          boot (a pumping require of the entry)                │
  │   cache/ code-cache format, naming, freshness, deferred       │
  │          creation queue (#622 shape)                          │
  │   http/  gate, canonicalization, classification, retry and    │
@@ -404,12 +401,12 @@ Built: `ns/Loop.h` (`Loop`, `PumpMode`, `PumpResult`, `platform::LoopFor`) and
   per "Performance before neutrality" above. Comparing two runtimes for
   identity across threads still uses an id, because V8 reuses isolate
   addresses; that is a comparison, not a per-call lookup.
-- **The iOS boot backstop has a special case:** each slice also runs
-  `Tasks::Drain()`, where `UIApplicationMain` may take over and never return
-  (`NativeScript.mm:175-176`). The graph walk never does this. So the core owns
-  the backstop loop (poll entry → pump slice → evict or throw), and the
-  platform supplies a per-slice hook (§5). Invariant: the core holds no RAII
-  state across that hook, because it may never come back.
+- **iOS boot hands off to `UIApplicationMain`,** which never returns. A JS
+  call to it only queues a task that `Tasks::Drain()` runs once the boot call
+  has returned, outside the Locker. The core's boot call takes a hand-off
+  predicate instead of a per-slice hook (step 7): it stops pumping when the
+  predicate says the task is queued, so the core holds nothing when
+  `UIApplicationMain` takes over.
 - **The mode can change between slices.** The Android #622 port's outer loop
   switches modes as pending HTTP fetches come and go (diff ~1437-1448). A
   fixed mode per `PumpUntil` call is enough.
@@ -741,9 +738,10 @@ the #383/#444 ↔ android#1965/#2021 work):
   its promise is still pending.
 - The three settle policies, with static `createPumpingRequire` defaults and no
   boot-aware defaults.
-- A local (non-HTTP) TLA settle window that stays short (1 s). The core's
-  `PumpUntil` modes must not unify it with the 60 s deadline;
-  `EventLoopTests` pins this.
+- No local (non-HTTP) entry waits in place for its top-level await: the main
+  entry boots as a pumping require, and a worker or tool entry returns its
+  pending promise to its own event loop (decided 2026-12-06; this replaced the
+  1 s local window).
 - Failures throw the same way in every build.
 - Loader vocabulary is per isolate and copied to workers.
 - Import maps are validated in full before they are swapped in.
@@ -826,7 +824,7 @@ plugins and tools that parse stack traces handle `app:///`, the default flips
 | C2 | `LoadESModule` after a terminated pump | iOS throws "interrupted by isolate termination"; Android returns the namespace | Same rule: "the termination path always throws". Android regressed |
 | C3 | Deadline clock | iOS wall clock; Android `steady_clock` | `steady_clock` |
 | C4 | File `import()` pumping | #622: async; Android main: sync pump | #622 |
-| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | **Decided 2026-12-05:** Android |
+| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | **Decided 2026-12-05:** Android. Step 7 replaced the backstop: boot is a pumping require of the main entry that throws on any rejection, and each runtime makes that fatal |
 
 ### D. HTTP (report C §3 D1–D10): decided 2026-12-05
 
