@@ -12,6 +12,7 @@
 #include "loader/CommonJsInternal.h"
 #include "loader/ImportInternal.h"
 #include "loader/LoaderStateInternal.h"
+#include "loader/ModuleRunScope.h"
 #include "ns/AppFiles.h"
 #include "ns/Platform.h"
 #include "ns/RuntimeAccess.h"
@@ -367,9 +368,14 @@ std::optional<v8::Local<v8::Value>> LoadCommonJs(
       ToV8String(isolate, dir)};
   {
     v8::TryCatch tc(isolate);
-    if (function
-            ->Call(context, self, static_cast<int>(args.size()), args.data())
-            .IsEmpty()) {
+    bool ran = false;
+    InModuleRunScope(*config, path, [&] {
+      ran =
+          !function
+               ->Call(context, self, static_cast<int>(args.size()), args.data())
+               .IsEmpty();
+    });
+    if (!ran) {
       Forget(isolate, path, module);
       JsError::ThrowCaught(isolate, tc,
                            "Error calling module function " + path);

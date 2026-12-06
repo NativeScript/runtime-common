@@ -3,6 +3,7 @@
 #include <string>
 
 #include "loader/LoaderStateInternal.h"
+#include "loader/ModuleRunScope.h"
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
 #include "ns/loader/LoaderState.h"
@@ -78,7 +79,10 @@ v8::Local<v8::Module> GetOrCreateRequireFacade(v8::Local<v8::Context> context,
   }
 
   v8::Local<v8::Value> result;
-  if (!facade->Evaluate(context).ToLocal(&result)) {
+  v8::MaybeLocal<v8::Value> evaluation;
+  InModuleRunScope(LoaderConfigFor(isolate), label,
+                   [&] { evaluation = facade->Evaluate(context); });
+  if (!evaluation.ToLocal(&result)) {
     JsError::ThrowCaught(isolate, tryCatch,
                          "Cannot evaluate the require() facade for " + label);
   }

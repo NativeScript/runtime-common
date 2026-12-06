@@ -11,6 +11,7 @@
 #include "loader/CommonJsInternal.h"
 #include "loader/ImportInternal.h"
 #include "loader/LoaderStateInternal.h"
+#include "loader/ModuleRunScope.h"
 #include "ns/AppFiles.h"
 #include "ns/JsError.h"
 #include "ns/Loop.h"
@@ -800,7 +801,14 @@ void LinkAndEvaluateForImport(v8::Isolate* isolate,
     // await is still pending reports that too, and Evaluate() hands back its
     // pending capability, so this import settles after that evaluation.
     v8::Local<v8::Value> evaluation;
-    if (!module->Evaluate(context).ToLocal(&evaluation)) {
+    v8::MaybeLocal<v8::Value> evaluated;
+    const LoaderConfig& config = LoaderConfigFor(isolate);
+    InModuleRunScope(config,
+                     config.moduleRunScope != nullptr
+                         ? FindKeyForModule(isolate, module)
+                         : std::string(),
+                     [&] { evaluated = module->Evaluate(context); });
+    if (!evaluated.ToLocal(&evaluation)) {
       NS_TRACE(TraceCategory::kEsm, "[dyn-import] evaluation failed %s",
                normalizedSpec.c_str());
       // A synthetic module's steps throw rather than reject: what a CommonJS
@@ -1097,7 +1105,10 @@ void LinkAndEvaluateForWaiters(
     v8::Local<v8::Value> evaluation;
     {
       v8::TryCatch evaluateTc(isolate);
-      if (!module->Evaluate(context).ToLocal(&evaluation)) {
+      v8::MaybeLocal<v8::Value> evaluated;
+      InModuleRunScope(LoaderConfigFor(isolate), key,
+                       [&] { evaluated = module->Evaluate(context); });
+      if (!evaluated.ToLocal(&evaluation)) {
         RemoveModuleFromRegistry(isolate, key);
         v8::Local<v8::Value> reason =
             ModuleFailureReason(isolate, evaluateTc, evaluateStage, reasonUrl);
@@ -1343,7 +1354,10 @@ void OnBlobText(const v8::FunctionCallbackInfo<v8::Value>& info) {
     v8::Local<v8::Value> evaluation;
     {
       v8::TryCatch evaluateTc(isolate);
-      if (!module->Evaluate(context).ToLocal(&evaluation)) {
+      v8::MaybeLocal<v8::Value> evaluated;
+      InModuleRunScope(LoaderConfigFor(isolate), key,
+                       [&] { evaluated = module->Evaluate(context); });
+      if (!evaluated.ToLocal(&evaluation)) {
         RemoveModuleFromRegistry(isolate, key);
         v8::Local<v8::Value> reason = ModuleFailureReason(
             isolate, evaluateTc, "Failed to evaluate blob module", key);

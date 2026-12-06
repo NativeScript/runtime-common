@@ -65,6 +65,16 @@ struct LoaderConfig {
   std::string codeCacheDir;
   // The string passed to v8::V8::SetFlagsFromString (see ns/V8Flags.h).
   std::string v8Flags;
+  // Optional, null for none: runs `body(data)` once, inside whatever scope
+  // the runtime keeps per module (profiler frames, crash breadcrumbs). The
+  // loader brackets each CommonJS module's function call, named by its path,
+  // and each ES module evaluation it starts, named by the root's registry
+  // key (V8 evaluates the root's whole graph inside it; a CommonJS module
+  // imported there gets its own nested scope). On the isolate's thread,
+  // under its Locker; `name` lives until the call returns; `body` throws no
+  // C++ exception and may leave a V8 exception pending.
+  void (*moduleRunScope)(const char* name, void (*body)(void* data),
+                         void* data) = nullptr;
 };
 
 namespace platform {
