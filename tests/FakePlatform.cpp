@@ -56,6 +56,11 @@ nativescript::common::LoaderConfig& LoaderConfigStorage() {
   return *config;
 }
 
+std::function<void()>& RunJobHook() {
+  static auto* hook = new std::function<void()>();
+  return *hook;
+}
+
 bool StartsWith(const std::string& s, const char* prefix) {
   return s.rfind(prefix, 0) == 0;
 }
@@ -108,6 +113,11 @@ void ClearMessages() {
 void SetTraceEnabled(bool enabled) {
   std::lock_guard<std::mutex> lock(Mutex());
   traceEnabled = enabled;
+}
+
+void SetRunJobHook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  RunJobHook() = std::move(hook);
 }
 
 void SetConfig(const http::HttpLoaderConfig& config) {
@@ -300,6 +310,14 @@ void ApplyThreadPriority(ThreadPriority) {
 
 void RunJob(const std::function<void()>& job) {
   fake_platform::runJobCalls++;
+  std::function<void()> hook;
+  {
+    std::lock_guard<std::mutex> lock(Mutex());
+    hook = RunJobHook();
+  }
+  if (hook) {
+    hook();
+  }
   job();
 }
 

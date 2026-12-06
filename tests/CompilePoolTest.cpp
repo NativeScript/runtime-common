@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -246,6 +247,167 @@ void TestJobAfterCloseSkipsWork() {
   Check(work.load() == 0, "no work once closed");
 }
 
+// Enter before the close, Post after the drain's first Discard: the next
+// service round discards the job, and the drain waits for it.
+void TestPostAfterFirstDiscard() {
+  CompilePool& pool = NewPool(1);
+  int other = 0;
+  Latch blockerRunning;
+  Latch releaseBlocker;
+  Latch blockerDone;
+  pool.Post(&other, kStack, [&](bool) {
+    blockerRunning.Open();
+    releaseBlocker.Wait();
+    blockerDone.Open();
+  });
+  blockerRunning.Wait();
+
+  auto liveness =
+      std::make_shared<RuntimeLiveness>(nullptr, std::weak_ptr<Loop>());
+  Check(liveness->Enter(), "section taken before the close");
+  RuntimeLiveness* raw = liveness.get();
+  Latch firstDiscardDone;
+  std::atomic<int> discards{0};
+  std::atomic<int> runs{0};
+  std::atomic<bool> drainReturned{false};
+  std::atomic<bool> leftBeforeDrainReturned{false};
+  std::thread drain([&] {
+    liveness->CloseAndDrain([&pool, raw, &firstDiscardDone] {
+      pool.Discard(raw);
+      firstDiscardDone.Open();
+    });
+    drainReturned = true;
+  });
+  firstDiscardDone.Wait();
+  Check(pool.Post(raw, kStack,
+                  [&, token = liveness](bool run) mutable {
+                    (run ? runs : discards)++;
+                    leftBeforeDrainReturned = !drainReturned.load();
+                    const std::shared_ptr<RuntimeLiveness> moved =
+                        std::move(token);
+                    moved->Leave();
+                  }),
+        "late post");
+  drain.join();
+  releaseBlocker.Open();
+  blockerDone.Wait();
+  Check(discards.load() == 1 && runs.load() == 0,
+        "the late job was discarded by a later round");
+  Check(leftBeforeDrainReturned.load(),
+        "the drain waited for the late job's section");
+}
+
+// A job the pool has taken off its queue but not yet run is out of
+// Discard's reach: it runs with run == true, sees the token closed, and the
+// drain waits for it.
+void TestDiscardBetweenPopAndRun() {
+  CompilePool& pool = NewPool(1);
+  auto liveness =
+      std::make_shared<RuntimeLiveness>(nullptr, std::weak_ptr<Loop>());
+  RuntimeLiveness* raw = liveness.get();
+  Latch popped;
+  Latch releasePopped;
+  fake_platform::SetRunJobHook([&] {
+    popped.Open();
+    releasePopped.Wait();
+  });
+  std::atomic<int> runs{0};
+  std::atomic<int> discards{0};
+  std::atomic<int> work{0};
+  Check(liveness->Enter(), "section");
+  Check(pool.Post(raw, kStack,
+                  [&, token = liveness](bool run) mutable {
+                    (run ? runs : discards)++;
+                    if (run && token->IsAlive()) {
+                      work++;
+                    }
+                    const std::shared_ptr<RuntimeLiveness> moved =
+                        std::move(token);
+                    moved->Leave();
+                  }),
+        "post");
+  popped.Wait();
+  fake_platform::SetRunJobHook(nullptr);
+  int rounds = 0;
+  const bool waited = liveness->CloseAndDrain([&] {
+    pool.Discard(raw);
+    if (rounds++ == 0) {
+      releasePopped.Open();
+    }
+  });
+  Check(waited, "the drain waited for the popped job");
+  Check(runs.load() == 1 && discards.load() == 0,
+        "the popped job ran rather than being discarded");
+  Check(work.load() == 0, "and did no work on the closed token");
+}
+
+// Once CloseAndDrain returns, no thread is inside a section and none can
+// enter: a transport thread hands sections to pool jobs and two more threads
+// take short ones, while the isolate's thread closes the token at a random
+// point.
+void TestConcurrentCloseAndDrain() {
+  // Sized for a few seconds under TSan. An Enter that checks the token
+  // before taking its mutex shows hundreds of violations at this count.
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
+  constexpr int kIterations = 5000;
+#else
+  constexpr int kIterations = 20000;
+#endif
+#else
+  constexpr int kIterations = 20000;
+#endif
+  CompilePool& pool = NewPool(3);
+  std::atomic<long> violations{0};
+  std::mt19937 rng(7);
+  for (int iteration = 0; iteration < kIterations; iteration++) {
+    auto token =
+        std::make_shared<RuntimeLiveness>(nullptr, std::weak_ptr<Loop>());
+    auto dead = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 3; t++) {
+      threads.emplace_back([&, t] {
+        while (!stop.load(std::memory_order_relaxed)) {
+          if (!token->Enter()) {
+            continue;
+          }
+          if (t != 0) {
+            if (dead->load()) {
+              violations++;
+            }
+            token->Leave();
+            continue;
+          }
+          const bool posted = pool.Post(
+              token.get(), kStack,
+              [token = token, dead, &violations](bool) mutable {
+                if (dead->load()) {
+                  violations++;
+                }
+                const std::shared_ptr<RuntimeLiveness> moved = std::move(token);
+                moved->Leave();
+              });
+          if (!posted) {
+            token->Leave();
+          }
+        }
+      });
+    }
+    for (volatile unsigned spin = rng() % 3000; spin > 0; spin = spin - 1) {
+    }
+    RuntimeLiveness* raw = token.get();
+    token->CloseAndDrain([&pool, raw] { pool.Discard(raw); });
+    dead->store(true);
+    stop = true;
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+  }
+  Check(violations.load() == 0,
+        "no section outlived the drain or started after it");
+}
+
 void TestFileJobSignal() {
   FileJobSignal signal;
   const uint64_t seen = signal.Generation();
@@ -277,6 +439,9 @@ int main() {
   TestPoolDiscardsOneOwner();
   TestDrainDoesNotWaitForOtherOwners();
   TestJobAfterCloseSkipsWork();
+  TestPostAfterFirstDiscard();
+  TestDiscardBetweenPopAndRun();
+  TestConcurrentCloseAndDrain();
   TestFileJobSignal();
   if (failures > 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -22,6 +22,10 @@ namespace http = nativescript::common::http;
 extern std::atomic<int> threadPriorityCalls;
 extern std::atomic<int> runJobCalls;
 
+// Called by platform::RunJob on the pool thread before each job, once the
+// pool has taken the job off its queue. Empty to remove.
+void SetRunJobHook(std::function<void()> hook);
+
 // Every Log() and enabled Trace() message, in order.
 std::vector<std::string> LoggedMessages();
 std::vector<std::string> TracedMessages();
