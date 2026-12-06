@@ -1,21 +1,23 @@
 #include "ns/loader/NsModuleBinding.h"
 
+#include <cmath>
 #include <exception>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "loader/CallbackGuard.h"
 #include "ns/JsError.h"
 #include "ns/Platform.h"
 #include "ns/Trace.h"
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleFetch.h"
 #include "ns/http/ModuleTransport.h"
+#include "ns/loader/CommonJs.h"
 #include "ns/loader/GraphLoad.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleRegistry.h"
-#include "ns/loader/Transitional.h"
 
 namespace nativescript::common::loader {
 
@@ -26,23 +28,6 @@ using platform::TraceCategory;
 void ThrowTypeError(v8::Isolate* isolate, const std::string& message) {
   isolate->ThrowException(
       v8::Exception::TypeError(ToV8String(isolate, message)));
-}
-
-// Runs `body` as the whole of a V8 callback.
-template <typename Body>
-void Guarded(const v8::FunctionCallbackInfo<v8::Value>& info, Body body) {
-  v8::Isolate* isolate = info.GetIsolate();
-  try {
-    body();
-  } catch (const JsError& error) {
-    error.ThrowToV8(isolate);
-  } catch (const Terminated& terminated) {
-    terminated.ThrowToV8(isolate);
-  } catch (const std::exception& error) {
-    JsError(std::string("C++ exception: ") + error.what()).ThrowToV8(isolate);
-  } catch (...) {
-    JsError("C++ exception").ThrowToV8(isolate);
-  }
 }
 
 constexpr const char* kLoaderConfigKeys[] = {"importMap", "volatilePatterns",
@@ -401,9 +386,38 @@ void StreamedCompileStatsCallback(
   info.GetReturnValue().Set(stats);
 }
 
-template <void (*Callback)(const v8::FunctionCallbackInfo<v8::Value>&)>
-void GuardedCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
-  Guarded(info, [&] { Callback(info); });
+void CreateRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  if (info.Length() < 1 || !info[0]->IsString()) {
+    throw JsError("createRequire expects a base directory string",
+                  JsErrorType::kTypeError);
+  }
+  const bool pumping = info.Length() > 1 && info[1]->BooleanValue(isolate);
+  ModuleEvaluationOptions options = ModuleEvaluationOptions::Require(
+      pumping ? ModuleEvaluationPolicy::kSyncPumping
+              : ModuleEvaluationPolicy::kSyncStrict);
+  if (info.Length() > 2 && info[2]->IsNumber()) {
+    const double deadline = info[2].As<v8::Number>()->Value();
+    if (!std::isfinite(deadline) || deadline <= 0) {
+      throw JsError(
+          "createRequire: 'deadlineSeconds' must be a positive finite number",
+          JsErrorType::kTypeError);
+    }
+    options.deadlineSeconds = deadline;
+  }
+  if (info.Length() > 3 && info[3]->IsBoolean()) {
+    options.timeoutBehavior =
+        info[3]->IsTrue()
+            ? ModuleEvaluationOptions::TimeoutBehavior::kThrow
+            : ModuleEvaluationOptions::TimeoutBehavior::kReturnPending;
+  }
+  if (info.Length() > 4 && info[4]->IsBoolean()) {
+    options.pumpPlatformWork = info[4]->IsTrue();
+  }
+  info.GetReturnValue().Set(
+      RequireFunctionFor(context, ToString(isolate, info[0]), options));
 }
 
 bool Install(v8::Local<v8::Context> context, v8::Local<v8::Object> binding,
@@ -432,6 +446,7 @@ bool BuildNsModuleBinding(v8::Local<v8::Context> context,
       {"getLoadedModuleUrls", GuardedCallback<GetLoadedModuleUrlsCallback>},
       {"setHttpCacheEnabled", GuardedCallback<SetHttpCacheEnabledCallback>},
       {"clearHttpCache", GuardedCallback<ClearHttpCacheCallback>},
+      {"createRequire", GuardedCallback<CreateRequireCallback>},
   };
   const Member diagnosticMembers[] = {
       {"canonicalizeHttpUrlKey",
@@ -445,9 +460,6 @@ bool BuildNsModuleBinding(v8::Local<v8::Context> context,
     if (!Install(context, binding, member.name, member.callback)) {
       return false;
     }
-  }
-  if (!platform::InstallCreateRequireBinding(context, binding)) {
-    return false;
   }
   if (diagnostics) {
     for (const Member& member : diagnosticMembers) {

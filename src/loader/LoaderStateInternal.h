@@ -85,7 +85,7 @@ struct ModuleLoaderState {
 
   std::shared_ptr<const LoaderConfig> config;
   bool closing = false;
-  // A RunMainEntry or HoldBoot is running.
+  // A RunMainEntry is running.
   bool booting = false;
   LoaderVocabulary vocabulary;
   RegistryTable<V8ModuleTraits> registry;
@@ -99,6 +99,13 @@ struct ModuleLoaderState {
   // require()'s memos (ns/loader/CommonJs.h); InvalidateModules clears both.
   PackageJsonCache packages;
   RequireResolveCache requireResolutions;
+  // require()'s cache: module objects by canonical path. A CommonJS module
+  // is in it while it runs; an ES module never is.
+  std::unordered_map<std::string, v8::Global<v8::Object>> requireCache;
+  // RequireFunctionFor's functions, by directory and options.
+  std::unordered_map<std::string, v8::Global<v8::Function>> requireFunctions;
+  // require.main; empty until a CommonJS entry runs.
+  v8::Global<v8::Object> mainModule;
   // Oldest first, one per path, at most kMaxDetectedCommonJsFunctions; empty
   // once Quiesce ran.
   std::deque<DetectedCommonJsFunction> detectedCommonJsFunctions;

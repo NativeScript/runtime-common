@@ -38,18 +38,22 @@ struct BootResult {
   v8::Local<v8::Promise> pendingEntry;
 };
 
-// Loads, links and evaluates the app's main ES module entry at `pathOrUrl`
-// (an absolute file path or an http(s) URL; see IsEsModuleEntry), then holds
-// the thread, pumping PumpMode::kPlatformWork so timers run, until its
-// evaluation settles and every module graph walk of this isolate has ended
-// (an import() nobody awaited included), or until options.handOff.
+// Runs the app's main entry at `pathOrUrl`, an absolute file path or an
+// http(s) URL, then holds the thread, pumping PumpMode::kPlatformWork so
+// timers run, until its evaluation settles and every module graph walk of
+// this isolate has ended (an import() nobody awaited included), or until
+// options.handOff. An ES module entry (IsEsModuleEntry, or a .js file with
+// ES module syntax) is loaded, linked and evaluated; any other file runs as
+// RunCommonJsEntry runs it, synchronously, and the hold waits for the graph
+// walks alone.
 //
 // options.deadlineSeconds covers the load (an http(s) graph walk included)
 // and the hold together. The entry's promise is marked handled before the
 // hold pumps: a rejection is reported by the throw below, not as unhandled.
 //
 // Throws:
-// - what LoadEsModule throws while loading;
+// - what LoadEsModule throws while loading, and what require() throws for a
+//   CommonJS entry (ns/loader/CommonJs.h);
 // - JsError::FromValue(reason, "Module evaluation promise rejected: <key> —
 //   <reason's message>") when the evaluation rejects, synchronously or later
 //   during the hold, also when handOff is true by then; the root is evicted;
@@ -63,20 +67,20 @@ struct BootResult {
 // - JsError "The module loader is shutting down" after loader::Quiesce,
 //   also when Quiesce ends the hold with the entry pending;
 // - JsError "A boot call is already running on this isolate" when called
-//   from inside RunMainEntry or HoldBoot;
+//   from inside RunMainEntry;
 // - Terminated when the isolate is terminating, which outranks a boot that
 //   settled; a pending entry is evicted as at the deadline.
 BootResult RunMainEntry(v8::Local<v8::Context> context,
                         const std::string& pathOrUrl,
                         const BootOptions& options);
 
-// RunMainEntry's hold, for an entry the caller ran itself (a CommonJS main
-// module): pumps until this isolate's module graph walks have ended or
-// options.handOff. Off the loop's home thread it does not pump and returns
-// kSettled. Throws JsError "The module loader is shutting down" after
-// loader::Quiesce, the re-entrancy JsError, and Terminated.
-BootOutcome HoldBoot(v8::Local<v8::Context> context,
-                     const BootOptions& options);
+// A worker's or a tool's CommonJS entry: the file at absolute `path` runs
+// now, as require() runs a module (ns/loader/CommonJs.h), and becomes
+// require.main. A .js file with ES module syntax runs as RunEsModuleEntry
+// runs it and returns what that returns; otherwise empty. Throws what
+// require() throws, the entry's own throw included.
+v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context> context,
+                                             const std::string& path);
 
 // A worker's or a tool's ES module entry. A local file is evaluated without
 // pumping: a top-level await still running returns its pending evaluation

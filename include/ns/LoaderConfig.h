@@ -56,6 +56,10 @@ struct LoaderConfig {
   // Extensions, dot included, of files require() loads as native addons
   // (".so" on Android).
   std::vector<std::string> nativeAddonExtensions;
+  // `this` at a CommonJS module's top level: false, a new empty object;
+  // true, a new object whose __extends is global.__extends, as TypeScript's
+  // emitted `this && this.__extends` helper reads it (Android).
+  bool commonJsThisHasExtends = false;
   bool codeCacheEnabled = false;
   // Absolute, no trailing slash; writable.
   std::string codeCacheDir;

@@ -23,13 +23,13 @@
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleTransport.h"
 #include "ns/loader/CodeCache.h"
+#include "ns/loader/CommonJs.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/NsModuleBinding.h"
 #include "ns/loader/RequireEsm.h"
-#include "ns/loader/Transitional.h"
 
 using namespace nativescript::common;
 using v8host::Clock;
@@ -180,14 +180,16 @@ void FacadeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
 }
 
-// __requireFile(path): platform::RequireFileForImport, as require() runs it.
+// __requireFile(path): loader::RequireFile, as import of CommonJS runs it.
 void RequireFileCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  v8::Local<v8::Value> exports;
-  if (platform::RequireFileForImport(isolate->GetCurrentContext(),
-                                     ToString(isolate, info[0]))
-          .ToLocal(&exports)) {
-    info.GetReturnValue().Set(exports);
+  try {
+    info.GetReturnValue().Set(loader::RequireFile(isolate->GetCurrentContext(),
+                                                  ToString(isolate, info[0])));
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
   }
 }
 
@@ -328,10 +330,7 @@ void WriteFiles() {
        "import d from './exports.js'; export default d.b;");
   file("/cjs/cycle-a.mjs",
        "import b from './cycle-b.js'; export const a = 'A'; export default b;");
-  file("/cjs/cycle-b.js",
-       "const a = require('./cycle-a.mjs'); let seen;"
-       " try { seen = a.a; } catch (e) { seen = e.constructor.name; }"
-       " module.exports = { seen };");
+  file("/cjs/cycle-b.js", "require('./cycle-a.mjs'); module.exports = {};");
   file("/cjs/cycle-c.js",
        "exports.early = 1; const d = require('./cycle-d.js');"
        " exports.late = d.fromC;");
@@ -655,7 +654,8 @@ void CommonJsCases() {
 
   Expect("ES module importing a CommonJS .js that requires it back",
          "import('./cjs/cycle-a.mjs').then(m => m.default)",
-         "OK {\"seen\":\"ReferenceError\"}");
+         "REJECT Error: Cannot require() ES Module " + g_mode.root +
+             "/cjs/cycle-a.mjs in a cycle.");
   Expect("CommonJS cycle under import",
          "import('./cjs/cycle-c.js').then(m => m.default)",
          "OK {\"early\":1,\"late\":1}");
@@ -684,7 +684,6 @@ void CommonJsCases() {
     loader::InvalidateModules(
         isolate, context,
         {g_mode.root + "/cjs/memo-cjs.js", g_mode.root + "/cjs/memo-esm.js"});
-    g_rt->requireCache.erase(g_mode.root + "/cjs/memo-cjs.js");
     fake_platform::SetFile(g_mode.root + "/cjs/memo-cjs.js",
                            "export default 22;  ", "1");
     fake_platform::SetFile(g_mode.root + "/cjs/memo-esm.js",
@@ -822,8 +821,11 @@ void BindingCases() {
          "\"createRequire\"]");
   Expect("ns:module member names", "Promise.resolve(__ns.configureLoader.name)",
          "OK configureLoader");
-  Expect("createRequire is the runtime's",
-         "Promise.resolve(__ns.createRequire('/d'))", "OK require:/d");
+  Expect("createRequire is the core's require",
+         "Promise.resolve([__ns.createRequire('/d').name,"
+         " __ns.createRequire('/d') === __ns.createRequire('/d/'),"
+         " __ns.createRequire('/d') !== __ns.createRequire('/d', true)])",
+         "OK [\"require\",true,true]");
 
   Expect("configureLoader without an object",
          "(async () => __ns.configureLoader(5))()",

@@ -142,12 +142,14 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
 
   size_t hits = 0;
   for (const std::string& key : keys) {
-    const bool present = state->registry.Contains(key);
+    const bool present =
+        state->registry.Contains(key) || state->requireCache.count(key) != 0;
     hits += present ? 1 : 0;
     NS_TRACE(TraceCategory::kRegistry, "invalidate %s key=%s",
              present ? "HIT " : "MISS", key.c_str());
     RejectInvalidatedImports(isolate, context, *state, key);
     EraseKey(isolate, *state, key, key);
+    state->requireCache.erase(key);
   }
   NS_TRACE(TraceCategory::kRegistry,
            "invalidate summary unique=%zu hits=%zu misses=%zu (registry "

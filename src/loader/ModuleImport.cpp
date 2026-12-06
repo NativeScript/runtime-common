@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "loader/CommonJsInternal.h"
 #include "loader/ImportInternal.h"
 #include "loader/LoaderStateInternal.h"
 #include "ns/AppFiles.h"
@@ -643,16 +644,34 @@ v8::MaybeLocal<v8::Module> LoadJsonFileModule(
   if (!existing.IsEmpty() && existing->GetStatus() != v8::Module::kErrored) {
     return existing;
   }
+  const std::string url =
+      ReportedModuleUrl(resolution.key, LoaderConfigFor(isolate));
+  if (resolution.key == resolution.path) {
+    // Without a query, the value is require()'s, as in Node.
+    if (!existing.IsEmpty()) {
+      RemoveModuleFromRegistry(isolate, resolution.key);
+    }
+    v8::Local<v8::Value> value;
+    try {
+      value = RequireJsonFile(context, resolution.path, url);
+    } catch (const JsError& error) {
+      error.ThrowToV8(isolate);
+      return v8::MaybeLocal<v8::Module>();
+    } catch (const Terminated& terminated) {
+      terminated.ThrowToV8(isolate);
+      return v8::MaybeLocal<v8::Module>();
+    }
+    return CreateJsonModuleWithValue(isolate, value, resolution.key, url,
+                                     resolution.path);
+  }
   std::string text;
   if (!platform::ReadFile(resolution.path, text)) {
     isolate->ThrowException(
         NewError(isolate, "Cannot read module " + resolution.path));
     return v8::MaybeLocal<v8::Module>();
   }
-  return CreateJsonModule(
-      isolate, context, std::move(text), resolution.key,
-      ReportedModuleUrl(resolution.key, LoaderConfigFor(isolate)),
-      resolution.path);
+  return CreateJsonModule(isolate, context, std::move(text), resolution.key,
+                          url, resolution.path);
 }
 
 // The file module `resolution` names: its registry entry unless it errored,

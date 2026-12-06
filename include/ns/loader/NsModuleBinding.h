@@ -17,7 +17,12 @@ namespace nativescript::common::loader {
 //   changes nothing.
 // - invalidateModules(urls), getLoadedModuleUrls();
 // - setHttpCacheEnabled(enabled), clearHttpCache();
-// - createRequire, from platform::InstallCreateRequireBinding.
+// - createRequire(baseDir, pumping, deadlineSeconds, throwOnTimeout,
+//   pumpRunLoop): RequireFunctionFor(baseDir, options), the options
+//   Require(pumping ? kSyncPumping : kSyncStrict) with each of the last
+//   three that is not undefined applied. A deadline that is not a positive
+//   finite number throws a TypeError, as a base directory that is not an
+//   absolute path string does.
 // With `diagnostics` (debug builds), test diagnostics too:
 // canonicalizeHttpUrlKey(url), remoteUrlMatchesAllowlist(url, entries),
 // httpFetchDiagnostics(url) and streamedCompileStats().

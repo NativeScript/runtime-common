@@ -4,6 +4,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "FakePlatform.h"
@@ -17,7 +19,6 @@
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
-#include "ns/loader/Transitional.h"
 
 namespace v8host {
 
@@ -269,7 +270,6 @@ void DestroyRuntime(std::unique_ptr<HostRuntime> rt) {
     ns::loader::Quiesce(rt->isolate);
     rt->loop->Shutdown();
     rt->loop->SetContext(nullptr);
-    rt->requireCache.clear();
     rt->bag.Close();
     rt->bagClosed = true;
     rt->context.Reset();
@@ -314,104 +314,35 @@ std::shared_ptr<Loop> LoopFor(v8::Isolate* isolate) {
   return rt != nullptr ? rt->loop : nullptr;
 }
 
-namespace {
-
-// A require() for platform::RequireFileForImport: "./x" from the requiring
-// file's directory. A .mjs file must be registered already, and gives its
-// namespace even while it evaluates, as require(esm) of a module on the
-// stack does.
-void HostRequire(const v8::FunctionCallbackInfo<v8::Value>& info) {
-  v8::Isolate* isolate = info.GetIsolate();
-  v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  std::string specifier = ToString(isolate, info[0]);
-  if (specifier.rfind("./", 0) == 0) {
-    specifier = specifier.substr(1);
-  }
-  const std::string path = ToString(isolate, info.Data()) + specifier;
-  if (path.size() > 4 && path.compare(path.size() - 4, 4, ".mjs") == 0) {
-    v8::Local<v8::Module> module = loader::FindRegisteredModule(isolate, path);
-    if (module.IsEmpty() || module->GetStatus() < v8::Module::kEvaluating) {
-      isolate->ThrowException(v8::Exception::Error(
-          ToV8String(isolate, "host require: not loaded: " + path)));
-      return;
-    }
-    info.GetReturnValue().Set(module->GetModuleNamespace());
-    return;
-  }
-  v8::Local<v8::Value> exports;
-  if (RequireFileForImport(context, path).ToLocal(&exports)) {
-    info.GetReturnValue().Set(exports);
-  }
-}
-
-}  // namespace
-
-v8::MaybeLocal<v8::Value> RequireFileForImport(v8::Local<v8::Context> context,
-                                               const std::string& path) {
+// A Node-API name "host-addon", and any path with a ".node" extension: an
+// addon whose exports record the request and the module object it got.
+std::optional<v8::MaybeLocal<v8::Value>> RequireNativeAddon(
+    v8::Local<v8::Context> context, const std::string& request,
+    v8::Local<v8::Object> module) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  v8host::HostRuntime* rt = v8host::RuntimeOf(isolate);
-  v8::EscapableHandleScope scope(isolate);
-  v8::Local<v8::String> exportsKey = ToV8String(isolate, "exports");
-  auto cached = rt->requireCache.find(path);
-  if (cached != rt->requireCache.end()) {
-    return scope.EscapeMaybe(
-        cached->second.Get(isolate)->Get(context, exportsKey));
+  const bool named = request == "host-addon" || request == "host-addon-fails";
+  const bool path = request.size() > 5 &&
+                    request.compare(request.size() - 5, 5, ".node") == 0;
+  if (!named && !path) {
+    return std::nullopt;
   }
-  v8::Local<v8::Function> function;
-  try {
-    if (!loader::CompileFileCommonJs(
-             isolate, context, path,
-             loader::ReportedModuleUrl(path, loader::LoaderConfigFor(isolate)))
-             .ToLocal(&function)) {
-      return v8::MaybeLocal<v8::Value>();
-    }
-  } catch (const JsError& error) {
-    error.ThrowToV8(isolate);
-    return v8::MaybeLocal<v8::Value>();
-  } catch (const Terminated& terminated) {
-    terminated.ThrowToV8(isolate);
+  if (request == "host-addon-fails" ||
+      request.find("fails.node") != std::string::npos) {
+    isolate->ThrowException(
+        v8::Exception::Error(ToV8String(isolate, "addon boom: " + request)));
     return v8::MaybeLocal<v8::Value>();
   }
-  const std::string dirname = path.substr(0, path.rfind('/'));
-  v8::Local<v8::Object> module = v8::Object::New(isolate);
   v8::Local<v8::Object> exports = v8::Object::New(isolate);
-  v8::Local<v8::Function> require;
-  if (module->Set(context, exportsKey, exports).IsNothing() ||
-      !v8::Function::New(context, HostRequire, ToV8String(isolate, dirname))
-           .ToLocal(&require)) {
-    return v8::MaybeLocal<v8::Value>();
-  }
-  rt->requireCache[path].Reset(isolate, module);
-  v8::Local<v8::Value> args[] = {exports, require, module,
-                                 ToV8String(isolate, path),
-                                 ToV8String(isolate, dirname)};
-  if (function->Call(context, v8::Undefined(isolate), 5, args).IsEmpty()) {
-    rt->requireCache.erase(path);
-    return v8::MaybeLocal<v8::Value>();
-  }
-  return scope.EscapeMaybe(module->Get(context, exportsKey));
+  static_cast<void>(exports->CreateDataProperty(
+      context, ToV8String(isolate, "request"), ToV8String(isolate, request)));
+  static_cast<void>(exports->CreateDataProperty(
+      context, ToV8String(isolate, "module"),
+      module.IsEmpty() ? v8::Local<v8::Value>(v8::Null(isolate))
+                       : v8::Local<v8::Value>(module)));
+  return v8::MaybeLocal<v8::Value>(exports);
 }
 
-// createRequire(dir) returns "require:<dir>".
-bool InstallCreateRequireBinding(v8::Local<v8::Context> context,
-                                 v8::Local<v8::Object> binding) {
-  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  v8::Local<v8::Function> function;
-  return v8::Function::New(
-             context,
-             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-               v8::Isolate* isolate = info.GetIsolate();
-               info.GetReturnValue().Set(ToV8String(
-                   isolate, "require:" + ToString(isolate, info[0])));
-             })
-             .ToLocal(&function) &&
-         binding
-             ->CreateDataProperty(context, ToV8String(isolate, "createRequire"),
-                                  function)
-             .FromMaybe(false);
-}
-
-// One builtin, ns:test, exporting `builtin`.
+// One builtin, ns:test, exporting `builtin` and a frozen default holding it.
 v8::MaybeLocal<v8::Module> BuiltinModule(v8::Local<v8::Context> context,
                                          const std::string& specifier) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
@@ -429,7 +360,10 @@ v8::MaybeLocal<v8::Module> BuiltinModule(v8::Local<v8::Context> context,
   v8::ScriptOrigin origin(ToV8String(isolate, specifier), 0, 0, false, -1,
                           v8::Local<v8::Value>(), false, false, true);
   v8::ScriptCompiler::Source source(
-      ToV8String(isolate, "export const builtin = 42;"), origin);
+      ToV8String(isolate,
+                 "export const builtin = 42;"
+                 " export default Object.freeze({ builtin });"),
+      origin);
   v8::Local<v8::Module> module;
   v8::Local<v8::Value> evaluation;
   if (!v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(&module) ||
