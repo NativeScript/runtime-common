@@ -1149,11 +1149,9 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
     if (status == v8::Module::kErrored) {
       RemoveModuleFromRegistry(isolate, key);
     } else if (IsEvaluationInProgress(status)) {
+      // Otherwise a static import is evaluating it.
       if (!QueueWaiterIfInFlight(isolate, imports, key, existing, resolver)) {
-        // Being evaluated by a static import: its namespace is what a
-        // re-entrant import gets.
-        resolver->Resolve(context, existing->GetModuleNamespace())
-            .FromMaybe(false);
+        ParkImport(isolate, context, imports, existing, resolver, requestUrl);
       }
       return;
     } else if (status != v8::Module::kEvaluated) {

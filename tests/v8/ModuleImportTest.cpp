@@ -220,6 +220,7 @@ void WriteFiles() {
   file(
       "/attr-assert.mjs",
       "import d from './good.json' assert { type: 'json' }; export default d;");
+  file("/reenter-root.mjs", "import 'http://h.test/reenter-m.mjs';");
   file("/attr-http.mjs",
        "import d from 'http://h.test/good.json'; export default d.a;");
   for (const char* plain : {"/plain-k.mjs", "/plain-k2.mjs", "/plain-j.mjs",
@@ -288,6 +289,17 @@ void ServeHttp() {
     }
     if (path == "/side.mjs") {
       return ok("text/javascript", "globalThis.httpSideRan = 1;");
+    }
+    if (path == "/reenter-m.mjs") {
+      return ok("text/javascript",
+                "import './reenter-d.mjs'; await null; await null;"
+                " reenterOrder.push('body'); export const m = 'M';");
+    }
+    if (path == "/reenter-d.mjs") {
+      return ok("text/javascript",
+                "globalThis.reenterOrder = [];"
+                " globalThis.reenter = import('http://h.test/reenter-m.mjs')"
+                ".then(n => { reenterOrder.push('import ' + n.m); });");
     }
     if (path == "/t.mjs") {
       return ok("text/javascript", "export default {\"a\": 1};");
@@ -442,6 +454,10 @@ void HttpCases() {
   Expect("http syntax error", "import('http://h.test/syntax.mjs')",
          "REJECT Error: HTTP import compile failed: http://h.test/syntax.mjs "
          "— Uncaught SyntaxError: Unexpected token ';' (line 1:16)");
+  Expect("an http module statically imported by a file imports itself back",
+         "import('./reenter-root.mjs').then(() => reenter)"
+         ".then(() => reenterOrder.join())",
+         "OK body,import M");
   Expect("http cached", "import('http://h.test/tla.mjs').then(m => m.v)",
          "OK 7");
   ExpectSameTicks("cached http JSON import takes as long as a module",
