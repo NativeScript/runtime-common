@@ -732,10 +732,10 @@ the #383/#444 ↔ android#1965/#2021 work):
 | A1 | Path normalization for registry keys | Foundation `stringByStandardizingPath` (strips `/private`) | ESM lexical; CJS Java `getCanonicalPath` (realpath); #2104 makes all lexical | **Decided 2026-12-05:** lexical everywhere. Normalize the app root once at the boundary |
 | A2 | `file://` with `#`, `%`, spaces | `NSURL` (`#` is a fragment) | verbatim (`#` stays in the path) | **Decided 2026-12-05:** not `NSURL`: URL work in the core goes through the vendored ada parser (standing rule). A1 and A2 are the start of the deferred "canonical identity" sweep, so the HTTP-authority caveat from #586 still applies |
 | A3 | `file://` to absolute device paths | everything mapped under the app root | allowed | **Decided 2026-12-05:** allowed (Android, Node and browser semantics). An absolute `file://` path loads that file |
-| A4 | CJS bare-name precedence | `tns_modules/<n>` first, then `tns-core-modules/<n>` | `tns-core-modules/<n>` first, then `node_modules` walk | Node order. Keep the legacy roots only as config |
-| A5 | `node_modules` walk on iOS | none (5 shared specs `xit`) | yes | Turn on through `walkNodeModules`; the `xit`s become the acceptance list |
+| A4 | CJS bare-name precedence | `tns_modules/<n>` first, then `tns-core-modules/<n>` | `tns-core-modules/<n>` first, then `node_modules` walk | **Decided 2026-12-06:** Node order. `node_modules` from the requiring file's directory up to and including `<appRoot>/node_modules` (up to `/` for a file outside the app root), then the legacy roots as config (`globalModuleRoots`): `<appRoot>/tns_modules`, then `<appRoot>/tns_modules/tns-core-modules` |
+| A5 | `node_modules` walk on iOS | none (5 shared specs `xit`) | yes | **Decided 2026-12-06:** turn on through `walkNodeModules` (core config only); the `xit`s become the acceptance list |
 | A6 | Package `main` pointing at nothing | returns the missing path | falls back to `index` | Android (Node) |
-| A7 | CJS wrapper prologue | 61 chars `) { ` | 60 chars `){ ` (stack columns corrected by length) | Pick one. Invalidates one platform's classic caches once, which is safe only after B3 |
+| A7 | CJS wrapper prologue | 61 chars `) { ` | 60 chars `){ ` | **Decided 2026-12-06:** no text prologue. Compile with `ScriptCompiler::CompileFunction` and Node's parameters (`exports, require, module, __filename, __dirname`), so line-1 columns are exact, under a new code-cache kind and format version. Every classic cache is rejected once. If V8's code cache or the inspector's script reporting does not work for such a function, fall back to one text prologue for both. Neither side corrects error-stack columns for the prologue today; only Android's `extend()` class naming (`MetadataNode`) subtracts it |
 | A8 | `import.meta.dirname` | file modules only (#614) | always | **Decided 2026-12-05:** iOS (file modules only, as in Node) |
 | A9 | Import-map targets naming builtins, `blob:` resolution kind | yes | no | **Decided 2026-12-05:** iOS |
 | A10 | Script origins and `import.meta` of app files | `file:///app/<rel>` for both (BaseDir stripped) | `file://<absolute path>` for both | **Decided 2026-12-05:** see "App origins" below |
@@ -864,7 +864,7 @@ revisiting once the core is most of the code.
 
 ## 8. Bugs found while comparing (independent of unification)
 
-Each one existed on one side only. Rechecked on 2026-12-05 against both
+Most existed on one side only. Rechecked on 2026-12-05 against both
 runtimes' `main` and the draft adoption PRs (iOS #625, Android #2179); line
 numbers refer to those. "Fixed by" names the §9 step that retires the code
 when the fix does not come sooner: fixing it once in the core beats fixing it
@@ -877,10 +877,15 @@ twice in place.
 | Android | The sync HTTP fallback has no total-wait bound. The core passes `waitBound`, but the transport cannot cancel an attempt, so a trickling body can hold the JS thread | `HttpLoader.cpp` transport | in place: OkHttp `callTimeout` or a watchdog calling `Call.cancel()` / `disconnect()` (D7) |
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
-| iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
-| iOS | A package.json `main` entry comes back from `ResolvePath` unnormalized, so a CommonJS file reached through it and through `import` (`RequireFileForImport`, canonical path) can run twice under two require-cache keys | `ModuleInternal.mm` `ResolvePath` | step 8: one canonical require-cache key |
+| iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...`, through `createRequire` too | `ModuleInternal.mm:548` | step 8 |
+| iOS | `require("./")` from any module loads the app's main entry instead of the calling directory as a package | `ModuleInternal.mm:554` | step 8 |
+| both | `"main": "."` (or `"./"`, `""`) in a package.json recurses without end: iOS reads the same package.json again, Android loops through `loadAsDirectory`. Node resolves it to `./index.js` *(by reading)* | iOS `ModuleInternal.mm:1773-1778`; Android `Module.java:270-274` | step 8: `main` naming a directory loads its index and never reads a nested package.json |
+| Android | `~/x` builds `<appRoot>//x`: `APP_ROOT_FOLDER_PATH` ends in `/` and the resolver appends `"/" + tail`. For `.mjs` the doubled string is the path and the registry key | `ModuleInternal.cpp:743`, `Runtime.cpp:238` | step 8 |
+| Android | A bare-name require-cache key ignores the requiring directory, so two packages with different nested `node_modules/<n>` get whichever loaded first | `ModuleInternal.cpp:720` | step 8: keyed by directory and specifier |
+| both | A CommonJS file reached through `require()` and through `import` can run twice. The require cache keys by the platform's normalizer: iOS Foundation `stringByStandardizingPath`, which resolves a symlink followed by `..` and keeps `/private` for a path that does not exist; Android Java `getCanonicalPath`, a realpath. `RequireFileForImport` keys by the core's lexical canonical path, so a file whose two spellings differ misses and runs again. Only on the adoption branches: before 6.6, `import` never shared the require cache | iOS `ModuleInternal.mm:648, 681`; Android `ModuleInternal.cpp:385, 771`, `Module.java:85` | step 8: one canonical require-cache key |
+| core | The classic code cache's header and name do not record the wrapper prologue, and V8 checks a cache only against the source length, so a same-length prologue change would consume caches compiled for other positions *(latent)* | `CodeCache.cpp` header, `FileCompile.cpp` | step 8: a new cache kind and format version with A7 |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 once adopted (built: "Evaluation failed for module: <spec> — <V8 message>") |
-| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); step 6.5 once adopted for JSON modules (built: `platform::ReadFile`, Error "Cannot read module <path>") |
+| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles, JSON modules and `require()` of a `.json` file (`LoadData`, `ModuleInternal.mm:902`) | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); step 6.5 once adopted for JSON modules (built: `platform::ReadFile`, Error "Cannot read module <path>"); step 8 for `require()` |
 
 **Fixed**
 
@@ -889,7 +894,6 @@ twice in place.
 | Android | `LoadESModule` returned the namespace after the graph-walk pump reported termination | `main`: returns empty (`ModuleInternal.cpp:1479, 1557`) |
 | Android | URL `hash` accessor registered twice | android#2180 |
 | iOS | `ReadModule` ignored `read()`'s result, so a short read compiled uninitialized bytes | ios#626 |
-| Android | `~/x` built `app//x` | `main` (`ModuleInternal.cpp:698`) |
 | iOS | Wrote ES-module code caches in Debug builds; never republished a rejected cache | #622 |
 | iOS | Graph-walk and HTTP fetch deadlines used wall-clock `CFAbsoluteTime` | iOS #625 (`steady_clock`) |
 | both | The remote-module gate and allowlist were not re-checked after a redirect | core #2, adopted by iOS #625 and Android #2179 |
