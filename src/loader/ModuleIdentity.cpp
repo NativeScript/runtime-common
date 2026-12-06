@@ -328,6 +328,18 @@ void CanonicalizeFilePath(std::string& path, const LoaderConfig& config) {
   UseAppRootSpelling(path, config);
 }
 
+std::string AppRootRelativePath(std::string_view tail,
+                                const LoaderConfig& config) {
+  std::string below;
+  below.reserve(tail.size() + 1);
+  below.append("/").append(tail);
+  below = NormalizePath(below);
+  if (below == "/") {
+    return config.appRoot;
+  }
+  return config.appRoot + below;
+}
+
 bool IsFileOrAppUrl(std::string_view s) {
   auto hasScheme = [s](std::string_view scheme) {
     if (s.size() < scheme.size()) {

@@ -78,6 +78,18 @@ void TestEntryValidation() {
          "the label names the section");
 }
 
+LoaderConfig Config() {
+  LoaderConfig config;
+  config.appRoot = "/data/app";
+  config.virtualFileRoots = {"/app"};
+  config.appRootAliases = {{"/data/alias", "/data"}};
+  return config;
+}
+
+std::string Prefix(const std::string& key) {
+  return ImportMapScopePrefix(key, Config());
+}
+
 void TestScopePrefix() {
   struct Case {
     std::string key;
@@ -90,10 +102,55 @@ void TestScopePrefix() {
       {"https://h.example/pkg", "https://h.example/pkg"},
       {"/data/app/vendor/", "/data/app/vendor/"},
       {"./vendor/", "./vendor/"},
+      {"vendor/", "vendor/"},
+      // file: and app: keys name the paths of file importers.
+      {"file:///app/lib/", "/data/app/lib/"},
+      {"FILE:///app/lib/", "/data/app/lib/"},
+      {"file:///data/app/lib/", "/data/app/lib/"},
+      {"file:///data/alias/app/lib/", "/data/app/lib/"},
+      {"file:///app/", "/data/app/"},
+      {"file:///app", "/data/app"},
+      {"file:///app/lib/x.mjs", "/data/app/lib/x.mjs"},
+      {"file:///app/lib/?v=1#top", "/data/app/lib/"},
+      {"file:///app/a%20b/", "/data/app/a b/"},
+      {"file:///elsewhere/lib/", "/elsewhere/lib/"},
+      {"file:///", "/"},
+      {"app:///lib/", "/data/app/lib/"},
+      {"app:///", "/data/app/"},
+      {"app://localhost/lib/", "/data/app/lib/"},
+      {"app:///../../lib/", "/data/app/lib/"},
+      // Refused by FileUrlToPath: kept as written, so it matches no module.
+      {"file://h.example/lib/", "file://h.example/lib/"},
+      {"app:lib/", "app:lib/"},
+      {"file:///app/a%2Fb/", "file:///app/a%2Fb/"},
+      // "~/" keys, with ".." stopping at the app root.
+      {"~/lib/", "/data/app/lib/"},
+      {"~/", "/data/app/"},
+      {"~", "/data/app"},
+      {"~/lib", "/data/app/lib"},
+      {"~/lib/../vendor/", "/data/app/vendor/"},
+      {"~/../../etc/", "/data/app/etc/"},
   };
   for (const Case& c : cases) {
-    Expect(ImportMapScopePrefix(c.key), c.prefix, "scope prefix of " + c.key);
+    Expect(Prefix(c.key), c.prefix, "scope prefix of " + c.key);
   }
+}
+
+// Spellings of one directory are one scope; the last one written wins.
+void TestAppRootScopeSpellings() {
+  ParsedImportMap map;
+  for (const std::string key :
+       {"~/lib/", "/data/app/lib/", "app:///lib/", "file:///app/lib/"}) {
+    ImportMapSection section;
+    Add(section, "dep", "./from-" + key);
+    map.scopes.emplace_back(Prefix(key), std::move(section));
+  }
+  FinishImportMap(map);
+  Check(map.scopes.size() == 1, "one scope for four spellings");
+  Expect(LookupImportMap(map, "dep", "/data/app/lib/x.mjs"),
+         std::string("./from-file:///app/lib/"), "the last spelling wins");
+  Expect(LookupImportMap(map, "dep", "/data/app/libx/x.mjs"), std::nullopt,
+         "a sibling directory is outside the scope");
 }
 
 ParsedImportMap SampleMap() {
@@ -109,17 +166,14 @@ ParsedImportMap SampleMap() {
   Add(vendor, "lib/", "./vendor-lib/");
   ImportMapSection vendorDeep;
   Add(vendorDeep, "a", "./vendor-deep-a.mjs");
-  map.scopes.emplace_back(ImportMapScopePrefix("/r/vendor/"),
-                          std::move(vendor));
-  map.scopes.emplace_back(ImportMapScopePrefix("/r/vendor/deep/"),
-                          std::move(vendorDeep));
+  map.scopes.emplace_back(Prefix("/r/vendor/"), std::move(vendor));
+  map.scopes.emplace_back(Prefix("/r/vendor/deep/"), std::move(vendorDeep));
   ImportMapSection pkg;
   Add(pkg, "a", "./pkg-a.mjs");
-  map.scopes.emplace_back(ImportMapScopePrefix("/r/pkg"), std::move(pkg));
+  map.scopes.emplace_back(Prefix("/r/pkg"), std::move(pkg));
   ImportMapSection host;
   Add(host, "a", "./host-a.mjs");
-  map.scopes.emplace_back(ImportMapScopePrefix("https://H.example"),
-                          std::move(host));
+  map.scopes.emplace_back(Prefix("https://H.example"), std::move(host));
   FinishImportMap(map);
   return map;
 }
@@ -185,12 +239,11 @@ void TestDuplicateScopes() {
     if (key == "HTTPS://h.example/a/") {
       Add(section, "only-first", "./only-first.mjs");
     }
-    map.scopes.emplace_back(ImportMapScopePrefix(key), std::move(section));
+    map.scopes.emplace_back(Prefix(key), std::move(section));
   }
   ImportMapSection other;
   Add(other, "dep", "./other.mjs");
-  map.scopes.emplace_back(ImportMapScopePrefix("https://h.example/b/"),
-                          std::move(other));
+  map.scopes.emplace_back(Prefix("https://h.example/b/"), std::move(other));
   FinishImportMap(map);
   Check(map.scopes.size() == 2, "one scope per prefix");
   Expect(LookupImportMap(map, "dep", "https://h.example/a/x.mjs"),
@@ -214,6 +267,7 @@ void TestVolatile() {
 int main() {
   TestEntryValidation();
   TestScopePrefix();
+  TestAppRootScopeSpellings();
   TestLookup();
   TestDuplicateScopes();
   TestVolatile();

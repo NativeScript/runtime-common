@@ -258,6 +258,10 @@ void WriteFiles() {
   file("/linkfail.mjs",
        "import { nope } from './good2.mjs'; export default nope;");
   file("/good2.mjs", "export const yes = 1;");
+  file("/scoped/app/a.mjs", "export { default } from 'scoped-dep';");
+  file("/scoped/app/target.mjs", "export default 'app';");
+  file("/scoped/tilde/a.mjs", "export { default } from 'scoped-dep';");
+  file("/scoped/tilde/target.mjs", "export default 'tilde';");
   file("/syntax.mjs", "export default (;");
   file("/empty-static.mjs", "import x from ''; export default x;");
   file("/builtin.mjs",
@@ -851,6 +855,14 @@ void BindingCases() {
          " 'mapped-x': './good2.mjs' } } }); return (await import('mapped-x'))"
          ".yes; })()",
          "OK 1");
+  Expect("import-map scope keys spelled app:/// and ~/ match file importers",
+         "(async () => { __ns.configureLoader({ importMap: { imports: {"
+         " 'mapped-x': './good2.mjs' }, scopes: {"
+         " 'app:///scoped/app/': { 'scoped-dep': './target.mjs' },"
+         " '~/scoped/tilde/': { 'scoped-dep': './target.mjs' } } } });"
+         " return [(await import('./scoped/app/a.mjs')).default,"
+         " (await import('./scoped/tilde/a.mjs')).default].join(); })()",
+         "OK app,tilde");
   Expect("configureLoader bad canonicalization",
          "(async () => __ns.configureLoader({ canonicalization: 1 }))()",
          "REJECT TypeError: configureLoader: canonicalization must be an "

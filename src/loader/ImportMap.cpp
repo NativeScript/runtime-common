@@ -1,7 +1,10 @@
 #include "ns/loader/ImportMap.h"
 
 #include <algorithm>
+#include <optional>
+#include <utility>
 
+#include "loader/ModuleIdentityInternal.h"
 #include "ns/Platform.h"
 #include "ns/Trace.h"
 #include "ns/loader/ModuleIdentity.h"
@@ -102,7 +105,31 @@ bool AddImportMapEntry(ImportMapSection& section, std::string_view label,
   return true;
 }
 
-std::string ImportMapScopePrefix(std::string_view scopeKey) {
+std::string ImportMapScopePrefix(std::string_view scopeKey,
+                                 const LoaderConfig& config) {
+  if (IsFileOrAppUrl(scopeKey)) {
+    std::optional<std::string> path = FileUrlToPath(scopeKey, config);
+    if (!path) {
+      return std::string(scopeKey);
+    }
+    const std::string_view written =
+        scopeKey.substr(0, scopeKey.find_first_of("?#"));
+    if (!written.empty() && (written.back() == '/' || written.back() == '\\') &&
+        path->back() != '/') {
+      path->push_back('/');
+    }
+    return std::move(*path);
+  }
+  if (!scopeKey.empty() && scopeKey[0] == '~') {
+    const std::string_view tail = scopeKey.size() >= 2 && scopeKey[1] == '/'
+                                      ? scopeKey.substr(2)
+                                      : scopeKey.substr(1);
+    std::string path = AppRootRelativePath(tail, config);
+    if (scopeKey.back() == '/' && path.back() != '/') {
+      path.push_back('/');
+    }
+    return path;
+  }
   std::string prefix = platform::NormalizeHttpModuleUrl(std::string(scopeKey));
   if (prefix.empty()) {
     return std::string(scopeKey);

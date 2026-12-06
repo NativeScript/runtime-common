@@ -136,12 +136,27 @@ LoaderVocabulary Vocabulary() {
   add(map.imports, "blobbed", "blob:nativescript/1#x");
   ImportMapSection scoped;
   add(scoped, "alias", "./scoped.mjs");
-  map.scopes.emplace_back(ImportMapScopePrefix("https://h.example/app/"),
-                          std::move(scoped));
+  map.scopes.emplace_back(
+      ImportMapScopePrefix("https://h.example/app/", Config()),
+      std::move(scoped));
   ImportMapSection pkgScope;
   add(pkgScope, "alias", "../lib/plain.js");
-  map.scopes.emplace_back(ImportMapScopePrefix("/data/app/pkg/"),
+  map.scopes.emplace_back(ImportMapScopePrefix("/data/app/pkg/", Config()),
                           std::move(pkgScope));
+  // Scope keys spelled as URLs or app-root forms match file importers by
+  // path.
+  const std::pair<const char*, const char*> appRootScopes[] = {
+      {"app:///legacy/", "./index.js"},
+      {"file:///app/app/", "../main.mjs"},
+      {"~/lib/", "./plain.js"},
+      {"file://elsewhere/data/app/", "./never.mjs"},
+  };
+  for (const auto& [scopeKey, target] : appRootScopes) {
+    ImportMapSection section;
+    add(section, "scoped", target);
+    map.scopes.emplace_back(ImportMapScopePrefix(scopeKey, Config()),
+                            std::move(section));
+  }
   FinishImportMap(map);
   return vocabulary;
 }
@@ -255,6 +270,10 @@ void TestResolve() {
                             "/data/app/pkg/index.mjs"};
   const ResolveReferrer queried{"/data/app/lib/util.mjs?v=1",
                                 "/data/app/lib/util.mjs"};
+  const ResolveReferrer legacy{"/data/app/legacy/index.js",
+                               "/data/app/legacy/index.js"};
+  const ResolveReferrer under{"/data/app/app/under.mjs",
+                              "/data/app/app/under.mjs"};
   const ResolveReferrer none{"", ""};
   const ResolveReferrer blob{"blob:nativescript/1", ""};
   const ResolveReferrer builtin{"ns:module", ""};
@@ -369,6 +388,11 @@ void TestResolve() {
       // blob: URL; it is resolved from the importer, never mapped again.
       {"alias", main, Kind::kFile, "/data/app/lib/util.mjs"},
       {"alias", pkg, Kind::kFile, "/data/app/lib/plain.js"},
+      {"scoped", legacy, Kind::kFile, "/data/app/legacy/index.js"},
+      {"scoped", under, Kind::kFile, "/data/app/main.mjs"},
+      {"scoped", queried, Kind::kFile, "/data/app/lib/plain.js"},
+      {"scoped", main, Kind::kUnresolved,
+       Missing("scoped", "/data/app/scoped")},
       {"fs-alias", main, Kind::kBuiltin, "node:fs"},
       {"pre/plain", main, Kind::kFile, "/data/app/lib/plain.js"},
       {"pre/util?v=3", main, Kind::kFile, "/data/app/lib/util.mjs?v=3"},
