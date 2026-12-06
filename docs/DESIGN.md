@@ -633,7 +633,7 @@ RequireResolution ResolveRequireFor(v8::Isolate*, std::string_view specifier,
 JsError RequireError(v8::Isolate*, const RequireResolution&);
 
 // require() itself (ns/loader/CommonJs.h)
-void InstallCommonJs(v8::Local<v8::Context>);   // global require, __nativeRequire
+void InstallCommonJs(v8::Local<v8::Context>);   // the global require
 v8::Local<v8::Function> RequireFunctionFor(v8::Local<v8::Context>,
                                            std::string_view dir,
                                            const ModuleEvaluationOptions&);
@@ -2981,7 +2981,10 @@ These are cheap and catch most port-style regressions without a device.
    resolution, 8.3 the CommonJS compile and its code cache, 8.4 the require
    cache, module object and `require()` itself, 8.5 the Node surface. 8.4
    and 8.5 wait for step 7. Every question of the step 8 plan (Q1–Q27) was
-   decided on 2026-12-06 as recommended; 8.1 ships on its own.
+   decided on 2026-12-06 as recommended; 8.1 ships on its own. Q18 went
+   further, the same day: `__nativeRequire` goes as well as
+   `__requireOverride`, and `@nativescript/vite`, its only user, moves to
+   `ns:module`'s `createRequire`.
 
    **Built: 8.1.**
    - **Core API:** `ImportMapScopePrefix(scopeKey, config)`
@@ -3285,8 +3288,8 @@ These are cheap and catch most port-style regressions without a device.
    - **Core API** (`ns/loader/CommonJs.h`, `ns/loader/Boot.h`,
      `ns/RuntimeAccess.h`, `ns/LoaderConfig.h`):
      - `InstallCommonJs(context)`: global `require` (appRoot,
-       `Require(kSyncStrict)`) and `__nativeRequire(id, dir)` (Q18).
-       `__requireOverride` is not read.
+       `Require(kSyncStrict)`). There is no `__nativeRequire`, and
+       `__requireOverride` is not read (Q18).
      - `RequireFunctionFor(context, dir, options)`: one native function per
        (canonical dir, policy, deadline, timeout behaviour, pump) per
        isolate (Q24), `name` "require", `length` 1, not a constructor.
@@ -3344,10 +3347,11 @@ These are cheap and catch most port-style regressions without a device.
        - `new require()` throws (not a constructor).
    - **JS protocol:** `ns-module.js` is unchanged: the binding keeps
      `createRequire`'s five arguments and meanings. The runtimes delete
-     `require-factory.js` and `BuiltinId::kRequireFactory`; Android drops
-     `__requireOverride` (a release note: only Android's
-     `require-factory.js` reads it, and neither runtime's sources nor
-     tests set it).
+     `require-factory.js` and `BuiltinId::kRequireFactory`. Android drops
+     two globals, each needing a release note: `__requireOverride` (only
+     Android's `require-factory.js` reads it, and neither runtime's
+     sources nor tests set it) and `__nativeRequire` (iOS never had it;
+     `createRequire(dir)` from `ns:module` replaces it).
    - **`bundle.js` (Q18):** the core has no `bundle.js` case: an app's
      `bundle.js` is an ordinary CommonJS module, called with the five
      arguments, `this` per the flag. iOS ran it as a plain script, where
@@ -3363,7 +3367,7 @@ These are cheap and catch most port-style regressions without a device.
      and aliases, cycles, throw rollback, syntax errors, not found,
      packages, URLs, invalidation, `this` both ways, JSON and its sharing
      with import, builtins, addons, require(esm), import of the cached
-     CommonJS, `createRequire` and `__nativeRequire` errors, `require`
+     CommonJS, `createRequire` errors, no `__nativeRequire`, `require`
      after `Quiesce`); `EvaluateTest` holds on a CommonJS main entry;
      `ModuleImportTest`'s CommonJS-to-ESM cycle now throws Node's
      `ERR_REQUIRE_CYCLE_MODULE` text. The V8 host's own require is gone.
@@ -3399,8 +3403,9 @@ These are cheap and catch most port-style regressions without a device.
      - **Android:**
        - Delete `js/require-factory.js` (`runtime/CMakeLists.txt:110`)
          and the `kRequireFactory` run (`ModuleInternal.cpp:109`).
-       - The `__nativeRequire` and `require` install (`:128-140`) becomes
-         `loader::InstallCommonJs(context)`.
+       - The global `require` install (`:131-140`) becomes
+         `loader::InstallCommonJs(context)`; the `__nativeRequire` install
+         (`:124-130`) and `RequirePublicCallback` go with no replacement.
        - Delete `m_requireFunction`, `m_requireFactoryFunction` and
          `m_requireCache` with their teardown (`:64-69`), `RequireCacheKey`
          and the require-function cache (`:146-204`),
@@ -3477,11 +3482,9 @@ These are cheap and catch most port-style regressions without a device.
      detection cases, the top-level-await text included.
    - **Runtimes adopt:** nothing beyond 8.4; neither runtime has
      `require.resolve` or `require.main` today.
-   - **Open:** `__nativeRequire(id, "/")` (the vite HMR fallback) walks
-     `/node_modules` and the global roots only, so app `node_modules` are
-     not found from `/`; a `.js` file detected as an ES
-     module is resolved again on each require (its module is cached by
-     the registry, its resolution by the memo only).
+   - **Open:** a `.js` file detected as an ES module is resolved again on
+     each require (its module is cached by the registry, its resolution
+     by the memo only).
 
 Follow-on, on the same foundation, from the infrastructure report's ranking,
 easiest first:
