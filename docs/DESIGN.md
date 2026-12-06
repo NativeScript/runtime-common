@@ -878,6 +878,7 @@ twice in place.
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
+| iOS | A package.json `main` entry comes back from `ResolvePath` unnormalized, so a CommonJS file reached through it and through `import` (`RequireFileForImport`, canonical path) can run twice under two require-cache keys | `ModuleInternal.mm` `ResolvePath` | step 8: one canonical require-cache key |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 once adopted (built: "Evaluation failed for module: <spec> — <V8 message>") |
 | iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); step 6.5 once adopted for JSON modules (built: `platform::ReadFile`, Error "Cannot read module <path>") |
 
@@ -2370,6 +2371,9 @@ These are cheap and catch most port-style regressions without a device.
        once `ns-module.js` forwards them. A `remoteUrlMatchesAllowlist`
        entry holding a lone surrogate is dropped, as the app config's
        array drops one (`ToExactUtf8`); iOS read it through `NSString`.
+     - `createRequire("file://…#…")` keeps the `#` in the path, as
+       Android does; iOS cut the path at the `#`. A URL object's fragment
+       is still dropped.
      - A C++ exception in a binding member is a JS exception, not a crash.
      - The facade after `loader::Quiesce` throws "The module loader is
        shutting down", and a facade that cannot be built throws the core's
