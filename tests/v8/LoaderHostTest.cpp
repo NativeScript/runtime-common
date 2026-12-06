@@ -6,11 +6,14 @@
 // Usage: LoaderHostTest [scenario,...|all] [stress threads] [stress rounds]
 //                       [V8 flags] [code cache dir]
 // "all" leaves out s11.
+#include <spawn.h>
+#include <sys/wait.h>
 #include <v8.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -32,6 +35,8 @@
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 
+extern char** environ;
+
 using namespace nativescript::common;
 using v8host::Clock;
 using v8host::DestroyRuntime;
@@ -42,6 +47,7 @@ using v8host::NewRuntime;
 namespace {
 
 std::atomic<int> g_resolverMisses{0};
+char* g_self = nullptr;
 
 // The core's resolver, counting each module the walk did not leave
 // registered (or finished on the pool) for it.
@@ -593,6 +599,84 @@ void ScenarioResolverRace() {
   std::printf("S7: finalized by the resolver=%d\n", finalizedByResolver);
 }
 
+// S8: the runtime replaces its loop after the loader first used it. The
+// next walk must abort the process (run in a child) rather than post its
+// completions to a loop nobody runs.
+void ScenarioReplacedLoopChild() {
+  const GraphSpec files = InstallFileGraph("/app/s8/", 4, 81, 0.5);
+  std::unique_ptr<HostRuntime> rt = NewRuntime();
+  v8::Locker locker(rt->isolate);
+  v8::Isolate::Scope isolateScope(rt->isolate);
+  v8::HandleScope handleScope(rt->isolate);
+  v8::Local<v8::Context> context = rt->context.Get(rt->isolate);
+  v8::Context::Scope contextScope(context);
+  loader::StartModuleGraphLoad(
+      rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
+      std::nullopt, [](bool, const std::string&, v8::Local<v8::Context>) {});
+  rt->loop->SetContext(nullptr);
+  rt->loop = std::make_shared<HostLoop>(rt->isolate);
+  rt->loop->SetContext(&rt->context);
+  loader::RunModuleGraphLoadPumped(
+      rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[1]),
+      5);
+  std::printf("S8 child: the walk ran on a replaced loop\n");
+  std::exit(0);
+}
+
+void ScenarioReplacedLoop() {
+  char child[] = "s8-child";
+  char* args[] = {g_self, child, nullptr};
+  pid_t pid = 0;
+  if (posix_spawn(&pid, g_self, nullptr, nullptr, args, environ) != 0) {
+    V8HOST_CHECK(false, "S8 spawned its child");
+    return;
+  }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  V8HOST_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
+               "S8 a walk after the loop was replaced aborts");
+  std::printf("S8: child %s %d\n", WIFSIGNALED(status) ? "signal" : "exit",
+              WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+}
+
+// S13: synchronous loads off the loop's home thread (multithreaded
+// JavaScript) never pump: one with a fetch outstanding gives up at once, one
+// that completes inline reports success.
+void ScenarioOffHomeThread() {
+  const std::string httpRoot =
+      InstallHttpGraph("http://localhost:9000/s13/", 4, 151, 0.5);
+  const GraphSpec files = InstallFileGraph("/app/s13/", 12, 152, 0.5);
+  g_httpDelayMs = 300;
+  std::unique_ptr<HostRuntime> rt = NewRuntime();
+  bool httpOk = true;
+  bool fileOk = false;
+  double httpMs = 0;
+  std::thread other([&] {
+    v8::Locker locker(rt->isolate);
+    v8::Isolate::Scope isolateScope(rt->isolate);
+    v8::HandleScope handleScope(rt->isolate);
+    v8::Local<v8::Context> context = rt->context.Get(rt->isolate);
+    v8::Context::Scope contextScope(context);
+    const auto start = Clock::now();
+    httpOk = loader::RunModuleGraphLoadPumped(
+        rt->isolate, context, loader::ModuleGraphRoot::HttpUrl(httpRoot), 20);
+    httpMs =
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    fileOk = loader::RunModuleGraphLoadPumped(
+        rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
+        20);
+  });
+  other.join();
+  V8HOST_CHECK(!httpOk && httpMs < 200,
+               "S13 off the home thread a pending fetch is not waited for");
+  V8HOST_CHECK(fileOk, "S13 off the home thread an inline walk completes");
+  std::printf("S13: http %d after %.0f ms, file %d\n", httpOk ? 1 : 0, httpMs,
+              fileOk ? 1 : 0);
+  DestroyRuntime(std::move(rt));
+  g_httpDelayMs = 0;
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+}
+
 // S11: background compiles under a small heap, with an isolate thread that
 // does not pump: a compile that needs a GC parks until the drain serves it.
 void ScenarioGcDuringDrain(int rounds) {
@@ -706,6 +790,7 @@ bool Selected(const std::string& which, std::string_view scenario, bool inAll) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  g_self = argv[0];
   const std::string which = argc > 1 ? argv[1] : "all";
   const int stressThreads = argc > 2 ? std::atoi(argv[2]) : 3;
   const int stressRounds = argc > 3 ? std::atoi(argv[3]) : 40;
@@ -728,6 +813,9 @@ int main(int argc, char** argv) {
   if (Selected(which, "s5", true)) ScenarioParkedWalk();
   if (Selected(which, "s6", true)) ScenarioSupersede();
   if (Selected(which, "s7", true)) ScenarioResolverRace();
+  if (Selected(which, "s8", true)) ScenarioReplacedLoop();
+  if (Selected(which, "s8-child", false)) ScenarioReplacedLoopChild();
+  if (Selected(which, "s13", true)) ScenarioOffHomeThread();
   if (Selected(which, "s11", false)) ScenarioGcDuringDrain(stressRounds);
   if (Selected(which, "s12", true)) ScenarioTerminateWhileParked();
   if (Selected(which, "s4", true)) ScenarioTerminateDuringPump();

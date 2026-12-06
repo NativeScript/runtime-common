@@ -1152,10 +1152,20 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
                            [done](bool, const std::string&,
                                   v8::Local<v8::Context>) { *done = true; });
   ModuleLoaderState* state = LoaderStateFor(isolate);
-  std::shared_ptr<Loop> loop = platform::LoopFor(isolate);
   // A closing loader starts no walk, and its completion never runs.
-  if (state == nullptr || loop == nullptr || state->closing) {
+  if (state == nullptr || state->closing || state->graph.liveness == nullptr) {
     return *done;
+  }
+  // The loop the walk's completions are posted to.
+  std::shared_ptr<Loop> loop = state->graph.liveness->LockLoop();
+  if (loop == nullptr) {
+    return *done;
+  }
+  // Off the home thread the caller holds the Locker the loop needs, so
+  // nothing that is still pending can land during a wait.
+  if (!loop->IsOnHomeThread()) {
+    return *done && !loop->TerminationRequested() &&
+           !isolate->IsExecutionTerminating();
   }
   const std::shared_ptr<FileJobSignal> signal = state->graph.fileJobSignal;
   const char* rootName = root.http ? root.url.c_str() : root.path.c_str();
@@ -1293,11 +1303,23 @@ std::shared_ptr<RuntimeLiveness> LivenessFor(v8::Isolate* isolate) {
     return nullptr;
   }
   GraphLoaderState& graph = state->graph;
-  if (graph.liveness == nullptr && !state->closing) {
-    std::shared_ptr<Loop> loop = platform::LoopFor(isolate);
+  if (state->closing) {
+    return graph.liveness;
+  }
+  std::shared_ptr<Loop> loop = platform::LoopFor(isolate);
+  if (graph.liveness == nullptr) {
     if (loop != nullptr) {
       graph.liveness = std::make_shared<RuntimeLiveness>(isolate, loop);
     }
+    return graph.liveness;
+  }
+  // Work posted through the token would go to a loop nobody runs.
+  if (loop != nullptr && graph.liveness->LockLoop() != loop) {
+    Logf(
+        "NativeScript: the isolate's event loop was replaced after the module "
+        "loader first used it. Install the loader after the runtime's final "
+        "loop exists.");
+    std::abort();
   }
   return graph.liveness;
 }

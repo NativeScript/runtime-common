@@ -97,6 +97,10 @@ class SyncModuleLoadScope {
 // True when the walk completed, whether or not its root loaded; false on a
 // timeout, and on termination even when the walk completed in the same slice.
 // The caller's own load then reports what is missing.
+//
+// Off the loop's home thread (multithreaded JavaScript) it never pumps, since
+// the caller holds the Locker the loop needs: true only when the walk
+// completed inside the call and termination was not requested.
 bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
                               v8::Local<v8::Context> context,
                               const ModuleGraphRoot& root,
@@ -127,6 +131,9 @@ v8::Local<v8::Module> FinalizeFinishedFileModule(v8::Isolate* isolate,
 // The runtime's liveness token, created the first time it is needed; null
 // while the isolate has no loop. Background work that outlives a call
 // captures it (see ns/RuntimeLiveness.h). loader::Quiesce closes it.
+//
+// The token keeps the loop it was created with: a runtime that replaces its
+// loop afterwards aborts here, at the next walk. Isolate thread.
 std::shared_ptr<RuntimeLiveness> LivenessFor(v8::Isolate* isolate);
 
 // Which way each large HTTP body was compiled, across all isolates. Debug
