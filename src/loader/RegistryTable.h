@@ -166,6 +166,17 @@ class RegistryTable {
     return UnrecordedKeyPath(key);
   }
 
+  // Every key whose recorded file is `path`, in no particular order.
+  std::vector<std::string> KeysRecordedFor(std::string_view path) const {
+    std::vector<std::string> keys;
+    for (const auto& [key, entry] : entries_) {
+      if (entry.filePath == path) {
+        keys.push_back(key);
+      }
+    }
+    return keys;
+  }
+
   bool HasRecordedPath(std::string_view key) const {
     auto it = entries_.find(key);
     return it != entries_.end() && !it->second.filePath.empty();

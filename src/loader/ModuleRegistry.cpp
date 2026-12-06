@@ -140,6 +140,23 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
     }
   }
 
+  // A CommonJS file's import keys (one per query) all wrap its one require
+  // cache entry, so they go together: no import may keep the old exports
+  // while require() runs the file again.
+  std::vector<std::string> paths;
+  for (size_t i = 0, named = keys.size(); i < named; ++i) {
+    std::string path(state->registry.FilePathFor(keys[i]));
+    if (state->requireCache.count(path) == 0) {
+      continue;
+    }
+    for (std::string& sibling : state->registry.KeysRecordedFor(path)) {
+      if (seen.insert(sibling).second) {
+        keys.push_back(std::move(sibling));
+      }
+    }
+    paths.push_back(std::move(path));
+  }
+
   size_t hits = 0;
   for (const std::string& key : keys) {
     const bool present =
@@ -150,6 +167,9 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
     RejectInvalidatedImports(isolate, context, *state, key);
     EraseKey(isolate, *state, key, key);
     state->requireCache.erase(key);
+  }
+  for (const std::string& path : paths) {
+    state->requireCache.erase(path);
   }
   NS_TRACE(TraceCategory::kRegistry,
            "invalidate summary unique=%zu hits=%zu misses=%zu (registry "
