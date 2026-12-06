@@ -18,16 +18,31 @@ namespace {
 std::atomic<long> allocations{0};
 }  // namespace
 
-void* operator new(size_t size) {
+// Every form is replaced: libstdc++ pairs a nothrow new with a sized delete
+// (stable_sort's temporary buffer), so a partial set mixes allocators.
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
   allocations++;
-  void* p = std::malloc(size == 0 ? 1 : size);
+  return std::malloc(size == 0 ? 1 : size);
+}
+void* operator new(size_t size) {
+  void* p = operator new(size, std::nothrow);
   if (p == nullptr) {
     throw std::bad_alloc();
   }
   return p;
 }
+void* operator new[](size_t size) { return operator new(size); }
+void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+  return operator new(size, std::nothrow);
+}
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+  std::free(p);
+}
 
 using namespace nativescript::common;
 using namespace nativescript::common::loader;
