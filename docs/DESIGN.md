@@ -1469,7 +1469,8 @@ These are cheap and catch most port-style regressions without a device.
    - **Still local, reached through the API above:**
      - Superseding a file job on removal. The runtime's
        `RemoveModuleFromRegistry` wrapper marks the job for the key the core
-       returns, until 6.4. Since 6.4, the core's removal does it.
+       returns, until 6.4. Since 6.4, the core's removal and
+       `InvalidateModules` do it.
      - Rejecting HTTP waiters and clearing `modulesInFlight` on
        invalidation. The runtime passes this as `beforeRemove`, together
        with the file-job step, until 6.5.
@@ -1663,7 +1664,8 @@ These are cheap and catch most port-style regressions without a device.
      dispatch: the `CodeCacheEntry`, the path and the pool's stack size.
    - **Settles:**
      - Android's drain scopes;
-     - `superseded` on kill and in the core's `RemoveModuleFromRegistry`;
+     - `superseded` on kill and on the core's removals
+       (`RemoveModuleFromRegistry` and `InvalidateModules`);
      - `CanWaitForFileJobs` (a loop that is on its home thread);
      - Q14: a synchronous `LoadCodeCache` consume at finalize, after the
        measurement above;
