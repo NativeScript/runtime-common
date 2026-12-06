@@ -1,6 +1,7 @@
 #ifndef NATIVESCRIPT_COMMON_LOADER_PACKAGE_JSON_H_
 #define NATIVESCRIPT_COMMON_LOADER_PACKAGE_JSON_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,11 +36,13 @@ struct PackageInfo {
 // (a lone surrogate included) or that contains U+0000: no path can name it.
 PackageInfo ParsePackageJson(std::string_view text);
 
-// package.json files by package directory, each read through platform::Stat
-// and platform::ReadFile at most once while it exists. A directory without
-// one is not remembered, so a package.json added later is found. One thread
-// at a time; each isolate keeps its own (CommonJS resolution memos,
-// ns/loader/CommonJs.h).
+// package.json files by package directory. Each For Stats the file; it is
+// read through platform::ReadFile again only when its size or freshness
+// token changed (an empty token never changes), and a deleted one is
+// dropped. A directory without one is not remembered, so a package.json
+// added later is found. One thread at a time; each isolate keeps its own
+// (CommonJS resolution memos, ns/loader/CommonJs.h), and require() reaches
+// it only on a resolution memo miss.
 class PackageJsonCache {
  public:
   // The package.json of `packageDir` (absolute, canonical). The reference is
@@ -49,7 +52,12 @@ class PackageJsonCache {
   size_t size() const { return packages_.size(); }
 
  private:
-  std::unordered_map<std::string, PackageInfo, StringViewHash, std::equal_to<>>
+  struct Read {
+    PackageInfo info;
+    uint64_t size = 0;
+    std::string freshnessToken;
+  };
+  std::unordered_map<std::string, Read, StringViewHash, std::equal_to<>>
       packages_;
   PackageInfo missing_;
 };

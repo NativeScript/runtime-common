@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "loader/GraphLoadInternal.h"
 #include "loader/ImportInternal.h"
@@ -108,6 +109,9 @@ struct ModuleLoaderState {
   // requireFunctionsPruneAt.
   std::unordered_map<std::string, v8::Global<v8::Function>> requireFunctions;
   size_t requireFunctionsPruneAt = kRequireFunctionsPruneFloor;
+  // Bare names platform::RequireNativeAddon declined, never asked again: an
+  // addon registering one of them later is not found by that name.
+  std::unordered_set<std::string> unclaimedAddonNames;
   // require.main; empty until a CommonJS entry runs.
   v8::Global<v8::Object> mainModule;
   // Oldest first, one per path, at most kMaxDetectedCommonJsFunctions; empty

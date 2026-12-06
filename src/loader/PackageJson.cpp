@@ -405,21 +405,36 @@ PackageInfo ParsePackageJson(std::string_view text) {
 }
 
 const PackageInfo& PackageJsonCache::For(std::string_view packageDir) {
-  auto found = packages_.find(packageDir);
-  if (found != packages_.end()) {
-    return found->second;
-  }
   std::string file;
   file.reserve(packageDir.size() + 13);
   file.append(packageDir == "/" ? std::string_view() : packageDir)
       .append("/package.json");
   const std::optional<FileInfo> info = platform::Stat(file);
-  std::string text;
-  if (!info || !info->isFile || !platform::ReadFile(file, text)) {
+  auto found = packages_.find(packageDir);
+  if (!info || !info->isFile) {
+    if (found != packages_.end()) {
+      packages_.erase(found);
+    }
     return missing_;
   }
-  return packages_.emplace(std::string(packageDir), ParsePackageJson(text))
-      .first->second;
+  if (found != packages_.end() && found->second.size == info->size &&
+      found->second.freshnessToken == info->freshnessToken) {
+    return found->second.info;
+  }
+  std::string text;
+  if (!platform::ReadFile(file, text)) {
+    if (found != packages_.end()) {
+      packages_.erase(found);
+    }
+    return missing_;
+  }
+  if (found == packages_.end()) {
+    found = packages_.try_emplace(std::string(packageDir)).first;
+  }
+  found->second.info = ParsePackageJson(text);
+  found->second.size = info->size;
+  found->second.freshnessToken = info->freshnessToken;
+  return found->second.info;
 }
 
 }  // namespace nativescript::common::loader

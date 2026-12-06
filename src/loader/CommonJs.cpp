@@ -166,21 +166,25 @@ void SetValue(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
         name);
 }
 
+// `failure()` names what was being read; it runs only on a throw, which keeps
+// a cached require() free of allocations.
+template <typename Failure>
 v8::Local<v8::Value> GetValue(v8::Local<v8::Context> context,
                               v8::Local<v8::Object> object, const char* name,
-                              const std::string& failure) {
+                              Failure&& failure) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::TryCatch tc(isolate);
   v8::Local<v8::Value> value;
   if (!object->Get(context, ToV8String(isolate, name)).ToLocal(&value)) {
-    JsError::ThrowCaught(isolate, tc, failure);
+    JsError::ThrowCaught(isolate, tc, failure());
   }
   return value;
 }
 
 v8::Local<v8::Value> ExportsOf(v8::Local<v8::Context> context,
                                v8::Local<v8::Object> module) {
-  return GetValue(context, module, "exports", "Cannot read module.exports");
+  return GetValue(context, module, "exports",
+                  [] { return std::string("Cannot read module.exports"); });
 }
 
 // `loaded` and `exports` are written as Node writes them, which a frozen
@@ -286,7 +290,7 @@ v8::Local<v8::Value> RequireBuiltin(v8::Local<v8::Context> context,
     throw JsError("No such built-in module: " + specifier);
   }
   return GetValue(context, module->GetModuleNamespace().As<v8::Object>(),
-                  "default", "require('" + specifier + "')");
+                  "default", [&] { return "require('" + specifier + "')"; });
 }
 
 // Empty when no addon claims `specifier`.
@@ -321,8 +325,9 @@ v8::Local<v8::Object> NewThis(v8::Local<v8::Context> context,
   v8::Local<v8::Object> self = v8::Object::New(isolate);
   if (config.commonJsThisHasExtends) {
     SetValue(context, self, "__extends",
-             GetValue(context, context->Global(), "__extends",
-                      "Cannot read '__extends' while loading " + path));
+             GetValue(context, context->Global(), "__extends", [&] {
+               return "Cannot read '__extends' while loading " + path;
+             }));
   }
   return self;
 }
@@ -428,14 +433,16 @@ v8::Local<v8::Value> RequireFrom(v8::Local<v8::Context> context,
   if (IsBuiltinModuleSpecifier(specifier)) {
     return RequireBuiltin(context, specifier);
   }
-  if (IsBareName(specifier)) {
+  // Addons come before files. A name no addon claimed stays unclaimed, so
+  // the up-call runs once per name; require.resolve() and ResolveRequireFor
+  // remember files without asking it, so the memo alone does not tell.
+  if (IsBareName(specifier) &&
+      state.unclaimedAddonNames.count(specifier) == 0) {
     v8::Local<v8::Value> addon = RequireNamedAddon(context, specifier);
     if (!addon.IsEmpty()) {
       return addon;
     }
-  }
-  if (!platform::NormalizeHttpModuleUrl(specifier).empty()) {
-    ThrowUrlRequire(specifier);
+    state.unclaimedAddonNames.insert(specifier);
   }
   bool found = false;
   if (const RequireResolution* cached =
@@ -444,11 +451,14 @@ v8::Local<v8::Value> RequireFrom(v8::Local<v8::Context> context,
       const std::string path = cached->path;
       return RequireEsModule(context, path, options);
     }
-    const std::string path = cached->path;
-    v8::Local<v8::Value> exports = CachedExports(context, state, path, &found);
+    v8::Local<v8::Value> exports =
+        CachedExports(context, state, cached->path, &found);
     if (found) {
       return exports;
     }
+  }
+  if (!platform::NormalizeHttpModuleUrl(specifier).empty()) {
+    ThrowUrlRequire(specifier);
   }
   const RequireResolution resolution =
       ResolveRequireFor(isolate, specifier, dir);
@@ -476,6 +486,11 @@ v8::Local<v8::Value> RequireFrom(v8::Local<v8::Context> context,
   std::optional<v8::Local<v8::Value>> loaded =
       LoadCommonJs(context, resolution.path, options, true, false);
   if (!loaded) {
+    // Detected as an ES module: remembered as one, so the next require()
+    // goes to the registry without probing or detecting again.
+    RequireResolution esModule = resolution;
+    esModule.format = RequireResolution::Format::kEsModule;
+    state.requireResolutions.Remember(specifier, dir, esModule);
     return RequireEsModule(context, resolution.path, options);
   }
   return *loaded;
@@ -571,8 +586,9 @@ std::vector<std::string> ResolveDirs(v8::Local<v8::Context> context,
   if (options.IsEmpty() || !options->IsObject()) {
     return {dir};
   }
-  v8::Local<v8::Value> paths = GetValue(context, options.As<v8::Object>(),
-                                        "paths", "Cannot read options.paths");
+  v8::Local<v8::Value> paths =
+      GetValue(context, options.As<v8::Object>(), "paths",
+               [] { return std::string("Cannot read options.paths"); });
   if (paths->IsUndefined()) {
     return {dir};
   }

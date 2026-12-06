@@ -186,14 +186,25 @@ void TestCache() {
   for (int i = 0; i < 3; i++) {
     cache.For("/app/pkg");
   }
-  Expect(fake_platform::statCalls == stats + 2 &&
+  Expect(fake_platform::statCalls == stats + 5 &&
              fake_platform::readCalls == reads + 1,
-         "remembered: no further Stat or read");
+         "remembered: one Stat per call, no further read");
 
   fake_platform::SetFile("/app/pkg/package.json", R"({"main":"n.js"})", "t");
-  Expect(*cache.For("/app/pkg").main == "m.js", "kept until Clear");
+  Expect(*cache.For("/app/pkg").main == "m.js",
+         "same size and token: kept until Clear");
   cache.Clear();
   Expect(*cache.For("/app/pkg").main == "n.js", "read again after Clear");
+  fake_platform::SetFile("/app/pkg/package.json", R"({"main":"o.js"})", "u");
+  Expect(*cache.For("/app/pkg").main == "o.js", "a new token: read again");
+  fake_platform::SetFile("/app/pkg/package.json", R"({"main":"longer.js"})",
+                         "u");
+  Expect(*cache.For("/app/pkg").main == "longer.js", "a new size: read again");
+  fake_platform::RemoveFile("/app/pkg/package.json");
+  Expect(cache.For("/app/pkg").state == State::kMissing && cache.size() == 0,
+         "deleted: missing and dropped");
+  fake_platform::SetFile("/app/pkg/package.json", R"({"main":"m.js"})", "t");
+  Expect(*cache.For("/app/pkg").main == "m.js", "added again: read again");
 
   fake_platform::SetFile("/app/bad/package.json", "{", "t");
   const PackageInfo& bad = cache.For("/app/bad");

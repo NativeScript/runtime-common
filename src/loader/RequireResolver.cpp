@@ -31,6 +31,11 @@ bool IsFile(std::string_view path) {
   return info && info->isFile;
 }
 
+bool IsDirectory(std::string_view path) {
+  const std::optional<FileInfo> info = platform::Stat(path);
+  return info && !info->isFile;
+}
+
 bool IsUnder(std::string_view path, std::string_view root) {
   return !root.empty() && StartsWith(path, root) &&
          (path.size() == root.size() || path[root.size()] == '/');
@@ -237,8 +242,11 @@ RequireResolution ResolveRequire(std::string_view specifier,
   } else if (specifier[0] == '/') {
     lookup.Try(CanonicalFilePath(specifier, config), directoryOnly);
   } else {
+    // One Stat skips a lookup directory that does not exist, which most
+    // node_modules directories on the walk do not.
     ForEachLookupDir(dir, config, [&](std::string_view lookupDir) {
-      return lookup.Try(JoinCanonical(lookupDir, specifier, config),
+      return IsDirectory(lookupDir) &&
+             lookup.Try(JoinCanonical(lookupDir, specifier, config),
                         directoryOnly);
     });
   }
@@ -367,7 +375,11 @@ void RequireResolveCache::Remember(std::string_view specifier,
   std::string key;
   key.reserve(fromDir.size() + 1 + specifier.size());
   key.append(fromDir).append(1, '\0').append(specifier);
-  entries_.insert_or_assign(std::move(key), resolution);
+  RequireResolution found;
+  found.kind = resolution.kind;
+  found.format = resolution.format;
+  found.path = resolution.path;
+  entries_.insert_or_assign(std::move(key), std::move(found));
 }
 
 }  // namespace nativescript::common::loader

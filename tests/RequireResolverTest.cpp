@@ -613,13 +613,16 @@ void TestStatCounts() {
   Expect(stats("./c", kRoot), "4", "stats: X.json");
   // X, X.js, X.mjs, X.json, package.json, index.js.
   Expect(stats("./idx/js", kRoot), "6", "stats: index.js");
-  // package.json is read once per isolate.
+  // package.json is read once while unchanged, and Statted on each use.
   Expect(stats("./pkg/main", kRoot), "6", "stats: package main, cold");
-  Expect(stats("./pkg/main", kRoot), "5", "stats: package main, warm");
-  // A missing node_modules directory still costs its eight file probes:
-  // directories are never statted.
-  Expect(stats("dummy-package", "/data/app/sub"), "14",
+  Expect(stats("./pkg/main", kRoot), "6", "stats: package main, warm");
+  // A missing node_modules directory costs one Stat.
+  Expect(stats("dummy-package", "/data/app/sub"), "8",
          "stats: bare, second node_modules");
+  // Two missing node_modules (1 each), then /data/app/node_modules and both
+  // global roots (1 + 8 each).
+  Expect(stats("nowhere-package", "/data/app/sub/deeper"), "29",
+         "stats: bare, found nowhere");
 }
 
 void TestResolveCache() {

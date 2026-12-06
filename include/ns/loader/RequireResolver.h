@@ -20,7 +20,7 @@
 // V8-free: the runtime calls it before an isolate exists (ResolveMainEntry)
 // and from threads that hold no Locker (worker entry checks). It probes files
 // through platform::Stat and reads package.json through PackageJsonCache;
-// directories are never statted.
+// directories are never statted, except each package-name lookup directory.
 namespace nativescript::common::loader {
 
 struct RequireResolution {
@@ -111,10 +111,11 @@ RequireResolution ResolveEntry(std::string_view specifier,
 // (ns/loader/CommonJs.h).
 class RequireResolveCache {
  public:
-  // Never touches the file system and never allocates.
+  // Never touches the file system and never allocates. Only `kind`,
+  // `format` and `path` are kept.
   const RequireResolution* Find(std::string_view specifier,
                                 std::string_view fromDir) const;
-  // Keeps `resolution` when it found something.
+  // Keeps `resolution` when it found something, replacing what was kept.
   void Remember(std::string_view specifier, std::string_view fromDir,
                 const RequireResolution& resolution);
   void Clear() { entries_.clear(); }
