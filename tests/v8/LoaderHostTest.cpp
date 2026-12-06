@@ -220,7 +220,7 @@ void ScenarioSyncFileGraph() {
       std::shared_ptr<RuntimeLiveness> token = loader::LivenessFor(rt->isolate);
       V8HOST_CHECK(token != nullptr, "S1 token");
       if (token) {
-        loader::NotifyAppBackgrounded(*token);
+        loader::NotifyAppBackgrounded(token);
       }
       for (int i = 0; i < 20; i++) {
         rt->loop->Turn();

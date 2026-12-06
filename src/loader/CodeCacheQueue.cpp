@@ -151,9 +151,12 @@ void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::UnboundScript> script,
   Enqueue(isolate, std::move(item));
 }
 
-void NotifyAppBackgrounded(RuntimeLiveness& liveness) {
-  v8::Isolate* isolate = liveness.isolate();
-  liveness.Post([isolate] {
+void NotifyAppBackgrounded(const std::shared_ptr<RuntimeLiveness>& liveness) {
+  if (liveness == nullptr) {
+    return;
+  }
+  v8::Isolate* isolate = liveness->isolate();
+  liveness->Post([isolate] {
     v8::Locker locker(isolate);
     v8::Isolate::Scope isolateScope(isolate);
     FlushCodeCaches(isolate);

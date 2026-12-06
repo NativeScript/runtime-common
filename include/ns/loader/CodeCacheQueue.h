@@ -3,6 +3,8 @@
 
 #include <v8.h>
 
+#include <memory>
+
 #include "ns/RuntimeLiveness.h"
 #include "ns/loader/CodeCache.h"
 
@@ -27,8 +29,9 @@ void QueueCodeCache(v8::Isolate* isolate, v8::Local<v8::UnboundScript> script,
 // The app moved to the background, where the deferred tasks may never run:
 // creates every cache queued for the runtime in one event-loop task. The
 // platform calls it for each runtime it wants flushed, with the token it took
-// from loader::LivenessFor on the isolate's thread. Any thread.
-void NotifyAppBackgrounded(RuntimeLiveness& liveness);
+// from loader::LivenessFor on the isolate's thread; null does nothing. Any
+// thread.
+void NotifyAppBackgrounded(const std::shared_ptr<RuntimeLiveness>& liveness);
 
 // The same through the isolate, for a caller that keeps the runtime alive
 // across the call (its own thread, or a pin on its teardown). Any thread.
