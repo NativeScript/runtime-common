@@ -34,8 +34,10 @@ class RuntimeLiveness : public std::enable_shared_from_this<RuntimeLiveness> {
 
   bool IsAlive() const { return alive_.load(std::memory_order_acquire); }
 
-  // For a task the token ran, on the isolate's thread. Anywhere else it may
-  // name a disposed isolate, or a later one at the same address.
+  // Safe to use in a task the token ran, on the isolate's thread, and inside
+  // a section (Enter succeeded), where the isolate cannot be disposed.
+  // Anywhere else it may name a disposed isolate, or a later one at the same
+  // address: only carry it, never call into it.
   v8::Isolate* isolate() const { return isolate_; }
 
   // The runtime's loop; null once it is gone. Isolate thread.
