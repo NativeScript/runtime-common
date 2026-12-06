@@ -67,8 +67,8 @@ bool NamesDirectoryOnly(std::string_view spec) {
   return spec.back() == '/' || last == "." || last == "..";
 }
 
-RequireResolution::Format FormatOf(std::string_view path,
-                                   const LoaderConfig& config) {
+RequireResolution::Format FormatOfPath(std::string_view path,
+                                       const LoaderConfig& config) {
   for (const std::string& extension : config.nativeAddonExtensions) {
     if (!extension.empty() && EndsWith(path, extension)) {
       return RequireResolution::Format::kNativeAddon;
@@ -140,7 +140,7 @@ class Lookup {
 
  private:
   bool Found(std::string path) {
-    result_.format = FormatOf(path, config_);
+    result_.format = FormatOfPath(path, config_);
     result_.kind = result_.format == RequireResolution::Format::kNativeAddon
                        ? RequireResolution::Kind::kNativeAddon
                        : RequireResolution::Kind::kFile;
@@ -238,7 +238,8 @@ RequireResolution ResolveRequire(std::string_view specifier,
     const std::string_view tail = specifier.size() >= 2 && specifier[1] == '/'
                                       ? specifier.substr(2)
                                       : specifier.substr(1);
-    lookup.Try(AppRootRelativePath(tail, config), directoryOnly);
+    lookup.Try(AppRootRelativePath(tail, config),
+               directoryOnly || specifier == "~");
   } else if (specifier[0] == '/') {
     lookup.Try(CanonicalFilePath(specifier, config), directoryOnly);
   } else {
@@ -308,6 +309,15 @@ RequireResolution ResolveMainEntry(const LoaderConfig& config,
   result.specifier = config.appRoot;
   Lookup(config, packages, result).Try(config.appRoot, true);
   result.attempted.clear();
+  if (result.kind == RequireResolution::Kind::kUnresolved) {
+    const PackageInfo& package = packages.For(config.appRoot);
+    if (package.main) {
+      result.attempted =
+          (*package.main)[0] == '/'
+              ? CanonicalFilePath(*package.main, config)
+              : JoinCanonical(config.appRoot, *package.main, config);
+    }
+  }
   return result;
 }
 
@@ -334,13 +344,19 @@ RequireResolution ResolveEntry(std::string_view specifier,
     return fromRoot.kind == RequireResolution::Kind::kUnresolved ? result
                                                                  : fromRoot;
   }
-  if (StartsWith(specifier, "~/") || StartsWith(specifier, "/")) {
+  if ((specifier.size() >= 2 && specifier[0] == '~') ||
+      StartsWith(specifier, "/")) {
     return ResolveRequire(specifier, fromDir, config, packages);
   }
   RequireResolution result;
   result.kind = RequireResolution::Kind::kInvalidEntryPath;
   result.specifier = std::string(specifier);
   return result;
+}
+
+RequireResolution::Format RequireFormatOf(std::string_view path,
+                                          const LoaderConfig& config) {
+  return FormatOfPath(path, config);
 }
 
 size_t RequireResolveCache::KeyHash::operator()(std::string_view key) const {

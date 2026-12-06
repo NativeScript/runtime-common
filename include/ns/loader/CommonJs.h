@@ -18,7 +18,8 @@
 // CommonJS, JSON and native addon files; import of a CommonJS or a
 // query-less JSON file reads the same entry. An ES module required is held
 // by the module registry, never by the require cache. InvalidateModules
-// drops the entries of the paths it names and clears the memos.
+// drops the entries of the paths it names, and of a CommonJS file every
+// import of it whatever its query, and clears the memos.
 //
 // Everything runs on the isolate's thread, under its Locker, inside a
 // HandleScope with `context` entered, once loader::InstallLoader has run,
@@ -53,12 +54,11 @@ JsError RequireError(v8::Isolate* isolate, const RequireResolution& resolution);
 void InstallCommonJs(v8::Local<v8::Context> context);
 
 // The require function of a module in `dir` whose ES modules load under
-// `options`: one per (dir, options) per isolate, so `module.require ===
-// require` within a module and two modules in one directory share it. A
-// native function: `name` "require", `length` 1, not a constructor. `dir`
-// is absolute and is keyed as FileUrlPathToPath spells it, since ns:module's
-// createRequire hands over a file: URL's path: a directory below
-// LoaderConfig::virtualFileRoots is under appRoot. A relative one throws a
+// `options`: one per (dir, options) per isolate while anything holds it, so
+// `module.require === require` within a module and two modules in one
+// directory share it; one nothing holds any more is collected. A native
+// function: `name` "require", `length` 1, not a constructor. `dir` is
+// absolute and keyed as CanonicalFilePath spells it; a relative one throws a
 // TypeError.
 //
 // Calling it with `id`:
@@ -67,6 +67,11 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 // - an ns: or node: name is the builtin's exports (platform::BuiltinModule's
 //   `default`), or its failure;
 // - a bare name a native addon registered is platform::RequireNativeAddon's;
+//   an empty result without an exception throws "Failed to initialize
+//   Node-API module '<id>'". A name it declined is never asked again;
+// - a name that resolved before to a file still in the require cache is
+//   that module's exports, without touching the file system, and one that
+//   resolved to an ES module is RequireEsModule's;
 // - an http(s) URL throws "NativeScript: require() of URL module is not
 //   supported: <id>. Use dynamic import() instead.";
 // - otherwise ResolveRequire from `dir`, throwing RequireError for nothing
@@ -74,8 +79,9 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 //   - CommonJS (a .js file only when it has no ES module syntax, as
 //     CompileFileForRequire detects it): compiled with CompileFileCommonJs
 //     and called with kCommonJsParameters, `this` per
-//     LoaderConfig::commonJsThisHasExtends. Its module object is in the
-//     cache while it runs, so a cycle sees the exports so far, and leaves
+//     LoaderConfig::commonJsThisHasExtends, inside
+//     LoaderConfig::moduleRunScope named by its path. Its module object is in
+//     the cache while it runs, so a cycle sees the exports so far, and leaves
 //     it when the call throws; the throw is rethrown as it is, as is a
 //     compile error;
 //   - JSON: read through platform::ReadFile and parsed, a BOM dropped; any

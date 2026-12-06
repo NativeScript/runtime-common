@@ -144,7 +144,7 @@ std::string AbsoluteDir(std::string_view dir, const LoaderConfig& config) {
                       std::string(dir) + "'",
                   JsErrorType::kTypeError);
   }
-  std::string canonical = FileUrlPathToPath(dir, config);
+  std::string canonical = CanonicalFilePath(dir, config);
   return canonical.empty() ? "/" : canonical;
 }
 
@@ -638,6 +638,7 @@ void ResolveCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
   const std::shared_ptr<const LoaderConfig> config = state.config;
   RequireResolution resolution;
+  resolution.specifier = request;
   for (const std::string& dir :
        ResolveDirs(context, site.dir, Argument(info, 1), *config)) {
     resolution = ResolveRequireFor(isolate, request, dir);
@@ -869,6 +870,16 @@ bool RunCommonJsEntryFile(v8::Local<v8::Context> context,
                           const std::string& path, bool mainEntry) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   ModuleLoaderState& state = OpenState(isolate);
+  switch (RequireFormatOf(path, *state.config)) {
+    case RequireResolution::Format::kEsModule:
+      return false;
+    case RequireResolution::Format::kJson:
+    case RequireResolution::Format::kNativeAddon:
+      throw JsError("Cannot run " + path +
+                    " as an entry: it is not a JavaScript module");
+    case RequireResolution::Format::kCommonJs:
+      break;
+  }
   const bool main = mainEntry || state.mainModule.IsEmpty();
   auto cached = state.requireCache.find(path);
   if (cached != state.requireCache.end()) {

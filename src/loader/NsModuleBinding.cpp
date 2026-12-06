@@ -17,6 +17,7 @@
 #include "ns/loader/CommonJs.h"
 #include "ns/loader/GraphLoad.h"
 #include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleRegistry.h"
 
 namespace nativescript::common::loader {
@@ -416,8 +417,13 @@ void CreateRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   if (info.Length() > 4 && info[4]->IsBoolean()) {
     options.pumpPlatformWork = info[4]->IsTrue();
   }
-  info.GetReturnValue().Set(
-      RequireFunctionFor(context, ToString(isolate, info[0]), options));
+  // ns-module.js hands over a file: URL's path, so a virtual root names the
+  // app root here.
+  std::string dir = ToString(isolate, info[0]);
+  if (!dir.empty() && dir[0] == '/') {
+    dir = FileUrlPathToPath(dir, LoaderConfigFor(isolate));
+  }
+  info.GetReturnValue().Set(RequireFunctionFor(context, dir, options));
 }
 
 bool Install(v8::Local<v8::Context> context, v8::Local<v8::Object> binding,

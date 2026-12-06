@@ -77,9 +77,11 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
 // A worker's or a tool's CommonJS entry: the file at absolute `path` runs
 // now, as require() runs a module (ns/loader/CommonJs.h), unless the require
 // cache already holds it; it becomes require.main when no entry has (the
-// main entry, RunMainEntry, always does). A .js file with ES module syntax runs
-// as RunEsModuleEntry runs it and returns what that returns; otherwise empty.
-// Throws what require() throws, the entry's own throw included.
+// main entry, RunMainEntry, always does). A .mjs file, or a .js file with ES
+// module syntax, runs as RunEsModuleEntry runs it and returns what that
+// returns; otherwise empty. Throws what require() throws, the entry's own
+// throw included, and JsError "Cannot run <path> as an entry: it is not a
+// JavaScript module" for a JSON file or a native addon.
 v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context> context,
                                              const std::string& path);
 

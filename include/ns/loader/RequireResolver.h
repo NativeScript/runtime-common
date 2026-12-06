@@ -52,12 +52,13 @@ struct RequireResolution {
 // - Empty, or holding a NUL: unresolved.
 // - config.nativeLibraryScheme followed by a name: kNativeAddon, the name.
 // - "./", "../", "." and "..": against fromDir.
-// - "~/" or "~": below appRoot, a ".." never climbing above it.
+// - "~/", "~x" or "~": below appRoot, a ".." never climbing above it.
 // - "/": a device path.
 // - Anything else is a package name, looked up in each
-//   RequireLookupPaths(fromDir) directory in turn.
-// A specifier ending in '/', ".", or ".." names a directory only. Each
-// candidate X is tried as a file (X, X.js, X.mjs, X.json) and then as a
+//   RequireLookupPaths(fromDir) directory that platform::Stat reports as a
+//   directory, in turn (one Stat each).
+// A specifier ending in '/', ".", or "..", and "~", names a directory only.
+// Each candidate X is tried as a file (X, X.js, X.mjs, X.json) and then as a
 // directory: X/package.json's "main" M as a file and then as M/index.*, then
 // X/index.js, X/index.mjs, X/index.json. A package.json below M is never read.
 // The first package.json on that path that is not valid JSON ends the lookup
@@ -76,6 +77,10 @@ RequireResolution ResolveRequire(std::string_view specifier,
 std::vector<std::string> RequireLookupPaths(std::string_view fromDir,
                                             const LoaderConfig& config);
 
+// A resolved file's format, by its extension (RequireResolution::Format).
+RequireResolution::Format RequireFormatOf(std::string_view path,
+                                          const LoaderConfig& config);
+
 // The error message of an unresolved or kInvalidPackage resolution:
 // - "Cannot find module '<specifier>' (tried <attempted>)", without the
 //   parenthesis when nothing was tried;
@@ -88,14 +93,17 @@ std::string RequireErrorMessage(const RequireResolution& resolution);
 // a resolution that found something.
 std::string_view RequireErrorCode(const RequireResolution& resolution);
 
-// The app's entry point: appRoot resolved as a package directory.
+// The app's entry point: appRoot resolved as a package directory. Unresolved,
+// `attempted` is the file package.json's "main" names, or empty without
+// one.
 RequireResolution ResolveMainEntry(const LoaderConfig& config,
                                    PackageJsonCache& packages);
 
 // A worker's entry script, named from a module in `fromDir` (empty for
 // appRoot), as Node's Worker names one: a string holding "://" is kUrl,
-// verbatim; one starting with "~/" or "/" resolves as ResolveRequire resolves
-// it; anything else, a bare name included, is kInvalidEntryPath and nothing
+// verbatim; one starting with "/", or "~" followed by anything (the app-root
+// forms require() takes), resolves as ResolveRequire resolves it; anything
+// else, a bare name and "~" alone included, is kInvalidEntryPath and nothing
 // is probed. "./" and "../" resolve against fromDir, as a browser resolves
 // against the calling script, and when nothing is found there, against
 // appRoot, which stands in for Node's cwd; when neither finds it, the result

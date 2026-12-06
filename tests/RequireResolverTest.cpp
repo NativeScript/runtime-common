@@ -18,8 +18,10 @@ namespace {
 std::atomic<long> allocations{0};
 }  // namespace
 
-// Every form is replaced: libstdc++ pairs a nothrow new with a sized delete
-// (stable_sort's temporary buffer), so a partial set mixes allocators.
+// Every unaligned form is replaced: libstdc++ pairs a nothrow new with a
+// sized delete (stable_sort's temporary buffer), so a partial set mixes
+// allocators. The std::align_val_t forms stay the library's, which pair
+// only with each other; their allocations are not counted.
 void* operator new(size_t size, const std::nothrow_t&) noexcept {
   allocations++;
   return std::malloc(size == 0 ? 1 : size);
@@ -364,6 +366,9 @@ void TestAppRootAndAbsolute() {
   ExpectRequire("~/../../etc/passwd", kRoot, "file /data/app/etc/passwd.js");
   ExpectRequire("~/", "/data/app/sub", "file /data/app/main.js");
   ExpectRequire("~", "/data/app/sub", "file /data/app/main.js");
+  fake_platform::SetFile("/data/app.js", "", "t");
+  ExpectRequire("~", kRoot, "file /data/app/main.js");
+  fake_platform::RemoveFile("/data/app.js");
   ExpectRequire("~x", kRoot, "file /data/app/x.js");
   ExpectRequire("~/sub/", kRoot, "file /data/app/sub/index.js");
   // A device path, aliases moved onto appRoot's spelling (B1).
@@ -526,6 +531,14 @@ void TestEntries() {
   Expect(Describe(ResolveMainEntry(config, packages)),
          "unresolved: Cannot find module '/data/app/lib' [MODULE_NOT_FOUND]",
          "main entry: none");
+  fake_platform::SetFile("/data/app/nomain/package.json",
+                         R"({"main":"gone.js"})", "t");
+  config.appRoot = "/data/app/nomain";
+  Expect(Describe(ResolveMainEntry(config, packages)),
+         "unresolved: Cannot find module '/data/app/nomain' (tried "
+         "/data/app/nomain/gone.js) [MODULE_NOT_FOUND]",
+         "main entry: a missing main");
+  fake_platform::RemoveFile("/data/app/nomain/package.json");
 
   config = Config();
   auto entry = [&](const char* specifier, const char* fromDir) {
@@ -548,6 +561,8 @@ void TestEntries() {
   Expect(entry("", ""), invalid(""), "entry: empty");
   Expect(entry(".", "/data/app/sub"), invalid("."), "entry: dot");
   Expect(entry("~", "/data/app/sub"), invalid("~"), "entry: tilde");
+  Expect(entry("~sub/worker", "/opt"), "file /data/app/sub/worker.js",
+         "entry: ~x");
   Expect(entry("data:text/javascript,1", ""),
          "invalid entry: The worker script or module filename must be an "
          "absolute path or a relative path starting with './' or '../'. "
