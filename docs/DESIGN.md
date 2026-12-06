@@ -3109,11 +3109,15 @@ These are cheap and catch most port-style regressions without a device.
        for it: no node_modules lookup and no caller-directory join.
        Absolute paths are canonicalized and probed (`/abs/worker` finds
        `worker.js`) where the plan let them pass through.
-     - **Documented difference from Node:** `./` and `../` worker names
-       resolve against the calling file's directory, as both runtimes
-       resolve them today; Node resolves them against the process's cwd,
-       which an app does not have. `~/` is NativeScript's app-root form
-       and stays.
+     - **Documented difference from Node** (decided 2026-12-06): `./` and
+       `../` worker names resolve against the calling file's directory
+       first, the browser's rule, and when nothing is found there, against
+       the app root, which stands in for Node's cwd (an app has none). Both
+       runtimes do this today; the core's `ResolveEntry` now does it for
+       both. When neither finds the file, the error is the caller-directory
+       attempt's; a broken `package.json` next to the caller
+       (`kInvalidPackage`) is reported, not retried. `~/` is
+       NativeScript's app-root form and stays.
      - `nativeAddonExtensions` is new: the plan's "explicit `.so` or
        `.node`" needs a per-platform list.
      - `~x` is an app-root form, as in ESM, not a package name.
@@ -3154,10 +3158,9 @@ These are cheap and catch most port-style regressions without a device.
          caller's thread) calls `ResolveEntry`, and `kInvalidEntryPath`
          throws `RequireError`'s `TypeError` from the constructor, as
          Node's does. Today a bare name skips the caller-directory join
-         and reaches the worker thread unresolved; it now throws. The core
-         has no app-root fallback for a `./`/`../` name not found next to
-         the caller (`:426-431`), as Node has none; whether a runtime
-         keeps one, as a second `ResolveEntry` from appRoot, is open. The `~`
+         and reaches the worker thread unresolved; it now throws. Delete
+         the app-root fallback (`:426-431`): `ResolveEntry` retries from
+         the app root itself. The `~`
          expansion (`:482-489`) and the existence probe (`:518-532`), on
          the worker thread, become `ResolveEntry` there and still report
          through `onerror` (Q25: no resolution moves threads).
@@ -3188,9 +3191,9 @@ These are cheap and catch most port-style regressions without a device.
          through `Module.resolvePath`, so a bare worker name today takes
          the `node_modules` lookup; it and the worker entry code
          (`CallbackHandlers.cpp:1775-1843`) call `ResolveEntry` instead,
-         and a bare name throws `ERR_WORKER_PATH` from the constructor. The
-         retry against the app root (`:1834-1842`) is the same open
-         question as iOS's fallback.
+         and a bare name throws `ERR_WORKER_PATH` from the constructor.
+         Delete the retry against the app root (`:1834-1842`):
+         `ResolveEntry` retries from the app root itself.
          `Module.resolveEntryPath`'s other callers (`Runtime.java:929`
          with `bootstrapApp`'s path, `:936` with `RuntimeHelper.java:211`'s
          `app/tns-java-classes.js`) pass absolute paths and are
@@ -3454,8 +3457,10 @@ These are cheap and catch most port-style regressions without a device.
    - **Module object:** `id` (read-only, non-configurable), `path` (its
      directory), `exports`, `filename`, `loaded` (true once its code
      returned), `paths` (`RequireLookupPaths` of its directory, computed
-     when first read) and `require`. `id` and `filename` are the canonical
-     path; Node's main module `id` is `"."`, here it stays the path.
+     when first read) and `require`. `filename` is the canonical path, and
+     so is `id`, except `"."` for the module loaded as `require.main`, as
+     in Node (decided 2026-12-06). A module already in the require cache
+     when it becomes `require.main` keeps its path as `id`.
    - **`require.resolve(request[, {paths}])`:** the path require() would
      load, or the builtin's name; the same errors as require(). Each of
      `paths` (absolute, or relative to the require's directory) is a
