@@ -77,6 +77,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/loader/LoaderState.cpp
         src/loader/ModuleImport.cpp
         src/loader/ModuleRegistry.cpp
+        src/loader/RequireEsm.cpp
 )
 
 # Written to the stricter of the two runtimes, so code that builds here builds

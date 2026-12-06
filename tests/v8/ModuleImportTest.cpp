@@ -13,12 +13,14 @@
 
 #include "FakePlatform.h"
 #include "V8Host.h"
+#include "ns/JsError.h"
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleTransport.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
+#include "ns/loader/RequireEsm.h"
 
 using namespace nativescript::common;
 using v8host::Clock;
@@ -146,6 +148,37 @@ void InstallCheckpoint() {
       .Check();
 }
 
+// __facade(key): the require(esm) facade namespace of the module registered
+// under `key`.
+void FacadeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  const std::string key = ToString(isolate, info[0]);
+  try {
+    v8::Local<v8::Module> target = loader::FindRegisteredModule(isolate, key);
+    if (target.IsEmpty()) {
+      throw JsError("not registered: " + key);
+    }
+    info.GetReturnValue().Set(
+        loader::GetOrCreateRequireFacade(context, target, key)
+            ->GetModuleNamespace());
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
+  }
+}
+
+void InstallFacadeFunction() {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  context->Global()
+      ->Set(context, ToV8String(isolate, "__facade"),
+            v8::Function::New(context, FacadeCallback).ToLocalChecked())
+      .Check();
+}
+
 void WriteFiles() {
   auto file = [](const char* path, const char* text) {
     fake_platform::SetFile(g_mode.root + path, text, "1");
@@ -230,6 +263,9 @@ void WriteFiles() {
   file("/sub/meta.mjs", "export default import.meta;");
   file("/sub/meta-cycle.mjs",
        "import m from './meta.mjs'; export default m === import.meta;");
+  file("/facade-target.mjs",
+       "export let n = 1; export default 'd';"
+       " export function bump() { n++; }");
   file("/attr-key.mjs",
        "import d from './plain-s.mjs' with { foo: 'bar' }; export default d;");
   file("/attr-javascript.mjs",
@@ -461,6 +497,36 @@ void ImportMetaCases() {
   Expect("import.meta of an http module",
          "import('http://h.test/meta.mjs').then(m => m.default)",
          "OK {\"url\":\"http://h.test/meta.mjs\"}");
+}
+
+void FacadeCases() {
+  const std::string target = "'" + g_mode.root + "/facade-target.mjs'";
+  Expect("require(esm) facade",
+         "import('./facade-target.mjs').then(() => { const f = __facade(" +
+             target +
+             "); return [f.default, f.__esModule, f.n, Object.keys(f)]; })",
+         "OK [\"d\",true,1,[\"__esModule\",\"bump\",\"default\",\"n\"]]");
+  Expect("require(esm) facade bindings are live",
+         "Promise.resolve().then(() => { const f = __facade(" + target +
+             "); f.bump(); return f.n; })",
+         "OK 2");
+  Expect(
+      "require(esm) facade is cached",
+      "Promise.resolve(__facade(" + target + ") === __facade(" + target + "))",
+      "OK true");
+  {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::HandleScope handleScope(isolate);
+    v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+    v8::Context::Scope contextScope(context);
+    Run("globalThis.__oldFacade = __facade(" + target + ");");
+    loader::InvalidateModules(isolate, context,
+                              {g_mode.root + "/facade-target.mjs"});
+  }
+  Expect("require(esm) facade is dropped with its target",
+         "import('./facade-target.mjs').then(() => __facade(" + target +
+             ") !== __oldFacade)",
+         "OK true");
 }
 
 void HttpCases() {
@@ -791,7 +857,13 @@ void RunAttributeCases(bool enforce) {
 }
 
 void ImportAfterQuiesce() {
+  Run("globalThis.__preQuiesce = import('./side2.mjs');");
+  Pump(100);
   loader::Quiesce(g_rt->isolate);
+  V8HOST_CHECK(Run("try { __facade('" + g_mode.root +
+                   "/side2.mjs'); 'built' } catch (e) { e.message }") ==
+                   "The module loader is shutting down",
+               "no require(esm) facade after Quiesce");
   const std::string returned =
       Run("globalThis.__q = 'pending'; const p = import('./good.json');"
           " p.then(() => { __q = 'resolved'; }, () => { __q = 'rejected'; });"
@@ -853,6 +925,8 @@ void RunMode(const Mode& mode) {
     InstallCheckpoint();
     FileAndJsonCases();
     ImportMetaCases();
+    InstallFacadeFunction();
+    FacadeCases();
     HttpCases();
     BlobCases();
     ImportAfterQuiesce();

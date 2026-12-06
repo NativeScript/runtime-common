@@ -56,6 +56,9 @@ struct ModuleLoaderState {
   RegistryTable<V8ModuleTraits> registry;
   GraphLoaderState graph;
   ImportState imports;
+  // The target of the require(esm) facade being instantiated, for its
+  // resolver; empty otherwise.
+  v8::Global<v8::Module> pendingFacadeTarget;
 };
 
 // Null for a null isolate: callers pass v8::Isolate::TryGetCurrent().
