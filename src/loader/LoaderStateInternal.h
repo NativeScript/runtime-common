@@ -15,6 +15,8 @@
 #include "ns/LoaderConfig.h"
 #include "ns/loader/CodeCache.h"
 #include "ns/loader/ImportMap.h"
+#include "ns/loader/PackageJson.h"
+#include "ns/loader/RequireResolver.h"
 
 namespace nativescript::common::loader {
 
@@ -74,6 +76,9 @@ struct ModuleLoaderState {
   // The target of the require(esm) facade being instantiated, for its
   // resolver; empty otherwise.
   v8::Global<v8::Module> pendingFacadeTarget;
+  // require()'s memos (ns/loader/CommonJs.h); InvalidateModules clears both.
+  PackageJsonCache packages;
+  RequireResolveCache requireResolutions;
 };
 
 // Null for a null isolate: callers pass v8::Isolate::TryGetCurrent().

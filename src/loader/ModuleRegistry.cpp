@@ -122,6 +122,8 @@ void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
   if (state == nullptr || urls.empty()) {
     return;
   }
+  state->packages.Clear();
+  state->requireResolutions.Clear();
   const LoaderConfig& config = LoaderConfigFor(isolate);
   std::unordered_set<std::string> seen;
   std::vector<std::string> keys;
