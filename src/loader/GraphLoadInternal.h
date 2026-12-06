@@ -147,6 +147,9 @@ struct GraphLoaderState {
   std::vector<std::weak_ptr<AsyncGraphLoad>> loads;
   // Each running walk's context, by its sequence number.
   std::unordered_map<uint64_t, v8::Global<v8::Context>> walkContexts;
+  // The exception a running walk's root failed with (a JSON root's
+  // SyntaxError), for its completion, by sequence number.
+  std::unordered_map<uint64_t, v8::Global<v8::Value>> rootExceptions;
 
   std::unordered_map<uint64_t, std::unique_ptr<StreamedModuleCompile>>
       streamedCompiles;

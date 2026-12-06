@@ -347,15 +347,13 @@ void ScenarioTeardownStress(int threads, int rounds) {
               rt->isolate, context,
               loader::ModuleGraphRoot::FilePath(files.paths[rng() % 10]),
               std::nullopt,
-              [done](bool, const std::string&, v8::Local<v8::Context>) {
-                (*done)++;
-              });
+              [done](bool, const std::string&, v8::Local<v8::Value>,
+                     v8::Local<v8::Context>) { (*done)++; });
           loader::StartModuleGraphLoad(
               rt->isolate, context, loader::ModuleGraphRoot::HttpUrl(httpRoot),
               std::nullopt,
-              [done](bool, const std::string&, v8::Local<v8::Context>) {
-                (*done)++;
-              });
+              [done](bool, const std::string&, v8::Local<v8::Value>,
+                     v8::Local<v8::Context>) { (*done)++; });
           const int mode = rng() % 5;
           if (mode == 0) {
             // tear down at once
@@ -468,7 +466,9 @@ void ScenarioParkedWalk() {
     auto completedInsideSync = std::make_shared<bool>(false);
     loader::StartModuleGraphLoad(
         rt->isolate, context, loader::ModuleGraphRoot::HttpUrl(slowRoot),
-        std::nullopt, [=](bool, const std::string&, v8::Local<v8::Context>) {
+        std::nullopt,
+        [=](bool, const std::string&, v8::Local<v8::Value>,
+            v8::Local<v8::Context>) {
           (*asyncDone)++;
           if (!*syncReturned) {
             *completedInsideSync = true;
@@ -522,9 +522,8 @@ void ScenarioSupersede() {
       loader::StartModuleGraphLoad(
           rt->isolate, context,
           loader::ModuleGraphRoot::FilePath(files.paths[0]), std::nullopt,
-          [done](bool, const std::string&, v8::Local<v8::Context>) {
-            (*done)++;
-          });
+          [done](bool, const std::string&, v8::Local<v8::Value>,
+                 v8::Local<v8::Context>) { (*done)++; });
       for (int i = 0; i < 50; i += 1 + round % 3) {
         loader::RemoveModuleFromRegistry(rt->isolate, files.paths[i]);
       }
@@ -562,9 +561,8 @@ void ScenarioResolverRace() {
       loader::StartModuleGraphLoad(
           rt->isolate, context,
           loader::ModuleGraphRoot::FilePath(files.paths[0]), std::nullopt,
-          [done](bool, const std::string&, v8::Local<v8::Context>) {
-            (*done)++;
-          });
+          [done](bool, const std::string&, v8::Local<v8::Value>,
+                 v8::Local<v8::Context>) { (*done)++; });
       // Without loop turns the walk cannot see past the modules whose jobs
       // it has already started.
       const auto until = Clock::now() + std::chrono::milliseconds(300);
@@ -610,7 +608,9 @@ void ScenarioReplacedLoopChild() {
   v8::Context::Scope contextScope(context);
   loader::StartModuleGraphLoad(
       rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
-      std::nullopt, [](bool, const std::string&, v8::Local<v8::Context>) {});
+      std::nullopt,
+      [](bool, const std::string&, v8::Local<v8::Value>,
+         v8::Local<v8::Context>) {});
   rt->loop->SetContext(nullptr);
   rt->loop = std::make_shared<HostLoop>(rt->isolate);
   rt->loop->SetContext(&rt->context);
@@ -713,9 +713,9 @@ void ScenarioNoMainContext() {
     auto done = std::make_shared<int>(0);
     loader::StartModuleGraphLoad(
         rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
-        std::nullopt, [done](bool, const std::string&, v8::Local<v8::Context>) {
-          (*done)++;
-        });
+        std::nullopt,
+        [done](bool, const std::string&, v8::Local<v8::Value>,
+               v8::Local<v8::Context>) { (*done)++; });
     const auto until = Clock::now() + std::chrono::seconds(10);
     while (*done == 0 && Clock::now() < until) {
       rt->loop->Turn();
@@ -727,9 +727,9 @@ void ScenarioNoMainContext() {
     // jobs.
     loader::StartModuleGraphLoad(
         rt->isolate, context, loader::ModuleGraphRoot::FilePath(files.paths[0]),
-        std::nullopt, [done](bool, const std::string&, v8::Local<v8::Context>) {
-          (*done)++;
-        });
+        std::nullopt,
+        [done](bool, const std::string&, v8::Local<v8::Value>,
+               v8::Local<v8::Context>) { (*done)++; });
     const auto until2 = Clock::now() + std::chrono::seconds(10);
     while (*done == 1 && Clock::now() < until2) {
       rt->loop->Turn();
@@ -766,7 +766,8 @@ void ScenarioGcDuringDrain(int rounds) {
         loader::StartModuleGraphLoad(
             rt->isolate, context,
             loader::ModuleGraphRoot::FilePath(files.paths[i]), std::nullopt,
-            [](bool, const std::string&, v8::Local<v8::Context>) {});
+            [](bool, const std::string&, v8::Local<v8::Value>,
+               v8::Local<v8::Context>) {});
       }
       // Busy elsewhere: no loop turn before teardown.
       std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -803,9 +804,8 @@ void ScenarioTerminateWhileParked() {
       loader::StartModuleGraphLoad(
           rt->isolate, context, loader::ModuleGraphRoot::HttpUrl(earlier),
           std::nullopt,
-          [asyncDone](bool, const std::string&, v8::Local<v8::Context>) {
-            (*asyncDone)++;
-          });
+          [asyncDone](bool, const std::string&, v8::Local<v8::Value>,
+                      v8::Local<v8::Context>) { (*asyncDone)++; });
       // The synchronous load's own fetches are slow, so the earlier walk's
       // land (and park) inside it; then the isolate is terminated.
       g_httpDelayMs = 200;

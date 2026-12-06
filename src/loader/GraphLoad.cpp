@@ -685,6 +685,12 @@ void MaybeComplete(const std::shared_ptr<AsyncGraphLoad>& load,
   load->completed = true;
   StopCountingWalk(*load);
   graph.walkContexts.erase(load->seq);
+  v8::Local<v8::Value> exception;
+  auto exceptionIt = graph.rootExceptions.find(load->seq);
+  if (exceptionIt != graph.rootExceptions.end()) {
+    exception = exceptionIt->second.Get(load->isolate);
+    graph.rootExceptions.erase(exceptionIt);
+  }
   NS_TRACE(TraceCategory::kEsm,
            "[graph][done] root=%s urls=%zu fetched=%zu compiled=%zu ms=%.1f "
            "ok=%d",
@@ -695,7 +701,7 @@ void MaybeComplete(const std::shared_ptr<AsyncGraphLoad>& load,
   if (onComplete) {
     // Failures already surface through the caller's own channel.
     v8::TryCatch tc(load->isolate);
-    onComplete(!load->failed, load->failureMessage, context);
+    onComplete(!load->failed, load->failureMessage, exception, context);
   }
 }
 
@@ -761,6 +767,9 @@ void OnFetchCompleted(const std::shared_ptr<AsyncGraphLoad>& load,
         const std::string reason = DescribeCaughtError(isolate, context, tc);
         if (isRoot) {
           FailRoot(*load, "JSON module failed to compile: " + url, reason);
+          if (tc.HasCaught()) {
+            graph.rootExceptions[load->seq].Reset(isolate, tc.Exception());
+          }
         } else {
           NS_TRACE(TraceCategory::kEsm,
                    "[graph][dep-json-fail] %s %s (left to the resolver)",
@@ -1177,10 +1186,10 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
   const Deadline deadline = DeadlineAfterSeconds(timeoutSeconds);
   auto done = std::make_shared<bool>(false);
   SyncModuleLoadScope syncLoad(isolate);
-  const std::shared_ptr<AsyncGraphLoad> load =
-      BeginModuleGraphLoad(isolate, context, root, deadline,
-                           [done](bool, const std::string&,
-                                  v8::Local<v8::Context>) { *done = true; });
+  const std::shared_ptr<AsyncGraphLoad> load = BeginModuleGraphLoad(
+      isolate, context, root, deadline,
+      [done](bool, const std::string&, v8::Local<v8::Value>,
+             v8::Local<v8::Context>) { *done = true; });
   ModuleLoaderState* state = LoaderStateFor(isolate);
   // A closing loader starts no walk, and its completion never runs.
   if (state == nullptr || state->closing || state->graph.liveness == nullptr) {
@@ -1384,6 +1393,7 @@ void QuiesceGraphLoads(v8::Isolate* isolate, ModuleLoaderState& state) {
   }
   graph.loads.clear();
   graph.walkContexts.clear();
+  graph.rootExceptions.clear();
   for (auto& entry : graph.fileJobs) {
     entry.second->superseded = true;
     entry.second->waiters.clear();

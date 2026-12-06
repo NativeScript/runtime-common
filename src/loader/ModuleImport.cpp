@@ -648,6 +648,7 @@ void ImportFile(v8::Isolate* isolate, v8::Local<v8::Context> context,
               std::chrono::duration<double>(kFileImportFetchSeconds)),
       [isolate, importId, resolution, normalizedSpec](
           bool ok, const std::string& errorMessage,
+          v8::Local<v8::Value> exception,
           v8::Local<v8::Context> completionContext) {
         ModuleLoaderState* state = OpenStateFor(isolate);
         if (state == nullptr) {
@@ -663,7 +664,9 @@ void ImportFile(v8::Isolate* isolate, v8::Local<v8::Context> context,
         state->imports.fileImports.erase(pending);
         if (!ok) {
           pendingResolver
-              ->Reject(completionContext, NewError(isolate, errorMessage))
+              ->Reject(completionContext, exception.IsEmpty()
+                                              ? NewError(isolate, errorMessage)
+                                              : exception)
               .FromMaybe(false);
           return;
         }
@@ -803,10 +806,12 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
       isolate, context, ModuleGraphRoot::HttpUrl(requestUrl),
       /*fetchDeadline=*/std::nullopt,
       [isolate, key, requestUrl](bool ok, const std::string& errorMessage,
+                                 v8::Local<v8::Value> exception,
                                  v8::Local<v8::Context> completionContext) {
         if (!ok) {
           RejectWaiters(isolate, completionContext, key,
-                        NewError(isolate, errorMessage));
+                        exception.IsEmpty() ? NewError(isolate, errorMessage)
+                                            : exception);
           return;
         }
         FinishHttpImport(isolate, completionContext, key, requestUrl);

@@ -58,13 +58,17 @@ struct ModuleGraphRoot {
   static ModuleGraphRoot FromResolution(const ModuleResolution& resolution);
 };
 
-// Runs exactly once, on the isolate's thread, with the isolate entered and
+// Runs at most once, on the isolate's thread, with the isolate entered and
 // the walk's context entered. `ok` is false only when an http(s) root failed
-// to fetch or compile; `errorMessage` then says why. It may be destroyed
-// unrun, on any thread, when the runtime is torn down first, so it must own
-// no V8 state: a caller keeps its promise resolvers in its own isolate state.
+// to fetch or compile; `errorMessage` then says why, and `exception` is the
+// exception the root failed with when it was a JSON root that did not parse
+// (empty otherwise). It never runs for a walk started after loader::Quiesce,
+// and is destroyed unrun, on any thread, when the runtime is torn down before
+// the walk completes, so it must own no V8 state: a caller keeps its promise
+// resolvers in its own isolate state.
 using GraphLoadCompletion = std::function<void(
-    bool ok, const std::string& errorMessage, v8::Local<v8::Context> context)>;
+    bool ok, const std::string& errorMessage, v8::Local<v8::Value> exception,
+    v8::Local<v8::Context> context)>;
 
 // Starts a walk in `context`. Fetches stop at `fetchDeadline` (nullopt:
 // unbounded): a caller that waits for the walk passes its own deadline, so no

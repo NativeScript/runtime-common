@@ -304,9 +304,8 @@ void HttpCases() {
   Expect("http json", "import('http://h.test/good.json').then(m => m.default)",
          "OK {\"a\":1}");
   Expect("http json bad root", "import('http://h.test/bad.json')",
-         "REJECT Error: JSON module failed to compile: http://h.test/bad.json "
-         "— Uncaught SyntaxError: http://h.test/bad.json: Expected "
-         "double-quoted property name in JSON at position 8 (line 1 column 9)");
+         "REJECT SyntaxError: http://h.test/bad.json: Expected double-quoted "
+         "property name in JSON at position 8 (line 1 column 9)");
   Expect("http json bad static", "import('http://h.test/imports-bad.mjs')",
          "REJECT Error: Instantiation failed (http-loader): "
          "http://h.test/imports-bad.mjs — Uncaught SyntaxError: "
