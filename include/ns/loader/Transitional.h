@@ -4,21 +4,11 @@
 #include <v8.h>
 
 #include <string>
-#include <string_view>
-
-#include "ns/loader/FileCompile.h"
 
 // Up-calls into each runtime's module code while step 6 moves that code into
 // the core. Each one names the unit that deletes it. Implemented once by each
 // runtime, like ns/Platform.h.
 namespace nativescript::common::platform {
-
-// The text a file at `path` (canonical) that import compiles as an ES module
-// is wrapped in, when its extension is none of .mjs, .js and .json: iOS
-// wraps it in the CommonJS function wrapper; Android wraps nothing. The views
-// refer to static storage. Isolate thread. Deleted by step 8, with the
-// CommonJS wrapper (A7).
-loader::SourceWrap FileModuleSourceWrap(std::string_view path);
 
 // module.exports of the CommonJS file at `path` (canonical), loaded by the
 // runtime's require() with the cache require() uses: run now unless it is

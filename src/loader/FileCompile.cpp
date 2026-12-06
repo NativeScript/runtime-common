@@ -14,7 +14,6 @@
 #include "ns/V8Helpers.h"
 #include "ns/loader/CodeCacheQueue.h"
 #include "ns/loader/LoaderState.h"
-#include "ns/loader/Transitional.h"
 
 namespace nativescript::common::loader {
 
@@ -293,14 +292,13 @@ v8::MaybeLocal<v8::Module> CompileJsFileModule(
 
 }  // namespace
 
-v8::MaybeLocal<v8::Module> CompileFileEsModule(v8::Isolate* isolate,
-                                               const std::string& logicalPath,
-                                               const std::string& scriptOrigin,
-                                               SourceWrap wrap) {
+v8::MaybeLocal<v8::Module> CompileFileEsModule(
+    v8::Isolate* isolate, const std::string& logicalPath,
+    const std::string& scriptOrigin) {
   return CompilePrepared(
-      isolate, Prepare(isolate, logicalPath, scriptOrigin, wrap,
-                       CodeCacheKind::kEsModule, kEsModuleOriginFailure,
-                       StatSource(logicalPath)));
+      isolate,
+      Prepare(isolate, logicalPath, scriptOrigin, {}, CodeCacheKind::kEsModule,
+              kEsModuleOriginFailure, StatSource(logicalPath)));
 }
 
 v8::MaybeLocal<v8::Module> CompileFileModule(v8::Isolate* isolate,
@@ -313,8 +311,8 @@ v8::MaybeLocal<v8::Module> CompileFileModule(v8::Isolate* isolate,
   if (EndsWith(logicalPath, ".js")) {
     return CompileJsFileModule(isolate, context, logicalPath, scriptOrigin);
   }
-  return CompileFileEsModule(isolate, logicalPath, scriptOrigin,
-                             platform::FileModuleSourceWrap(logicalPath));
+  StatSource(logicalPath);
+  return CommonJsModuleFor(isolate, logicalPath, scriptOrigin);
 }
 
 v8::MaybeLocal<v8::Script> CompileFileClassicScript(

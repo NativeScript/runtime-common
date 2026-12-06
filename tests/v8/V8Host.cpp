@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "FakePlatform.h"
+#include "ns/AppFiles.h"
 #include "ns/IsolateState.h"
 #include "ns/RuntimeAccess.h"
 #include "ns/V8Helpers.h"
@@ -309,8 +310,6 @@ std::shared_ptr<Loop> LoopFor(v8::Isolate* isolate) {
   v8host::HostRuntime* rt = v8host::RuntimeOf(isolate);
   return rt != nullptr ? rt->loop : nullptr;
 }
-
-loader::SourceWrap FileModuleSourceWrap(std::string_view) { return {}; }
 
 namespace {
 

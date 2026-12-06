@@ -30,8 +30,7 @@ struct SourceWrap {
 // `logicalPath`. Isolate thread, under the Locker, inside a HandleScope.
 v8::MaybeLocal<v8::Module> CompileFileEsModule(v8::Isolate* isolate,
                                                const std::string& logicalPath,
-                                               const std::string& scriptOrigin,
-                                               SourceWrap wrap = {});
+                                               const std::string& scriptOrigin);
 
 // The same for a classic script, compiled in `context`. `wrap` is the
 // CommonJS function wrapper, or empty for a script that runs as it is.
@@ -52,7 +51,8 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
 //   syntax errors surface there. The format is remembered for the file's
 //   Stat: in the isolate, and across isolates and boots in the kEsModule code
 //   cache file while the code cache is on.
-// - anything else: an ES module, wrapped in platform::FileModuleSourceWrap.
+// - anything else (.cjs included): CommonJS, as a .js file detected as
+//   CommonJS is, without reading the source. .json files never come here.
 // Fails as CompileFileEsModule does. Isolate thread, under the Locker, inside
 // a HandleScope.
 v8::MaybeLocal<v8::Module> CompileFileModule(v8::Isolate* isolate,

@@ -325,7 +325,8 @@ void WriteFiles() {
        " exports.sawLate = 'late' in c;");
   file("/cjs/memo-cjs.js", "module.exports = 11;");
   file("/cjs/memo-esm.js", "export default 33;  ");
-  file("/cjs/types.cjs", "export default 'cjs-ext';");
+  file("/cjs/types.cjs", "module.exports = 'cjs-ext';");
+  file("/cjs/esm.cjs", "export default 1;");
   file("/facade-target.mjs",
        "export let n = 1; export default 'd';"
        " export function bump() { n++; }");
@@ -633,8 +634,12 @@ void CommonJsCases() {
              "/cjs/cycle-d.js').sawLate)",
          "OK false");
 
-  Expect("another extension keeps the platform wrap",
-         "import('./cjs/types.cjs').then(m => m.default)", "OK cjs-ext");
+  Expect(".cjs is CommonJS",
+         "import('./cjs/types.cjs').then(m => [m.default,"
+         " m['module.exports']])",
+         "OK [\"cjs-ext\",\"cjs-ext\"]");
+  Expect(".cjs is never detected", "import('./cjs/esm.cjs')",
+         "REJECT SyntaxError: Unexpected token 'export'");
 
   // The format is detected once per Stat: same size, same token, new text.
   Expect("detected CommonJS",
