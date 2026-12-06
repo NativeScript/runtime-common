@@ -540,7 +540,7 @@ void InstallHostCallbacks(v8::Isolate*);   // resolve, import(), import.meta, ns
 void RunEntry(v8::Isolate*, v8::Local<v8::Context>, const std::string& path,
               EntryKind /* main | worker */);            // throws JsError on failure
 EntryEvaluationState PollEntry(v8::Isolate*, const std::string& path, std::string* reason);
-bool HasPendingGraphWork();
+bool HasPendingGraphWork();   // a walk started and not completed or killed
 // The boot backstop loop. `platformSlice` runs once per slice and may never
 // return (iOS UIApplicationMain); throws JsError on a failed or timed-out entry.
 void RunBootBackstop(v8::Isolate*, const std::string& entryPath,
@@ -867,7 +867,6 @@ twice in place.
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
-| both | `import()` once `loader::Quiesce` has run (iOS also once `Caches::IsTearingDown`) returns an empty promise with no exception pending, and V8 aborts the process in `Isolate::UnwindAndFindHandler`. Reproduced against the core's 6.5 callback, which keeps that behavior | `ImportModuleDynamicallyCallback`, `moduleState == nullptr` | open: a choice visible to JS (a rejection, a pending promise or a throw) |
 | iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 once adopted (built: "Evaluation failed for module: <spec> — <V8 message>") |
 | iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); step 6.5 once adopted for JSON modules (built: `platform::ReadFile`, Error "Cannot read module <path>") |
 
@@ -887,6 +886,7 @@ twice in place.
 | Android | The entry `Load` discarded an empty `LoadESModule` result | android#2179 |
 | iOS | The top-level-await deadline was wall-clock (`NSDate`) | ios#625 (`Loop::PumpUntil`) |
 | iOS | The boot backstop deadline was wall-clock (`CFAbsoluteTime`) | ios#625 (`Loop::PumpUntil`) |
+| both | `import()` once `loader::Quiesce` had run (iOS also once `Caches::IsTearingDown`) returned an empty promise with no exception pending, and V8 aborted the process in `Isolate::UnwindAndFindHandler` | core 6.5 (decided 2026-12-05: a promise that never settles), once adopted. A runtime wrapper that checks its own teardown state first must return such a promise too |
 
 ---
 
@@ -1597,10 +1597,19 @@ These are cheap and catch most port-style regressions without a device.
    - **Liveness** (`ns/RuntimeLiveness.h`, a token per runtime):
      - `loader::LivenessFor(isolate)` creates it the first time a walk
        needs it and the platform has a loop for the isolate (null until
-       then). It holds a `weak_ptr<Loop>` and the isolate pointer, which
-       only a task the token ran reads, on the isolate's thread.
+       then). It holds a `weak_ptr<Loop>` and the isolate pointer. The
+       pointer is used by a task the token ran, on the isolate's thread,
+       and by a pool job inside a section (`StartConsumingCodeCacheOnBackground`
+       finds the isolate's heap through it), where the isolate cannot be
+       disposed. `NotifyAppBackgrounded(token)` reads it off the thread
+       only to hand it to its task.
+     - The token keeps the loop it was created with. `LivenessFor` aborts,
+       with a message, when the isolate's loop is no longer that loop: work
+       posted through the token would go to a loop nobody runs.
      - `Post(task)` posts a nestable V8 task while the token is open, and
-       the task re-checks the token before it runs. The weak loop is locked
+       the task re-checks the token before it runs. It returns false when
+       the token is closed or the loop is gone or stopped; for the last,
+       `Loop::PostV8Task` reports the drop. The weak loop is locked
        and released inside a section, so no other thread ever drops the
        last loop reference.
      - `Enter`/`Leave` bracket background use of isolate-owned state.
@@ -1614,7 +1623,9 @@ These are cheap and catch most port-style regressions without a device.
        `LookupEventLoop(isolate)` on these paths.
      - `platform::IsRuntimeAlive` is no longer declared. `MainContext`
        stays.
-     - `NotifyAppBackgrounded(RuntimeLiveness&)` is the token overload.
+     - `NotifyAppBackgrounded(std::shared_ptr<RuntimeLiveness>)` is the
+       token overload (a shared_ptr, since `Post` needs
+       `shared_from_this`).
        The isolate overload stays for callers that keep the runtime alive
        across the call: iOS pins the isolate gate, and Android calls it on
        the runtime's own thread. Both runtimes call that overload at
@@ -1627,6 +1638,8 @@ These are cheap and catch most port-style regressions without a device.
      Jobs carry an owner, the token. `Discard(owner)` calls that owner's
      queued jobs with `run == false`, so a teardown never waits behind
      another isolate's compile. iOS's pool used a hard-coded 2 MiB stack.
+     Known and left as is: the queue is FIFO across isolates, so one
+     isolate's burst of file jobs delays another's.
    - **Graph walk** (`ns/loader/GraphLoad.h`):
      - `ModuleGraphRoot` is iOS's, plus `FromResolution`. A `FilePath`
        root's path is canonicalized (`CanonicalFilePath`) when the walk
@@ -1636,6 +1649,12 @@ These are cheap and catch most port-style regressions without a device.
      - `StartModuleGraphLoad`, `SyncModuleLoadScope` (parking),
        `RunModuleGraphLoadPumped`, `HasPendingGraphWork` (process-wide, as
        both runtimes have it) and `LoadHttpModuleForUrl`.
+       `HasPendingGraphWork` counts walks from their start until they
+       complete or Quiesce kills them; fetch threads that still hold a
+       finished walk no longer count.
+     - `GraphLoadCompletion` runs at most once: never for a walk started
+       after Quiesce, and not when the runtime is torn down first. It
+       carries the exception a JSON root failed with (6.5).
      - `FinalizeFinishedFileModule(isolate, context, key)` is the
        resolver's step for a finished job until 6.5 moves the resolver in.
      - Edges resolve through `ResolveModuleSpecifier`. Thresholds and
@@ -1659,7 +1678,17 @@ These are cheap and catch most port-style regressions without a device.
      - `RunModuleGraphLoadPumped` pumps at least once, so termination
        outranks a walk that completed inline (iOS). Android skipped the
        pump, and returned true, when the walk completed inline. A walk
-       started on a closing loader returns false at once.
+       started on a closing loader returns false at once. It pumps the
+       token's loop, the one the walk's completions go to.
+     - Off the loop's home thread (multithreaded JavaScript)
+       `RunModuleGraphLoadPumped` never pumps, since its caller holds the
+       Locker the loop needs: it returns whether the walk completed inside
+       the call, and false when termination was requested
+       (`ns/loader/GraphLoad.h`).
+     - A file job that lands while `platform::MainContext` is empty still
+       continues its waiters, each in its own walk context. Only the
+       finalize waits: the result stays with the job, for the resolver or
+       the next walk that reaches the key.
    - The walk's public functions open their own handle scopes and escape
      what they return. Only the isolate's thread reads `LoaderConfigFor` or
      the vocabulary. The pool and transport paths work on copies taken at
@@ -1700,13 +1729,14 @@ These are cheap and catch most port-style regressions without a device.
 
      | Handoff | Holds | Cancelled by |
      |---|---|---|
-     | Fetch completion, transport thread to isolate thread | walk, ticket, token | refused once the token closes; dropped by the re-check if already queued |
+     | Fetch completion, transport thread to isolate thread | walk, ticket, token, the fetched body (`ModuleFetchResult`) | refused once the token closes; dropped by the re-check if already queued |
      | Large HTTP body, transport thread to pool | a token section; the ticket's raw stream and task pointers | `Discard` if queued; Quiesce waits if running; the job skips its work once the token is closed |
      | Pool completion back to the isolate thread | job or ticket, posted from inside the section | refused, or dropped by the re-check |
      | File job, isolate thread to pool | a token section; `job->compile` raw | as for the large HTTP body |
-     | Parked walk, released when the outermost `SyncModuleLoadScope` closes | the walk's continuation | posted through the token |
+     | Parked walk, released when the outermost `SyncModuleLoadScope` closes | the walk's continuation | posted through the token; the task takes the Locker |
+     | File job's notify, pool to a synchronous wait | `shared_ptr<FileJobSignal>` (a counter and a condition variable) | nothing: shared ownership keeps it alive on both sides |
      | `NotifyAppBackgrounded(token)`, any thread to isolate thread | the isolate pointer, read only by the task | refused, or dropped by the re-check |
-     | `onComplete` of a walk, run on the isolate thread | whatever the caller captured | destroyed unrun, on any thread, when the walk dies with the runtime |
+     | `onComplete` of a walk, run on the isolate thread | whatever the caller captured | destroyed unrun, on any thread, when the walk dies with the runtime; never run for a walk started after Quiesce |
 
      So an `onComplete` owns no V8 state. All four runtime callers comply:
      the `import()` ones keep their resolvers in loader state by id or key
@@ -1714,13 +1744,20 @@ These are cheap and catch most port-style regressions without a device.
 
      `loader::Quiesce` runs on the isolate's thread, under its Locker,
      before the loop shuts down:
-     1. It marks the walks killed, resets their contexts, supersedes the
-        jobs and drops their waiters, and clears the parked walks.
+     1. It marks the walks killed, resets their contexts and root
+        exceptions, supersedes the jobs still in `fileJobs` and drops their
+        waiters, and clears the parked walks. A job superseded earlier is
+        no longer in `fileJobs` and keeps its waiters until its completion
+        is dropped; they are walks, which hold no V8 state.
      2. It closes the token and drains under
         `SuppressMicrotaskExecutionScope` and
         `DisallowJavascriptExecutionScope`. The drain's service discards
         this token's queued pool jobs and runs `RunNestableV8Tasks`, where
-        a background compile's GC request waits.
+        a background compile's GC request waits. When the loop is gone or
+        stopped, no V8 task runs: the service then logs once, runs
+        `LowMemoryNotification` at most every 100 ms (any full GC on the
+        isolate's thread releases a waiting background compile), and
+        aborts with a message after 10 s.
      3. It destroys the streamed compiles and file-job compiles that will
         never be finalized.
 
@@ -1729,10 +1766,24 @@ These are cheap and catch most port-style regressions without a device.
    - **Host tests:** `tests/CompilePoolTest.cpp` runs the token's
      sections and drain, the pool's run-once and discard rules, the
      teardown pattern (a drain does not wait for another owner's running
-     job), and `FileJobSignal`. It runs clean under ASan/UBSan (all three
-     lanes) and under a new TSan lane. `Post` needs a `Loop`, and so V8, so
-     it is only syntax-checked, as are `GraphLoad.cpp`, `Loop.cpp` and the
-     other V8 files.
+     job), and `FileJobSignal`. It also runs a concurrent close-and-drain
+     stress (5,000 rounds under a sanitizer, 20,000 without; an `Enter`
+     that checks the flag before taking the mutex shows hundreds of
+     violations at that count), a post that lands after the drain's first
+     `Discard`, and a job taken off the queue but not yet run when
+     `Discard` runs. It runs clean under ASan/UBSan (all three lanes) and
+     under TSan.
+   - **V8-linked tests** (opt-in, never in CI): configured with
+     `NS_V8_LIB_DIR` and `NS_V8_INCLUDE_DIR`, the build links the whole core
+     against a V8 build and runs `tests/v8`. `CMakeLists.txt` documents a
+     configure against iOS's Mac Catalyst libraries. `LoaderHostTest` runs
+     synchronous and asynchronous file and HTTP graphs, streamed compiles,
+     parking, supersession, the resolver racing the pool, termination
+     during a pump and while parked, a walk without a main context, a
+     replaced loop and a closed state bag (in a child process), a load off
+     the home thread, and concurrent teardown of runtimes mid-walk on
+     several threads. `LoaderHostTestShutdownFirst` stops the loop before
+     `loader::Quiesce`, under a 9 MB heap. `ModuleImportTest` is 6.5's.
    - **Adoption** (on top of 6.2 and 6.3):
      - Implement `platform::FileModuleSourceWrap` (iOS: today's
        `ModuleSourceWrap`; Android: `{}`) and `platform::CompileJsonModule`
@@ -1770,6 +1821,26 @@ These are cheap and catch most port-style regressions without a device.
      - Expectations that may move: iOS's eager-compile choice now comes
        from the flag string (the same in practice), and iOS's pool threads
        follow `--stack-size` instead of 2 MiB.
+   - **Adoption, changed by the 6.4 review** (2026-12-05):
+     - `Loop::PostV8Task` returns `bool`: false when the loop has stopped
+       and dropped the task. Both runtimes' `EventLoop::PostV8Task` and the
+       `NativeScriptPlatform` forwarding change with it.
+     - The token overload is `NotifyAppBackgrounded(std::shared_ptr<RuntimeLiveness>)`.
+       Neither runtime calls it yet.
+     - `GraphLoadCompletion` gains a `v8::Local<v8::Value> exception`
+       before the context. Any runtime caller of `StartModuleGraphLoad`
+       adds the parameter.
+     - `LivenessFor` aborts when the isolate's loop was replaced after the
+       loader first used it. `RefreshEventLoop` must keep running before
+       anything walks or posts, as it does in both runtimes.
+     - Debug builds abort when the state bag closes before
+       `loader::Quiesce` for an isolate whose loader was installed. Every
+       teardown path must quiesce first: the main runtime, workers, and
+       failed or aborted initializations.
+     - `HasPendingGraphWork` turns false as soon as the walks complete or
+       are killed, so the boot backstops may stop pumping sooner.
+     - `RunModuleGraphLoadPumped` called off the loop's home thread returns
+       at once.
 
    **Built: 6.5.**
    - **Core API** (`ns/loader/ModuleImport.h`): `ResolveModuleCallback` and
@@ -1801,8 +1872,9 @@ These are cheap and catch most port-style regressions without a device.
        key it removes with "Module invalidated during dev reload: <key>",
        which is what both runtimes' `beforeRemove` did.
      - `Quiesce` drops all import state. An `import()` still pending then
-       stays pending, as before. A new `import()` after it aborts the
-       process, as before (§8).
+       stays pending, as before. A new `import()` after it returns a
+       promise that never settles and runs nothing (decided below; it
+       aborted the process before, §8).
    - **Settles:**
      - A9: a builtin is matched after the single resolution, for
        `import()` too (Android matched the raw specifier before it). Any
@@ -1836,7 +1908,7 @@ These are cheap and catch most port-style regressions without a device.
      | file | load (read, compile, JSON parse) | the exception itself |
      | file | link | Error "Failed to instantiate module: <spec> — <exception as a string>" |
      | file | evaluation, or its top-level await | the exception itself (V8 rejects the evaluation promise) |
-     | http(s) | fetch or compile in the walk | Error with the walk's message, as in 6.4 |
+     | http(s) | fetch or compile in the walk | Error with the walk's message, as in 6.4; a JSON root that does not parse rejects with its SyntaxError |
      | http(s) | load after the walk | the exception itself, or "HTTP fetch/compile failed: <url>" |
      | http(s) | link | Error "Instantiation failed (http-loader): <url> — <message>" ("(http-cache hit)" on a registered module) |
      | http(s) | evaluation, or its top-level await | the exception itself |
@@ -1845,6 +1917,8 @@ These are cheap and catch most port-style regressions without a device.
      | blob: | link | Error "Failed to instantiate blob module: <key> — <message>" |
      | blob: | evaluation, or its top-level await | the exception itself |
      | http(s), blob: | waiting on an evaluation that ended unevaluated | Error "Module did not finish evaluation: <key>" |
+     | any, `import()` | import attributes, with `enforceImportAttributes` | TypeError `Module "<url>" needs an import attribute of "type: json"`, `Module "<url>" is not of type "json"`, or `Import attribute "type" with value "<v>" is not supported in <url>` (Node's texts) |
+     | any, static | the same | the importer's link fails: "Failed to instantiate module: <spec> — TypeError: …" under a file `import()` |
 
      Rows that change, from grepping both test trees at `bae0c78e` (iOS)
      and `1ee254f22` (Android) for every reason above and the texts they
@@ -1900,26 +1974,68 @@ These are cheap and catch most port-style regressions without a device.
      |---|---|
      | `import()` of the file | the SyntaxError |
      | a static import, under a file `import()` | Error "Failed to instantiate module: <spec> — SyntaxError: <url>: …" |
-     | `import()` of the http(s) URL | Error "JSON module failed to compile: <url> — Uncaught SyntaxError: <url>: …" (the walk reports its root's failure as a string) |
+     | `import()` of the http(s) URL | the SyntaxError (decided below; the walk hands its JSON root's exception to `onComplete`) |
      | a static import, under an http(s) `import()` | Error "Instantiation failed (http-loader): <url> — Uncaught SyntaxError: <url>: …" |
-   - **Import attributes** are not read, and enforcement is unchanged. A
-     module is JSON when its path ends in `.json` or its response is served
-     as JSON, as in both runtimes today. V8 hands every attribute to the
-     host and rejects none: `with { type: "json" }` on an `.mjs` loads it as
-     JavaScript, an unknown key is accepted, and a `.json` loads as JSON
-     without the attribute. `assert { … }` is a SyntaxError.
+   - **Import attributes.** A module is JSON when its path ends in `.json`
+     or its response is served as JSON, as in both runtimes today, never
+     because of an attribute. Static imports and `import()` then check the
+     `type` attribute against it (`ResolveModuleCallback` per edge, so
+     registry hits are checked too):
+     - a JSON module imported without `type: "json"`;
+     - `type: "json"` on a module that is not JSON (JavaScript, a builtin,
+       a blob);
+     - a `type` other than `"json"`.
+     With `LoaderConfig::enforceImportAttributes` (default false) the import
+     rejects with Node's TypeError before anything is linked or evaluated,
+     so `import('./m.mjs', { with: { type: 'json' } })` never runs `m.mjs`.
+     File, builtin and blob imports are refused before the load starts.
+     An http(s) module's type is known only after the fetch, so each
+     waiter is checked against its own attributes once the module has
+     loaded; when every waiter is refused, nothing links or evaluates.
+     With enforcement off, the import goes on, and a debug build
+     (`LoaderConfig.isDebug`) logs each mismatch once per module URL,
+     naming the specifier and the importer:
+     `NativeScript: Module "app:///x.json" needs an import attribute of
+     "type: json" ("./x.json" imported from app:///main.mjs). Import
+     attributes will be enforced in a future release.`
+     Keys other than `type` are ignored in both modes (Node rejects them;
+     see the open question below). V8 refuses a non-string value itself.
+     `assert { … }` in a static import is a SyntaxError ("Unexpected
+     identifier 'assert'"), and V8 ignores an `assert` key in `import()`'s
+     options, so that import has no attributes.
+   - **Decided 2026-12-05:**
+     - JSON errors: the walk passes its failing JSON root's exception
+       through `onComplete`, so `import()` of an http(s) JSON URL rejects
+       with the SyntaxError itself, as a local file does. A JS root's
+       compile failure keeps "HTTP import compile failed: <url> — …",
+       which names the module (V8's own SyntaxError does not, and iOS's
+       `HttpEsmLoaderTests` checks for the name). Failures deeper in the
+       graph keep Android's wrapped messages.
+     - `import()` after `loader::Quiesce` returns a promise that never
+       settles, as the imports in flight at teardown do. It runs no JS.
+     - Import attributes: warn now, enforce later, as above. The default
+       flips to enforcement once tooling and plugins write the attributes,
+       like the `appSchemeOrigins` rollout. `assert { … }` stays a
+       SyntaxError, as V8 decides.
+     - Open: keys other than `type`. Node and browsers reject an
+       unsupported key (`Import attribute "foo" with value "bar" is not
+       supported in <url>`); the core ignores them in both modes. Options:
+       keep ignoring them; warn and enforce them with `type`; or reject
+       them only under enforcement.
    - **`import ''` in a static import** fails the link with no exception, as
      in both runtimes: the resolver returns empty for an empty specifier.
      Under a file `import()` the reason is "Failed to instantiate module:
      <spec>" with no detail.
-   - **Verification:** `ModuleImport.cpp` has no V8-free part, so there are
-     no new host tests. It is syntax-checked against iOS's and NDK 27's V8
-     headers. A scratch harness linked the core against Catalyst's V8 with
-     the fake platform and ran the rows above: JSON (file and http(s),
-     static and dynamic, BOM, `__proto__`, the injection text), file, http(s)
-     and blob `import()` with link, evaluation and top-level-await failures,
-     coalesced imports, builtins, NUL and empty specifiers, invalidation of
-     an import in flight, and Quiesce.
+   - **Verification:** `ModuleImport.cpp` has no V8-free part. It is
+     syntax-checked against iOS's and NDK 27's V8 headers, and
+     `tests/v8/ModuleImportTest.cpp` (the opt-in V8-linked lane) asserts
+     the rows above under the default, iOS and Android configurations:
+     JSON (file and http(s), static and dynamic, BOM, `__proto__`, the
+     injection text), file, http(s) and blob `import()` with link,
+     evaluation and top-level-await failures, coalesced imports, builtins,
+     NUL and empty specifiers, invalidation of an import in flight,
+     `import()` after Quiesce, and every attribute case in both modes,
+     with the warnings logged once each and none in a release build.
    - **Adoption** (on top of 6.4):
      - Implement `platform::BuiltinModule`: `NsBuiltinModules::GetModule`,
        throwing `NotFoundMessage` when it returns empty with no exception
@@ -1941,6 +2057,20 @@ These are cheap and catch most port-style regressions without a device.
        - the matching `ModuleLoaderState` fields.
      - Expectations that move: the iOS `import('')` row above, and any JSON
        file or response that is not strict JSON.
+   - **Adoption, changed by the 6.5 decisions** (2026-12-05):
+     - `LoaderConfig::enforceImportAttributes` is new and defaults to
+       false. A platform may expose it as an app config flag; nothing has
+       to set it.
+     - Debug builds log a warning for every JSON module imported without
+       `with { type: "json" }`, once per module. Both runtimes' test
+       fixtures that import JSON will log it; none fails.
+     - `import()` of an http(s) JSON URL that does not parse rejects with
+       the SyntaxError instead of an Error wrapping its text. Neither test
+       tree checks that text.
+     - A runtime's own `import()` wrapper must not return an empty
+       `MaybeLocal` when its loader state is closing or gone (iOS's
+       `ModuleLoaderStateFor` returns null once teardown has begun): call
+       the core's callback, which returns a promise that never settles.
 
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
