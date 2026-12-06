@@ -1044,9 +1044,9 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
 
 // The walk's first edge. A file root that is not a regular file, or an
 // http(s) root the URL parser rejects, walks nothing: the caller's own load
-// reports why.
+// reports why. Takes a FromResolution root's strings.
 ModuleResolution ResolutionForRoot(v8::Isolate* isolate,
-                                   const ModuleGraphRoot& root) {
+                                   ModuleGraphRoot& root) {
   ModuleResolution resolution;
   if (root.http) {
     resolution.specifier = root.url;
@@ -1057,16 +1057,17 @@ ModuleResolution ResolutionForRoot(v8::Isolate* isolate,
     }
     return resolution;
   }
-  resolution.specifier = root.path;
   if (!root.key.empty()) {
     // A FromResolution root: the resolver has just found the file, and a
     // second Stat is a measurable share of a cached import().
     resolution.kind = ModuleResolution::Kind::kFile;
-    resolution.key = root.key;
-    resolution.path = root.path;
-    resolution.query = root.query;
+    resolution.specifier = root.path;
+    resolution.key = std::move(root.key);
+    resolution.path = std::move(root.path);
+    resolution.query = std::move(root.query);
     return resolution;
   }
+  resolution.specifier = root.path;
   // A FilePath root is a native caller's spelling: canonicalized here, so the
   // file is read, cached and reported under the path the resolver gives it.
   std::string path = CanonicalFilePath(root.path, LoaderConfigFor(isolate));
@@ -1081,9 +1082,8 @@ ModuleResolution ResolutionForRoot(v8::Isolate* isolate,
 }
 
 std::shared_ptr<AsyncGraphLoad> BeginModuleGraphLoad(
-    v8::Isolate* isolate, v8::Local<v8::Context> context,
-    const ModuleGraphRoot& root, http::ModuleFetchDeadline fetchDeadline,
-    GraphLoadCompletion onComplete) {
+    v8::Isolate* isolate, v8::Local<v8::Context> context, ModuleGraphRoot root,
+    http::ModuleFetchDeadline fetchDeadline, GraphLoadCompletion onComplete) {
   v8::HandleScope handleScope(isolate);
   auto load = std::make_shared<AsyncGraphLoad>();
   load->isolate = isolate;
@@ -1161,10 +1161,10 @@ ModuleGraphRoot ModuleGraphRoot::FromResolution(
 }
 
 void StartModuleGraphLoad(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                          const ModuleGraphRoot& root,
+                          ModuleGraphRoot root,
                           http::ModuleFetchDeadline fetchDeadline,
                           GraphLoadCompletion onComplete) {
-  BeginModuleGraphLoad(isolate, context, root, fetchDeadline,
+  BeginModuleGraphLoad(isolate, context, std::move(root), fetchDeadline,
                        std::move(onComplete));
 }
 

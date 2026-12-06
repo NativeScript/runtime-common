@@ -992,17 +992,20 @@ void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
 }
 
 void ImportFile(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                ModuleLoaderState& state, const ModuleResolution& resolution,
+                ModuleLoaderState& state, ModuleResolution resolution,
                 v8::Local<v8::Promise::Resolver> resolver,
-                const std::string& normalizedSpec) {
+                std::string normalizedSpec) {
   const uint64_t importId = state.imports.nextFileImportId++;
   state.imports.fileImports[importId].Reset(isolate, resolver);
+  // Built before the completion takes `resolution`.
+  ModuleGraphRoot root = ModuleGraphRoot::FromResolution(resolution);
   StartModuleGraphLoad(
-      isolate, context, ModuleGraphRoot::FromResolution(resolution),
+      isolate, context, std::move(root),
       std::chrono::steady_clock::now() +
           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
               std::chrono::duration<double>(kFileImportFetchSeconds)),
-      [isolate, importId, resolution, normalizedSpec](
+      [isolate, importId, resolution = std::move(resolution),
+       normalizedSpec = std::move(normalizedSpec)](
           bool ok, const std::string& errorMessage,
           v8::Local<v8::Value> exception,
           v8::Local<v8::Context> completionContext) {
@@ -1603,7 +1606,7 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
   } else {
     check.importer = "a script without a name";
   }
-  const ModuleResolution resolution =
+  ModuleResolution resolution =
       ResolveModuleSpecifier(isolate, rawSpec, referrerKey);
   if (!resolution.blocked.empty()) {
     resolver
@@ -1613,16 +1616,17 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
     return scope.Escape(resolver->GetPromise());
   }
 
-  std::string normalizedSpec = rawSpec;
+  const std::string* normalizedFrom = &rawSpec;
   if (!resolution.specifier.empty() && resolution.specifier != rawSpec) {
     NS_TRACE(TraceCategory::kEsm, "[dyn-import][import-map] %s -> %s",
              rawSpec.c_str(), resolution.specifier.c_str());
-    normalizedSpec = resolution.specifier;
+    normalizedFrom = &resolution.specifier;
   }
   if (resolution.kind == ModuleResolution::Kind::kHttp ||
       resolution.kind == ModuleResolution::Kind::kBlob) {
-    normalizedSpec = resolution.url;
+    normalizedFrom = &resolution.url;
   }
+  std::string normalizedSpec = *normalizedFrom;
 
   try {
     switch (resolution.kind) {
@@ -1665,8 +1669,8 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
                          AttributeModuleUrl(isolate, resolution), resolver)) {
           break;
         }
-        ImportFile(isolate, context, *state, resolution, resolver,
-                   normalizedSpec);
+        ImportFile(isolate, context, *state, std::move(resolution), resolver,
+                   std::move(normalizedSpec));
         break;
       }
       case ModuleResolution::Kind::kUnresolved:

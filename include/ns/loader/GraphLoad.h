@@ -75,7 +75,7 @@ using GraphLoadCompletion = std::function<void(
 // fetch outlives the wait. A graph of small local files completes inside
 // this call.
 void StartModuleGraphLoad(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                          const ModuleGraphRoot& root,
+                          ModuleGraphRoot root,
                           http::ModuleFetchDeadline fetchDeadline,
                           GraphLoadCompletion onComplete);
 
