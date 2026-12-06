@@ -320,8 +320,15 @@ std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
   entry.file = config.codeCacheDir + "/" + name;
   entry.sourcePath = std::string(logicalPath);
   entry.kind = kind;
-  entry.format = kind == CodeCacheKind::kEsModule ? ModuleFormat::kEsModule
-                                                  : ModuleFormat::kNone;
+  switch (kind) {
+    case CodeCacheKind::kEsModule:
+      entry.format = ModuleFormat::kEsModule;
+      break;
+    case CodeCacheKind::kClassicScript:
+    case CodeCacheKind::kCommonJsFunction:
+      entry.format = ModuleFormat::kNone;
+      break;
+  }
   entry.source = source;
   return entry;
 }
