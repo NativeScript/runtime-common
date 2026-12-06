@@ -886,7 +886,7 @@ twice in place.
 | Android | The entry `Load` discarded an empty `LoadESModule` result | android#2179 |
 | iOS | The top-level-await deadline was wall-clock (`NSDate`) | ios#625 (`Loop::PumpUntil`) |
 | iOS | The boot backstop deadline was wall-clock (`CFAbsoluteTime`) | ios#625 (`Loop::PumpUntil`) |
-| both | `import()` once `loader::Quiesce` had run (iOS also once `Caches::IsTearingDown`) returned an empty promise with no exception pending, and V8 aborted the process in `Isolate::UnwindAndFindHandler` | core 6.5 (decided 2026-12-05: a promise that never settles), once adopted. A runtime wrapper that checks its own teardown state first must return such a promise too |
+| both | `import()` once `loader::Quiesce` had run returned an empty promise with no exception pending, and V8 aborted the process in `Isolate::UnwindAndFindHandler` | core 6.5 (decided 2026-12-05: a promise that never settles), once adopted. A runtime wrapper that checks its own teardown state first must return such a promise too |
 
 ---
 
@@ -2116,8 +2116,10 @@ These are cheap and catch most port-style regressions without a device.
          `type: "json"` on a module that is not JSON, any other `type`
          (`"javascript"` included), and any key other than `type`. Both
          runtimes' HTTP loader tests import `data.json` without the
-         attribute: they log it and, with the default, still pass. Neither
-         test tree uses `with { … }` or `assert { … }`.
+         attribute: they log it and, with the default, still pass. No
+         import in either test tree passes attributes (`with` or `assert`,
+         static or in `import()`'s options), checked at iOS `d888aad5`
+         with the shared tests at `2cb9c23` and Android `a12106397`.
 
 
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
