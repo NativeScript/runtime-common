@@ -7,8 +7,21 @@
 #include <string>
 
 #include "ns/Loop.h"
+#include "ns/loader/EvaluationPolicy.h"
 
 namespace nativescript::common::loader {
+
+struct LoadedModule {
+  v8::Local<v8::Module> module;
+  std::string key;
+  // What EvaluateModuleGraph returned; empty when the load did not evaluate.
+  v8::MaybeLocal<v8::Promise> promise;
+};
+
+// LoadEsModule, with the module, its key and its evaluation promise.
+LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
+                             const std::string& pathOrUrl,
+                             const ModuleEvaluationOptions& options);
 
 // The loop the isolate's walks post to; the platform's when no walk has
 // made a liveness token yet. Null without a loop.

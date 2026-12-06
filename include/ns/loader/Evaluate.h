@@ -44,6 +44,44 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
     v8::Local<v8::Context> context, v8::Local<v8::Module> module,
     const std::string& key, const ModuleEvaluationOptions& options);
 
+// Loads, links and evaluates the ES module graph rooted at `pathOrUrl`, an
+// absolute file path or an http(s) URL, and returns its namespace. The root
+// is keyed as the resolver keys it (CanonicalFilePath for a file, the
+// canonical URL key for http(s)), so import() and a load of the same module
+// share one instance.
+//
+// A registered root is reused: an errored one is evicted and loaded again,
+// one still evaluating further up the stack returns its partial namespace,
+// and an evaluated one whose top-level await is still running is waited for
+// under kSyncPumping (refused under kSyncStrict, returned under kAsync).
+// Under kAsync, or past a kReturnPending deadline, the namespace may belong
+// to a module that has not finished evaluating.
+//
+// Throws, besides what EvaluateModuleGraph throws:
+// - JsError "The module loader is shutting down" after loader::Quiesce;
+// - JsError::ThrowCaught "Cannot load ES module <key>: ..." when an http(s)
+//   root cannot be fetched or compiled;
+// - JsError "Cannot find module <key>" for a file root that does not exist,
+//   and JsError::ThrowCaught "Cannot compile ES module <key>: ..." for one
+//   that does not compile;
+// - JsError::ThrowCaught "Cannot instantiate module <key>: ..." when linking
+//   fails, after evicting the root;
+// - Terminated when the isolate is terminating at any step.
+v8::Local<v8::Object> LoadEsModule(v8::Local<v8::Context> context,
+                                   const std::string& pathOrUrl,
+                                   const ModuleEvaluationOptions& options);
+
+// require() of the ES module at `path`, as Node's require(esm) shapes it:
+// the module's own `module.exports` export when it has one; otherwise the
+// namespace, when it has no default export or exports `__esModule`;
+// otherwise the namespace of a facade that adds `__esModule: true`
+// (GetOrCreateRequireFacade). Loads as LoadEsModule does and throws what it
+// throws, plus JsError when an export cannot be read or the facade cannot be
+// built.
+v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context> context,
+                                     const std::string& path,
+                                     const ModuleEvaluationOptions& options);
+
 }  // namespace nativescript::common::loader
 
 #endif  // NATIVESCRIPT_COMMON_LOADER_EVALUATE_H_

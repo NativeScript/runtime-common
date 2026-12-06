@@ -17,6 +17,7 @@
 #include "V8Host.h"
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
+#include "ns/http/ModuleTransport.h"
 #include "ns/loader/Evaluate.h"
 #include "ns/loader/FileCompile.h"
 #include "ns/loader/LoaderState.h"
@@ -279,6 +280,89 @@ void EvaluateCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   info.GetReturnValue().Set(ToV8String(isolate, Evaluate(rel, options).text));
 }
 
+// A path relative to the app root, or an http(s) URL as it is.
+std::string Spec(const std::string& relOrUrl) {
+  return relOrUrl.rfind("http", 0) == 0 ? relOrUrl : Key(relOrUrl);
+}
+
+// LoadEsModule, or RequireEsModule when `require`, of `relOrUrl`. The result
+// lands in globalThis.__last; returns "ok", "JsError <message> | <thrown>"
+// or "Terminated".
+std::string Load(const std::string& relOrUrl, const Options& options,
+                 bool require = false) {
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  try {
+    v8::Local<v8::Value> value =
+        require ? loader::RequireEsModule(context, Spec(relOrUrl), options)
+                : loader::LoadEsModule(context, Spec(relOrUrl), options)
+                      .As<v8::Value>();
+    context->Global()
+        ->Set(context, ToV8String(isolate, "__last"), value)
+        .Check();
+    return "ok";
+  } catch (const JsError& error) {
+    v8::Local<v8::Value> value = error.ToV8(isolate);
+    return "JsError " + error.message() +
+           (value.IsEmpty() ? "" : " | " + ToString(isolate, value));
+  } catch (const Terminated&) {
+    return "Terminated";
+  }
+}
+
+std::string Require(const std::string& rel, const Options& options) {
+  return Load(rel, options, true);
+}
+
+bool StartsWith(const std::string& text, const std::string& prefix) {
+  return text.rfind(prefix, 0) == 0;
+}
+
+void ExpectPrefix(const std::string& name, const std::string& actual,
+                  const std::string& prefix) {
+  Check(StartsWith(actual, prefix), name,
+        "\n  expected prefix: " + prefix + "\n  actual:          " + actual);
+}
+
+Options OptionsFor(v8::Isolate* isolate, v8::Local<v8::Value> policy) {
+  const int value =
+      policy->Int32Value(isolate->GetCurrentContext()).FromMaybe(0);
+  return value == 1 ? Pumping(5) : Options::Require(static_cast<Policy>(value));
+}
+
+// __load(rel, policy) / __require(rel, policy): the core call from JS,
+// throwing what it throws.
+void LoadOrRequire(const v8::FunctionCallbackInfo<v8::Value>& info,
+                   bool require) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  const std::string spec = Spec(ToString(isolate, info[0]));
+  const Options options = OptionsFor(isolate, info[1]);
+  try {
+    info.GetReturnValue().Set(
+        require ? loader::RequireEsModule(context, spec, options)
+                : loader::LoadEsModule(context, spec, options).As<v8::Value>());
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
+  }
+}
+
+void LoadCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  LoadOrRequire(info, false);
+}
+
+void RequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  LoadOrRequire(info, true);
+}
+
+// __evict(rel): drops the module from the registry.
+void EvictCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  loader::RemoveModuleFromRegistry(isolate, Key(ToString(isolate, info[0])));
+}
+
 void InstallNatives() {
   v8::Isolate* isolate = g_rt->isolate;
   v8::HandleScope handleScope(isolate);
@@ -289,6 +373,9 @@ void InstallNatives() {
       {"__requestTermination", RequestTerminationCallback},
       {"__terminate", TerminateCallback},
       {"__evaluate", EvaluateCallback},
+      {"__load", LoadCallback},
+      {"__require", RequireCallback},
+      {"__evict", EvictCallback},
   };
   for (const auto& [name, callback] : natives) {
     context->Global()
@@ -354,6 +441,61 @@ void WriteFiles() {
   File("/terminate-in-body.mjs", "__terminate(); for (;;) {}");
   File("/tla-imports-tla.mjs",
        "import { v } from './tla-task.mjs'; export const w = v;");
+
+  File("/counted.mjs",
+       "globalThis.countedRuns = (globalThis.countedRuns || 0) + 1;"
+       " export const v = 'counted';");
+  File("/imports-counted.mjs",
+       "import { v } from './counted.mjs'; export const w = v + '!';");
+  File("/link-fail.mjs", "import { nope } from './sync.mjs'; export { nope };");
+  File("/syntax.mjs", "export default (;");
+  File("/q?x.mjs", "export const v = 'literal ?';");
+  File("/q.mjs", "export const v = 'q';");
+  File("/shared-a.mjs", "export const o = {};");
+  File("/shared-b.mjs", "export const o = {};");
+  File("/released.mjs",
+       "export const v = await new Promise(r => globalThis.release = r);");
+  File("/self-load.mjs",
+       "globalThis.selfLoad = __load('/self-load.mjs', 1);"
+       " export const v = 1;");
+  File("/shape-named.mjs", "export const a = 1;");
+  File("/shape-esmodule.mjs",
+       "export default 5; export const __esModule = 'yes';");
+  File("/shape-default.mjs", "export default 5; export const b = 2;");
+  File("/shape-module-exports.mjs",
+       "const x = { k: 1 }; export { x as 'module.exports' };"
+       " export default 9;");
+  File("/shape-evicts-itself.mjs",
+       "__evict('/shape-evicts-itself.mjs'); export default 1;");
+}
+
+void ServeHttp() {
+  http::HttpLoaderConfig config;
+  config.isDebug = true;
+  config.allowRemoteModules = true;
+  fake_platform::SetConfig(config);
+  fake_platform::Transport().SetResponder([](const http::AttemptRequest& r) {
+    const std::string path = r.url.substr(r.url.find('/', 8));
+    auto ok = [&](const char* body) {
+      http::AttemptOutcome outcome = fake_platform::Ok(r.url, body);
+      outcome.contentType = "text/javascript";
+      return outcome;
+    };
+    if (path == "/plain.mjs") {
+      return ok("import { d } from './dep.mjs'; export default d;");
+    }
+    if (path == "/dep.mjs") {
+      return ok("export const d = 3;");
+    }
+    if (path == "/syntax.mjs") {
+      return ok("export default (;");
+    }
+    http::AttemptOutcome outcome;
+    outcome.arrived = true;
+    outcome.status = 404;
+    outcome.finalUrl = r.url;
+    return outcome;
+  });
 }
 
 void EvaluateCases() {
@@ -546,6 +688,175 @@ void EvaluateCases() {
   }
 }
 
+// --- 7.2 LoadEsModule and RequireEsModule ---------------------------------
+
+void LoadCases() {
+  WithRuntime([] {
+    ExpectEq("a file root loads", Load("/imports-counted.mjs", Strict()), "ok");
+    ExpectEq("its namespace", Run("__last.w"), "counted!");
+    Check(Registered("/imports-counted.mjs") && Registered("/counted.mjs"),
+          "the graph is registered under its canonical keys");
+    ExpectEq("an evaluated root is reused", Load("/counted.mjs", Strict()),
+             "ok");
+    ExpectEq("and not evaluated again", Run("countedRuns"), "1");
+
+    ExpectEq("a name containing '?' is one file", Load("/q?x.mjs", Strict()),
+             "ok");
+    ExpectEq("read as written", Run("__last.v"), "literal ?");
+    Check(Registered("/q?x.mjs"), "keyed by its whole name");
+    Check(!Registered("/q.mjs"), "no query is split off");
+  });
+
+  WithRuntime([] {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::Local<v8::Context> context = isolate->GetCurrentContext();
+    v8::Local<v8::Module> module;
+    {
+      const std::string key = Key("/uninstantiated.mjs");
+      fake_platform::SetFile(key, "export const v = 'u';", "1");
+      v8::TryCatch tryCatch(isolate);
+      module =
+          loader::CompileFileModule(
+              isolate, context, key,
+              loader::ModuleOrigin(key, "", loader::LoaderConfigFor(isolate)))
+              .ToLocalChecked();
+      loader::SetRegisteredModule(isolate, key, module, key);
+    }
+    ExpectEq("a registered uninstantiated root is linked and evaluated",
+             Load("/uninstantiated.mjs", Strict()), "ok");
+    Check(loader::FindRegisteredModule(isolate, Key("/uninstantiated.mjs")) ==
+              module,
+          "the registered instance is the one used");
+    ExpectEq("its namespace", Run("__last.v"), "u");
+
+    Instantiated("/sync.mjs");
+    ExpectEq("a registered instantiated root is evaluated",
+             Load("/sync.mjs", Strict()), "ok");
+    ExpectEq("its value", Run("__last.v"), "1");
+
+    // An errored module stays registered when evaluated outside the loader.
+    const std::string key = Key("/errored.mjs");
+    fake_platform::SetFile(key, "throw new Error('first');", "1");
+    v8::Local<v8::Module> errored = Instantiated("/errored.mjs");
+    {
+      v8::TryCatch tryCatch(isolate);
+      (void)errored->Evaluate(context);
+    }
+    Check(StatusOf("/errored.mjs") == v8::Module::kErrored, "errored");
+    fake_platform::SetFile(key, "export const v = 'second';", "2");
+    ExpectEq("an errored root is evicted and loaded again",
+             Load("/errored.mjs", Strict()), "ok");
+    ExpectEq("from its current source", Run("__last.v"), "second");
+  });
+
+  WithRuntime([] {
+    ExpectEq("a root evaluating further up the stack",
+             Load("/self-load.mjs", Strict()), "ok");
+    ExpectEq("returns its namespace as it is so far",
+             Run("selfLoad === __last"), "true");
+  });
+
+  // Q8: a pumping load waits for a top-level await import() started.
+  WithRuntime([] {
+    Run("globalThis.imported = import('./released.mjs')");
+    Pump(50);
+    Check(StatusOf("/released.mjs") == v8::Module::kEvaluated,
+          "import() left the top-level await pending");
+    ExpectPrefix(
+        "strict refuses the pending graph", Load("/released.mjs", Strict()),
+        "JsError require() cannot load ES module '" + Key("/released.mjs") +
+            "': the module graph contains top-level await.");
+    ExpectEq("kAsync returns its namespace",
+             Load("/released.mjs", Options{Policy::kAsync}), "ok");
+    Run("__v8task(() => release('released'))");
+    ExpectEq("a pumping load waits for it", Load("/released.mjs", Pumping(5)),
+             "ok");
+    ExpectEq("and sees its value", Run("__last.v"), "released");
+    Run("imported.then(ns => globalThis.importedNs = ns)");
+    Pump(20);
+    ExpectEq("one instance for import() and the load",
+             Run("importedNs === __last"), "true");
+  });
+
+  WithRuntime([] {
+    Check(Load("/shared-a.mjs", Strict(), true) == "ok", "require first");
+    Run("globalThis.requiredA = __last;"
+        " import('./shared-a.mjs').then(ns => globalThis.importedA = ns)");
+    Pump(20);
+    ExpectEq("require then import share one instance",
+             Run("importedA === requiredA"), "true");
+
+    Run("import('./shared-b.mjs').then(ns => globalThis.importedB = ns)");
+    Pump(20);
+    Check(Require("/shared-b.mjs", Strict()) == "ok", "require after import");
+    ExpectEq("import then require share one instance",
+             Run("importedB === __last"), "true");
+  });
+
+  WithRuntime([] {
+    ExpectPrefix("a link failure throws", Load("/link-fail.mjs", Strict()),
+                 "JsError Cannot instantiate module " + Key("/link-fail.mjs"));
+    Check(!Registered("/link-fail.mjs"), "a link failure evicts the root");
+    ExpectPrefix("a syntax error throws", Load("/syntax.mjs", Strict()),
+                 "JsError Cannot compile ES module " + Key("/syntax.mjs"));
+    ExpectEq("a missing file throws", Load("/missing.mjs", Strict()),
+             "JsError Cannot find module " + Key("/missing.mjs") +
+                 " | Error: Cannot find module " + Key("/missing.mjs"));
+  });
+
+  WithRuntime([] {
+    ExpectEq("an http root loads", Load("http://h.test/plain.mjs", Strict()),
+             "ok");
+    ExpectEq("with its graph", Run("__last.default"), "3");
+    Check(loader::IsModuleRegistered(g_rt->isolate, "http://h.test/plain.mjs"),
+          "keyed by its URL");
+    const std::string missing = Load("http://h.test/missing.mjs", Strict());
+    ExpectPrefix("an http failure throws", missing,
+                 "JsError Cannot load ES module http://h.test/missing.mjs");
+    Check(missing.find("status=404") != std::string::npos,
+          "carrying the loader's reason", missing);
+    ExpectPrefix("an http compile failure throws",
+                 Load("http://h.test/syntax.mjs", Strict()),
+                 "JsError Cannot load ES module http://h.test/syntax.mjs");
+  });
+
+  WithRuntime([] {
+    Check(Require("/shape-named.mjs", Strict()) == "ok", "require named");
+    ExpectEq("no default: the namespace",
+             Run("Object.prototype.toString.call(__last) + __last.a"),
+             "[object Module]1");
+    Check(Require("/shape-esmodule.mjs", Strict()) == "ok", "require esm");
+    ExpectEq("__esModule: the namespace",
+             Run("Object.keys(__last).join() + ' ' + __last.default"),
+             "__esModule,default 5");
+    Check(Require("/shape-default.mjs", Strict()) == "ok", "require default");
+    ExpectEq("a default: the facade",
+             Run("[__last.__esModule, __last.default, __last.b].join()"),
+             "true,5,2");
+    Check(Require("/shape-module-exports.mjs", Strict()) == "ok",
+          "require module.exports");
+    ExpectEq("'module.exports': that value", Run("JSON.stringify(__last)"),
+             "{\"k\":1}");
+    ExpectEq("absent from the registry",
+             Require("/shape-evicts-itself.mjs", Strict()),
+             "JsError require() cannot build the exports facade for " +
+                 Key("/shape-evicts-itself.mjs") +
+                 ": the module evaluated but is absent from the registry under "
+                 "its canonical key | Error: require() cannot build the "
+                 "exports facade for " +
+                 Key("/shape-evicts-itself.mjs") +
+                 ": the module evaluated but is absent from the registry under "
+                 "its canonical key");
+  });
+
+  WithRuntime([] {
+    loader::Quiesce(g_rt->isolate);
+    ExpectEq("after Quiesce", Load("/sync.mjs", Strict()),
+             "JsError The module loader is shutting down | Error: The module "
+             "loader is shutting down");
+  });
+}
+
 void RunMode(const Mode& mode) {
   g_mode = mode;
   LoaderConfig& config = fake_platform::MutableLoaderConfig();
@@ -564,6 +875,7 @@ void RunMode(const Mode& mode) {
   }
   WriteFiles();
   EvaluateCases();
+  LoadCases();
 }
 
 }  // namespace
@@ -573,6 +885,7 @@ int main(int argc, char** argv) {
   const std::string which = argc > 1 ? argv[1] : "all";
   g_verbose = argc > 2 && std::string(argv[2]) == "-v";
   v8host::InitializeV8("");
+  ServeHttp();
   const Mode modes[] = {
       {"default", "/app"},
       {"ios", "/base/app"},

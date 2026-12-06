@@ -8,10 +8,17 @@
 #include "ns/Deadline.h"
 #include "ns/JsError.h"
 #include "ns/Loop.h"
+#include "ns/Platform.h"
 #include "ns/Trace.h"
 #include "ns/V8Helpers.h"
+#include "ns/http/ModuleFetch.h"
+#include "ns/loader/FileCompile.h"
 #include "ns/loader/GraphLoad.h"
+#include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleIdentity.h"
+#include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
+#include "ns/loader/RequireEsm.h"
 
 namespace nativescript::common::loader {
 
@@ -43,6 +50,114 @@ using platform::TraceCategory;
 [[noreturn]] void ThrowTerminated(const std::string& key, const char* phase) {
   NS_TRACE(TraceCategory::kEsm, "[%s][terminated] %s", phase, key.c_str());
   throw Terminated();
+}
+
+// What a load does with the module registered under its key.
+enum class Step {
+  kLoad,      // nothing usable is registered: walk, compile and register
+  kLink,      // link it, then evaluate
+  kEvaluate,  // linked or evaluated: evaluate under the caller's policy
+  kDone,      // its namespace is the answer as it is
+};
+
+Step StepFor(v8::Local<v8::Module> module, const std::string& key,
+             const ModuleEvaluationOptions& options) {
+  switch (module->GetStatus()) {
+    case v8::Module::kUninstantiated:
+    case v8::Module::kInstantiating:
+      return Step::kLink;
+    case v8::Module::kInstantiated:
+      return Step::kEvaluate;
+    case v8::Module::kEvaluating:
+      // A cycle back into a module whose evaluation is on the stack: its
+      // namespace holds what has run so far.
+      return Step::kDone;
+    case v8::Module::kEvaluated:
+      // Also the status of a graph whose top-level await is still pending.
+      // A pumping load waits for it, through V8's own evaluation promise.
+      if (options.policy == ModuleEvaluationPolicy::kSyncStrict) {
+        if (module->IsGraphAsync()) {
+          ThrowAsyncGraphRefusal(key);
+        }
+        return Step::kDone;
+      }
+      return Step::kEvaluate;
+    case v8::Module::kErrored:
+      return Step::kLoad;
+  }
+  return Step::kLoad;
+}
+
+[[noreturn]] void ThrowIfTerminatingElse(v8::Isolate* isolate,
+                                         const v8::TryCatch& tryCatch,
+                                         const std::string& key,
+                                         const char* phase,
+                                         const std::string& message) {
+  if (tryCatch.HasTerminated() ||
+      IsTerminating(isolate, EvaluationLoop(isolate).get())) {
+    ThrowTerminated(key, phase);
+  }
+  NS_TRACE(TraceCategory::kEsm, "[%s][fail] %s", phase, key.c_str());
+  JsError::ThrowCaught(isolate, tryCatch, message);
+}
+
+// The walk's work is done or abandoned; what follows would compile, fetch
+// synchronously or evaluate, none of which may start on a terminating
+// isolate.
+void ThrowIfLoadTerminated(v8::Isolate* isolate, const std::string& key) {
+  if (IsTerminating(isolate, EvaluationLoop(isolate).get())) {
+    ThrowTerminated(key, "load");
+  }
+}
+
+v8::Local<v8::Module> LoadHttpRoot(v8::Isolate* isolate,
+                                   v8::Local<v8::Context> context,
+                                   const std::string& url,
+                                   const std::string& key) {
+  RunModuleGraphLoadPumped(isolate, context, ModuleGraphRoot::HttpUrl(url),
+                           kModuleSettleSeconds);
+  ThrowIfLoadTerminated(isolate, key);
+  v8::TryCatch tryCatch(isolate);
+  v8::Local<v8::Module> module;
+  if (!LoadHttpModuleForUrl(isolate, context, url).ToLocal(&module)) {
+    ThrowIfTerminatingElse(isolate, tryCatch, key, "load",
+                           "Cannot load ES module " + key);
+  }
+  return module;
+}
+
+v8::Local<v8::Module> LoadFileRoot(v8::Isolate* isolate,
+                                   v8::Local<v8::Context> context,
+                                   const std::string& key) {
+  RunModuleGraphLoadPumped(isolate, context, ModuleGraphRoot::FilePath(key),
+                           kModuleSettleSeconds);
+  ThrowIfLoadTerminated(isolate, key);
+  v8::Local<v8::Module> module = FindRegisteredModule(isolate, key);
+  if (!module.IsEmpty() && module->GetStatus() != v8::Module::kErrored) {
+    return module;
+  }
+  // The walk leaves a module it could not compile to its importer, which is
+  // this load.
+  v8::TryCatch tryCatch(isolate);
+  if (!CompileFileModule(isolate, context, key,
+                         ModuleOrigin(key, "", LoaderConfigFor(isolate)))
+           .ToLocal(&module)) {
+    ThrowIfTerminatingElse(isolate, tryCatch, key, "compile",
+                           "Cannot compile ES module " + key);
+  }
+  SetRegisteredModule(isolate, key, module, key);
+  return module;
+}
+
+bool NamespaceHasOwn(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                     v8::Local<v8::Object> ns, const char* name,
+                     const v8::TryCatch& tryCatch, const std::string& key) {
+  bool has = false;
+  if (!ns->HasOwnProperty(context, ToV8String(isolate, name)).To(&has)) {
+    JsError::ThrowCaught(isolate, tryCatch,
+                         "Cannot read the exports of " + key);
+  }
+  return has;
 }
 
 }  // namespace
@@ -197,6 +312,101 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
     throw JsError("Top-level await timed out for ES module " + key);
   }
   return promise;
+}
+
+LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
+                             const std::string& pathOrUrl,
+                             const ModuleEvaluationOptions& options) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  if (IsClosing(isolate)) {
+    throw JsError("The module loader is shutting down");
+  }
+  const std::string url = platform::NormalizeHttpModuleUrl(pathOrUrl);
+  LoadedModule loaded;
+  loaded.key = url.empty()
+                   ? CanonicalFilePath(pathOrUrl, LoaderConfigFor(isolate))
+                   : http::CanonicalizeNormalizedHttpUrlKey(
+                         url, CanonicalizationConfigFor(isolate));
+  const std::string& key = loaded.key;
+
+  v8::Local<v8::Module> module = FindRegisteredModule(isolate, key);
+  Step step = Step::kLoad;
+  if (!module.IsEmpty()) {
+    NS_TRACE(TraceCategory::kEsm, "[load][registered] %s", key.c_str());
+    step = StepFor(module, key, options);
+    if (step == Step::kLoad) {
+      RemoveModuleFromRegistry(isolate, key);
+    }
+  }
+  if (step == Step::kDone) {
+    loaded.module = module;
+    return loaded;
+  }
+
+  SyncModuleLoadScope syncLoad(isolate);
+  if (step == Step::kLoad) {
+    module = url.empty() ? LoadFileRoot(isolate, context, key)
+                         : LoadHttpRoot(isolate, context, url, key);
+    step = StepFor(module, key, options);
+    if (step == Step::kDone) {
+      loaded.module = module;
+      return loaded;
+    }
+  }
+  if (step == Step::kLink) {
+    v8::TryCatch tryCatch(isolate);
+    if (!module->InstantiateModule(context, ResolveModuleCallback)
+             .FromMaybe(false)) {
+      RemoveModuleFromRegistry(isolate, key);
+      ThrowIfTerminatingElse(isolate, tryCatch, key, "instantiate",
+                             "Cannot instantiate module " + key);
+    }
+  }
+  loaded.module = module;
+  loaded.promise = EvaluateModuleGraph(context, module, key, options);
+  return loaded;
+}
+
+v8::Local<v8::Object> LoadEsModule(v8::Local<v8::Context> context,
+                                   const std::string& pathOrUrl,
+                                   const ModuleEvaluationOptions& options) {
+  return LoadModuleGraph(context, pathOrUrl, options)
+      .module->GetModuleNamespace()
+      .As<v8::Object>();
+}
+
+v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context> context,
+                                     const std::string& path,
+                                     const ModuleEvaluationOptions& options) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  const LoadedModule loaded = LoadModuleGraph(context, path, options);
+  const v8::Local<v8::Object> ns =
+      loaded.module->GetModuleNamespace().As<v8::Object>();
+  const std::string& key = loaded.key;
+
+  // Export names are arbitrary strings, hence the own-property reads.
+  v8::TryCatch tryCatch(isolate);
+  if (NamespaceHasOwn(isolate, context, ns, "module.exports", tryCatch, key)) {
+    v8::Local<v8::Value> exports;
+    if (!ns->Get(context, ToV8String(isolate, "module.exports"))
+             .ToLocal(&exports)) {
+      JsError::ThrowCaught(isolate, tryCatch,
+                           "Cannot read the 'module.exports' export of " + key);
+    }
+    return exports;
+  }
+  if (!NamespaceHasOwn(isolate, context, ns, "default", tryCatch, key) ||
+      NamespaceHasOwn(isolate, context, ns, "__esModule", tryCatch, key)) {
+    return ns;
+  }
+  const v8::Local<v8::Module> target = FindRegisteredModule(isolate, key);
+  if (target.IsEmpty()) {
+    // A facade of an unregistered module would never be dropped.
+    throw JsError("require() cannot build the exports facade for " + key +
+                  ": the module evaluated but is absent from the registry "
+                  "under its canonical key");
+  }
+  return GetOrCreateRequireFacade(context, target, key)->GetModuleNamespace();
 }
 
 }  // namespace nativescript::common::loader
