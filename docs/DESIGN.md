@@ -2654,7 +2654,9 @@ These are cheap and catch most port-style regressions without a device.
      - "The module loader is shutting down";
      - "Cannot require() ES Module <key> in a cycle." with code
        `ERR_REQUIRE_CYCLE_MODULE`;
-     - "The main entry module '<key>' never settled within 60s";
+     - "The main entry module '<key>' never settled within 60s", and
+       "The main entry module '<key>' is still evaluating, and a boot off
+       the event loop's home thread cannot wait for it";
      - "A boot call is already running on this isolate".
    - **Behaviour as built:**
      - Pumping happens on the loop's home thread only. Elsewhere a wait
@@ -2666,7 +2668,30 @@ These are cheap and catch most port-style regressions without a device.
        again; instantiated or uninstantiated is linked and evaluated; an
        evaluated graph whose top-level await is still running is refused
        under `kSyncStrict`, waited for under `kSyncPumping` (Q8) and
-       returned under `kAsync`.
+       returned under `kAsync`. The Q8 wait holds no
+       `SyncModuleLoadScope`: the walk it waits on (an `import()` inside the
+       awaited module) must keep running. From a microtask, a pumping load
+       is refused only while that evaluation is pending or before it starts;
+       a settled one returns its namespace.
+     - A call owns the evaluation it started (the module was instantiated
+       when it called `Evaluate()`). Only the owner evicts, on a failed
+       `Evaluate()`, a termination or a `kThrow` deadline, and only while
+       the key still maps to that module instance; an evaluation started by
+       an `import()` stays registered for the next caller.
+     - Termination is checked before and after `Evaluate()` under every
+       policy, pumped or not, and before a rejection is thrown.
+     - A promise whose rejection the core turns into a throw is marked
+       handled before any pump (`kThrow`, the boot hold, an http entry), so
+       a late rejection is never also an unhandled one. `kReturnPending`
+       leaves it unmarked: the caller gets it back.
+     - One deadline covers an http(s) graph walk and the settle, for a
+       pumping load and for the boot.
+     - `loader::Quiesce` ends any wait: a pumping load or the boot hold
+       with the entry pending throws "The module loader is shutting down";
+       the hold over walks only returns `kSettled`.
+     - `RequireEsModule` of a module still evaluating (`kAsync`, or past a
+       `kReturnPending` deadline) returns its namespace unshaped: reading
+       the default export would throw a TDZ `ReferenceError`.
      - The boot's ladder after the pump: termination (evict if still
        pending), then a rejection (also when the hand-off is true), then
        settled, then handed off (the promise if still pending), then the
@@ -2678,10 +2703,25 @@ These are cheap and catch most port-style regressions without a device.
        throwing module is not also an unhandled rejection (B2); an http
        failure carries the loader's reason (B3).
      - `RunEsModuleEntry`: a local entry is evaluated without a pump. Empty
-       when it fulfilled, the pending promise while its top-level await
-       runs, a throw (marked handled, evicted) when its body threw before
-       its first await, as today. An http(s) entry pumps platform work for
-       60 s and throws at the deadline, as today.
+       when it fulfilled, the pending promise (unhandled, for the caller to
+       report) while its top-level await runs, a throw (marked handled,
+       evicted) when it rejected inside the call: a body that threw before
+       its first await, or a top-level await that resumed through
+       microtasks alone. An http(s) entry pumps platform work, with one
+       60 s deadline for the fetch and the settle, and throws at the
+       deadline, as today.
+     - Known, as the code being replaced behaves:
+       - Indirect cycles: a nested load whose graph imports a module still
+         evaluating up the stack, without its root being that module,
+         evaluates and sees that module's bindings in their TDZ. Node
+         throws `ERR_REQUIRE_CYCLE_MODULE` there; only a root evaluating up
+         the stack is detected.
+       - A registered, uninstantiated file root with an http(s) import is
+         linked without a walk: each http edge falls back to the blocking
+         synchronous fetch and logs "module graph walk missed".
+       - Under a canonicalization vocabulary (stripped parameters, dev path
+         prefixes), the error texts name the canonical key, not the
+         spelling the caller passed.
    - **JS-visible changes, both:**
      - A boot rejection is fatal on both, at any poll; the boot deadline is
        60 s instead of 120 s; timers run while the main entry boots.
@@ -2691,21 +2731,24 @@ These are cheap and catch most port-style regressions without a device.
        `ERR_REQUIRE_CYCLE_MODULE` instead of returning a partial namespace.
      - After `loader::Quiesce` every load throws "The module loader is
        shutting down", replacing the four "empty namespace" texts.
-     - A local worker entry with a top-level await always returns before
-       it settles, so messages wait for it in the queue and its rejection
-       reaches the parent through the entry promise's handler, where one
-       that settled within 1 s did both inside the entry call. iOS
+     - A local worker entry whose top-level await waits on a task (a timer,
+       I/O, a message) always returns before it settles, so messages wait
+       for it in the queue and its rejection reaches the parent through the
+       entry promise's handler, where one that settled within 1 s did both
+       inside the entry call. One that resumes through microtasks alone
+       still settles inside the entry call. iOS
        EventLoopTests "runs an ES module worker entry whose top-level await
        parks past the yield window" and the "outlived the settle window"
        spec must still pass on adoption; their names may need rewording.
-     - A local worker entry whose top-level await rejects within 1 s took
-       the synchronous error route and now takes the one a later rejection
+     - A local worker entry whose top-level await rejects within 1 s after
+       waiting on a task took the synchronous error route and now takes the one a later rejection
        already takes. iOS: the worker's own `onerror` runs first and the
        worker keeps running, where before the parent got the error with
        its line and the worker was terminated. Android: the worker's
        `onerror` gets "Unhandled promise rejection: <detail>" instead of
-       the error. A body that throws before its first await keeps the
-       synchronous route. No test pins the fast case.
+       the error. A body that throws before its first await, or a
+       rejection reached through microtasks alone, keeps the synchronous
+       route. No test pins the task-waiting case.
    - **JS-visible changes, iOS:** a late main-entry rejection is fatal (it
      was missed, B1); a failing http entry reports the loader's reason
      inside "Cannot load ES module" (B3); an ES main entry has no 1 s window
@@ -2727,7 +2770,17 @@ These are cheap and catch most port-style regressions without a device.
      back where it was, null predicate is strict, the graph-walk hold for
      an un-awaited `import()` (both entry kinds) and its deadline, nested
      boot calls, B2, and worker entries (pending at once, a synchronous
-     throw, http). Lanes: host ASan+UBSan (fake and
+     throw, http). Ownership: a Q8 wait on an `import()`-started evaluation
+     whose own walk must finish, no eviction of it at a deadline or
+     termination, eviction by instance, a settled async graph loaded from a
+     microtask, termination where nothing pumps (every policy, worker
+     entries, a registered root), no TDZ throw from `RequireEsModule` of a
+     pending module, no unhandled-rejection event for a pumped or boot
+     late rejection, one deadline over walk and settle, a non-root
+     dependency's top-level await, `ERR_REQUIRE_CYCLE_MODULE` under
+     `kSyncStrict`. Boot edges: off the home thread, after `Quiesce`,
+     termination with the entry pending, an http main entry and its 404,
+     `Quiesce` inside the hold and inside a pumping load. Lanes: host ASan+UBSan (fake and
      ada), V8-linked ASan and plain, TSan on `CodeCacheTest`,
      `ModuleImportTest`, `LoaderHostTest` and `EvaluateTest`, clang-format
      22.1.8; syntax-checked against iOS's and NDK 27's headers.
@@ -2804,11 +2857,13 @@ These are cheap and catch most port-style regressions without a device.
        calls `loader::RequireEsModule`; `RequireEvaluationOptions`
        (247-258) builds the core's options (`pumpRunLoop` at 236, 253,
        270, 298, 358, 595). `Load`'s ES branch (633-649) serves the worker
-       and `inspector_modules` through `loader::RunEsModuleEntry`. Open: a
+       through `loader::RunEsModuleEntry`. `inspector_modules` is loaded by
+       bare name through `require()`, not as an entry. A
        `@JavaScriptImplementation` `.mjs` (`Runtime.java:1077`) must define
-       its class before `createJSInstance` goes on, which a returned pending
-       promise does not; `LoadEsModule` under `kSyncPumping` is the
-       candidate.
+       its class before `createJSInstance` goes on, so it loads through
+       `loader::LoadEsModule` with `Require(kSyncPumping)`, which pumps V8
+       tasks only: one whose top-level await waits on a timer is
+       unsupported, and throws the timeout after 60 s.
      - `cpp/WorkerWrapper.cpp` (641-690): use the promise
        `RunEsModuleEntry` returned instead of the re-probe (642); the
        handlers stay.
