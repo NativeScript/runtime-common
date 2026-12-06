@@ -34,6 +34,7 @@ void EraseKey(v8::Isolate* isolate, ModuleLoaderState& state,
              key.c_str(), kind);
   }
   SupersedeFileJob(state.graph, key);
+  ForgetPendingJson(isolate, state, key);
   const size_t before = state.registry.Size();
   if (state.registry.Erase(isolate, key)) {
     if (!IsHttpRegistryKey(key)) {

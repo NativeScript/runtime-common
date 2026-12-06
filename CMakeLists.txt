@@ -58,6 +58,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/loader/FileCompile.cpp
         src/loader/GraphLoad.cpp
         src/loader/ImportMapParse.cpp
+        src/loader/JsonModule.cpp
         src/loader/LoaderState.cpp
         src/loader/ModuleRegistry.cpp
 )

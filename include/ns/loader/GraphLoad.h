@@ -109,8 +109,8 @@ bool HasPendingGraphWork();
 // spelling), fetched and compiled synchronously when the walk did not
 // register it. Logs that fallback unconditionally: it blocks the thread for a
 // whole round trip and means the walk missed an edge. Empty, with an
-// exception pending, when the fetch or the compile fails. Never instantiates
-// or evaluates, except a JSON module, which has no imports.
+// exception pending, when the fetch, the compile or a JSON module's parse
+// fails. Never instantiates or evaluates.
 v8::MaybeLocal<v8::Module> LoadHttpModuleForUrl(v8::Isolate* isolate,
                                                 v8::Local<v8::Context> context,
                                                 const std::string& url);

@@ -3,7 +3,6 @@
 
 #include <v8.h>
 
-#include <string>
 #include <string_view>
 
 #include "ns/loader/FileCompile.h"
@@ -18,17 +17,6 @@ namespace nativescript::common::platform {
 // reached through import in the CommonJS function wrapper; Android wraps
 // nothing. The views refer to static storage. Isolate thread.
 loader::SourceWrap FileModuleSourceWrap(std::string_view path);
-
-// Compiles `jsonText` as a JSON module registered under `key` and reported as
-// `url`, instantiated and evaluated: it has no imports. A registered module
-// that has evaluated is returned as it is. Empty, with an exception pending,
-// when it fails. Deleted by 6.5, which brings JSON modules into the core.
-// Isolate thread, with `context` entered.
-v8::MaybeLocal<v8::Module> CompileJsonModule(v8::Isolate* isolate,
-                                             v8::Local<v8::Context> context,
-                                             const std::string& jsonText,
-                                             const std::string& key,
-                                             const std::string& url);
 
 }  // namespace nativescript::common::platform
 

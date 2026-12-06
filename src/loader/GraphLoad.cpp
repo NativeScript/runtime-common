@@ -736,7 +736,8 @@ void OnFetchCompleted(const std::shared_ptr<AsyncGraphLoad>& load,
     } else if (fetched->kind == http::ModuleResponseKind::kJson) {
       load->fetchedCount++;
       v8::TryCatch tc(isolate);
-      if (platform::CompileJsonModule(isolate, context, fetched->body, key, url)
+      if (CreateJsonModule(isolate, context, std::move(fetched->body), key, url,
+                           std::string())
               .IsEmpty()) {
         const std::string reason = DescribeCaughtError(isolate, context, tc);
         if (isRoot) {
@@ -944,7 +945,7 @@ void Enqueue(const std::shared_ptr<AsyncGraphLoad>& load,
   }
 
   if (!isHttp) {
-    // JSON has no imports to discover, and compiles another way.
+    // JSON has no imports to discover, and is parsed, not compiled.
     if (EndsWith(resolution.path, ".json")) {
       return;
     }
@@ -1239,7 +1240,8 @@ v8::MaybeLocal<v8::Module> LoadHttpModuleForUrl(v8::Isolate* isolate,
   }
   if (fetched.kind == http::ModuleResponseKind::kJson) {
     v8::Local<v8::Module> json;
-    if (!platform::CompileJsonModule(isolate, context, fetched.body, key, url)
+    if (!CreateJsonModule(isolate, context, std::move(fetched.body), key, url,
+                          std::string())
              .ToLocal(&json)) {
       return v8::MaybeLocal<v8::Module>();
     }

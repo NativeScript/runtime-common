@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "loader/GraphLoadInternal.h"
+#include "loader/ImportInternal.h"
 #include "loader/RegistryTable.h"
 #include "ns/IsolateState.h"
 #include "ns/LoaderConfig.h"
@@ -49,6 +50,7 @@ struct ModuleLoaderState {
   LoaderVocabulary vocabulary;
   RegistryTable<V8ModuleTraits> registry;
   GraphLoaderState graph;
+  ImportState imports;
 };
 
 // Null for a null isolate: callers pass v8::Isolate::TryGetCurrent().
