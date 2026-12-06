@@ -106,7 +106,8 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
                               const ModuleGraphRoot& root,
                               double timeoutSeconds);
 
-// Whether a walk in any isolate is still running. Any thread.
+// Whether a walk in any isolate has started and has neither completed nor
+// been stopped by loader::Quiesce. Any thread.
 bool HasPendingGraphWork();
 
 // The module registered for the http(s) URL `url` (NormalizeHttpModuleUrl

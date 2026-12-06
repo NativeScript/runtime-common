@@ -444,12 +444,10 @@ void ScenarioTerminateDuringPump() {
   }
   DestroyRuntime(std::move(rt));
   g_httpDelayMs = 0;
-  std::printf("S4: HasPendingGraphWork right after the runtime is gone: %d\n",
-              loader::HasPendingGraphWork() ? 1 : 0);
+  V8HOST_CHECK(!loader::HasPendingGraphWork(),
+               "S4 a quiesced runtime's walks no longer count as pending");
   // Let the slow fetch threads land on the closed token.
   std::this_thread::sleep_for(std::chrono::milliseconds(700));
-  std::printf("S4: HasPendingGraphWork once its fetches landed: %d\n",
-              loader::HasPendingGraphWork() ? 1 : 0);
 }
 
 // S5: a walk started before a synchronous load parks inside it and resumes
@@ -871,11 +869,10 @@ int main(int argc, char** argv) {
 
   // Detached fetch threads of torn-down runtimes still hold walks.
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
-  std::printf(
-      "loopDestroyedOffThread=%d tasksDroppedOffThread=%d "
-      "pendingGraphWork=%d\n",
-      v8host::loopDestroyedOffThread.load(),
-      v8host::tasksDroppedOffThread.load(),
-      loader::HasPendingGraphWork() ? 1 : 0);
+  std::printf("loopDestroyedOffThread=%d tasksDroppedOffThread=%d\n",
+              v8host::loopDestroyedOffThread.load(),
+              v8host::tasksDroppedOffThread.load());
+  V8HOST_CHECK(!loader::HasPendingGraphWork(),
+               "every runtime is gone, and no walk counts as pending");
   return v8host::Finish();
 }

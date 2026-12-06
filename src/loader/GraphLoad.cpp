@@ -70,7 +70,7 @@ constexpr double kDefaultPumpedTimeoutSeconds = 60.0;
 constexpr std::chrono::seconds kUnservedDrainLimit{10};
 constexpr std::chrono::milliseconds kUnservedCollectionInterval{100};
 
-std::atomic<int> g_walksInFlight{0};
+std::atomic<int> g_walksRunning{0};
 
 struct Counters {
   std::atomic<uint64_t> finalized{0};
@@ -104,9 +104,15 @@ struct AsyncGraphLoad {
   Clock::time_point start;
   http::ModuleFetchDeadline fetchDeadline;
   GraphLoadCompletion onComplete;
+  // Counted in g_walksRunning, from its start until it completes or is
+  // killed (or, for a runtime that never quiesced, is freed).
+  bool running = false;
 
-  AsyncGraphLoad() { g_walksInFlight.fetch_add(1, std::memory_order_acq_rel); }
-  ~AsyncGraphLoad() { g_walksInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+  ~AsyncGraphLoad() {
+    if (running) {
+      g_walksRunning.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  }
 };
 
 namespace {
@@ -663,6 +669,13 @@ void WalkModuleRequests(const std::shared_ptr<AsyncGraphLoad>& load,
   }
 }
 
+void StopCountingWalk(AsyncGraphLoad& load) {
+  if (load.running) {
+    load.running = false;
+    g_walksRunning.fetch_sub(1, std::memory_order_acq_rel);
+  }
+}
+
 // Runs onComplete exactly once, when nothing is pending.
 void MaybeComplete(const std::shared_ptr<AsyncGraphLoad>& load,
                    GraphLoaderState& graph, v8::Local<v8::Context> context) {
@@ -670,6 +683,7 @@ void MaybeComplete(const std::shared_ptr<AsyncGraphLoad>& load,
     return;
   }
   load->completed = true;
+  StopCountingWalk(*load);
   graph.walkContexts.erase(load->seq);
   NS_TRACE(TraceCategory::kEsm,
            "[graph][done] root=%s urls=%zu fetched=%zu compiled=%zu ms=%.1f "
@@ -1064,6 +1078,8 @@ std::shared_ptr<AsyncGraphLoad> BeginModuleGraphLoad(
   }
   GraphLoaderState& graph = state->graph;
   LivenessFor(isolate);
+  load->running = true;
+  g_walksRunning.fetch_add(1, std::memory_order_acq_rel);
   load->seq = graph.nextWalkSeq++;
   const ModuleResolution rootResolution = ResolutionForRoot(isolate, root);
   if (rootResolution.kind == ModuleResolution::Kind::kHttp) {
@@ -1228,7 +1244,7 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
 }
 
 bool HasPendingGraphWork() {
-  return g_walksInFlight.load(std::memory_order_acquire) > 0;
+  return g_walksRunning.load(std::memory_order_acquire) > 0;
 }
 
 v8::MaybeLocal<v8::Module> LoadHttpModuleForUrl(v8::Isolate* isolate,
@@ -1361,6 +1377,7 @@ void QuiesceGraphLoads(v8::Isolate* isolate, ModuleLoaderState& state) {
   for (const std::weak_ptr<AsyncGraphLoad>& weak : graph.loads) {
     if (std::shared_ptr<AsyncGraphLoad> load = weak.lock()) {
       load->killed = true;
+      StopCountingWalk(*load);
     }
   }
   graph.loads.clear();
