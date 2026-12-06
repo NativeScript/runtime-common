@@ -30,14 +30,14 @@ bool RuntimeLiveness::Post(std::function<void()> task) {
     // on this thread.
     std::shared_ptr<Loop> loop = loop_.lock();
     if (loop != nullptr) {
-      loop->PostV8Task(std::make_unique<FunctionTask>(
-                           [self = shared_from_this(), task = std::move(task)] {
-                             if (self->IsAlive()) {
-                               task();
-                             }
-                           }),
-                       /*nestable=*/true, /*delaySeconds=*/0);
-      posted = true;
+      posted = loop->PostV8Task(
+          std::make_unique<FunctionTask>(
+              [self = shared_from_this(), task = std::move(task)] {
+                if (self->IsAlive()) {
+                  task();
+                }
+              }),
+          /*nestable=*/true, /*delaySeconds=*/0);
     }
   }
   Leave();

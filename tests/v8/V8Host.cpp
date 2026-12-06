@@ -76,14 +76,14 @@ bool HostLoop::PostInternalDelayed(std::function<void()> task, double delayMs) {
   return true;
 }
 
-void HostLoop::PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
+bool HostLoop::PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
                           double delaySeconds) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopped_) {
     if (std::this_thread::get_id() != home_) {
       tasksDroppedOffThread++;
     }
-    return;
+    return false;
   }
   Entry entry;
   entry.task = std::move(task);
@@ -92,6 +92,7 @@ void HostLoop::PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
                                  static_cast<int64_t>(delaySeconds * 1e6));
   queue_.push_back(std::move(entry));
   cv_.notify_all();
+  return true;
 }
 
 void HostLoop::RunNestableV8Tasks() { Drain(true); }

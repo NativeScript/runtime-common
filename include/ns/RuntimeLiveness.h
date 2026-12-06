@@ -43,8 +43,8 @@ class RuntimeLiveness : public std::enable_shared_from_this<RuntimeLiveness> {
 
   // Runs `task` on the isolate's thread as a nestable V8 task, unless the
   // token closes first. False, with `task` destroyed on the calling thread,
-  // when it is closed already or the loop is gone. Whatever `task` owns may
-  // therefore be released on any thread, so it must own no V8 state.
+  // when it is closed already or the loop is gone or stopped. Whatever `task`
+  // owns may therefore be released on any thread, so it must own no V8 state.
   bool Post(std::function<void()> task);
 
   // A section in which a background thread may use isolate-owned state it was

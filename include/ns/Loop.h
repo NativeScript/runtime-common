@@ -41,8 +41,9 @@ class Loop {
   virtual bool PostInternal(std::function<void()> task) = 0;
   virtual bool PostInternalDelayed(std::function<void()> task,
                                    double delayMs) = 0;
-  // V8's own task type, unwrapped.
-  virtual void PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
+  // V8's own task type, unwrapped. False when the loop has stopped and
+  // dropped the task.
+  virtual bool PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
                           double delaySeconds) = 0;
 
   // Runs the due nestable V8 tasks once. Home thread, under the Locker. Unlike

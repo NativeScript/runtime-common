@@ -47,7 +47,7 @@ class HostLoop : public ns::Loop {
 
   bool PostInternal(std::function<void()> task) override;
   bool PostInternalDelayed(std::function<void()> task, double delayMs) override;
-  void PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
+  bool PostV8Task(std::unique_ptr<v8::Task> task, bool nestable,
                   double delaySeconds) override;
   void RunNestableV8Tasks() override;
   ns::PumpResult PumpUntil(const ns::Deadline& deadline,
