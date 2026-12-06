@@ -61,6 +61,7 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/loader/EvaluationPolicy.cpp
         src/loader/ImportMap.cpp
         src/loader/ModuleIdentity.cpp
+        src/loader/PackageJson.cpp
         src/loader/Resolver.cpp
 )
 
@@ -138,6 +139,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
+            PackageJsonTest
             ResolverTest
     )
     if (NS_ADA_DIR)

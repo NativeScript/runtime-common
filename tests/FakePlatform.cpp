@@ -44,6 +44,7 @@ struct FakeFile {
   std::string contents;
   std::string freshnessToken;
   bool readable = true;
+  bool directory = false;
 };
 
 std::unordered_map<std::string, FakeFile>& Files() {
@@ -72,6 +73,7 @@ namespace fake_platform {
 std::atomic<int> threadPriorityCalls{0};
 std::atomic<int> runJobCalls{0};
 std::atomic<int> statCalls{0};
+std::atomic<int> readCalls{0};
 
 nativescript::common::LoaderConfig& MutableLoaderConfig() {
   return LoaderConfigStorage();
@@ -82,6 +84,11 @@ void SetFile(const std::string& path, std::string contents,
   std::lock_guard<std::mutex> lock(Mutex());
   Files()[path] =
       FakeFile{std::move(contents), std::move(freshnessToken), readable};
+}
+
+void SetDirectory(const std::string& path) {
+  std::lock_guard<std::mutex> lock(Mutex());
+  Files()[path] = FakeFile{{}, {}, false, true};
 }
 
 void RemoveFile(const std::string& path) {
@@ -291,10 +298,12 @@ std::optional<FileInfo> Stat(std::string_view logicalPath) {
   if (it == Files().end()) {
     return std::nullopt;
   }
-  return FileInfo{true, it->second.contents.size(), it->second.freshnessToken};
+  return FileInfo{!it->second.directory, it->second.contents.size(),
+                  it->second.freshnessToken};
 }
 
 bool ReadFile(std::string_view logicalPath, std::string& out) {
+  fake_platform::readCalls++;
   std::lock_guard<std::mutex> lock(Mutex());
   auto it = Files().find(std::string(logicalPath));
   if (it == Files().end() || !it->second.readable) {

@@ -43,9 +43,12 @@ nativescript::common::LoaderConfig& MutableLoaderConfig();
 // A file set unreadable stats normally and fails every read.
 void SetFile(const std::string& path, std::string contents,
              std::string freshnessToken, bool readable = true);
+// Something Stat reports as not a regular file, and ReadFile cannot read.
+void SetDirectory(const std::string& path);
 void RemoveFile(const std::string& path);
 void ClearFiles();
 extern std::atomic<int> statCalls;
+extern std::atomic<int> readCalls;
 
 class FakeTransport : public http::ModuleTransport {
  public:
