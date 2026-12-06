@@ -639,6 +639,9 @@ v8::Local<v8::Function> RequireFunctionFor(v8::Local<v8::Context>,
                                            const ModuleEvaluationOptions&);
 v8::Local<v8::Value> RequireFile(v8::Local<v8::Context>,
                                  const std::string& path);   // import of CJS
+// ns/loader/ModuleIdentity.h: a file: URL's path, virtual roots mapped
+// (require directories use it).
+std::string FileUrlPathToPath(std::string_view path, const LoaderConfig&);
 
 // Entries (ns/loader/Boot.h): RunMainEntry takes a CommonJS entry too;
 // HoldBoot is gone.
@@ -3287,6 +3290,9 @@ These are cheap and catch most port-style regressions without a device.
      - `RequireFunctionFor(context, dir, options)`: one native function per
        (canonical dir, policy, deadline, timeout behaviour, pump) per
        isolate (Q24), `name` "require", `length` 1, not a constructor.
+       A directory below `virtualFileRoots` (`/app`) is under appRoot, as
+       in a `file:` URL: `ns-module.js` hands the binding a `file:` URL's
+       path, and iOS's legacy `import.meta.url` is `file:///app/…`.
        `module.require === require` inside a module, and two modules in
        one directory share it. `ns:module`'s binding `createRequire(baseDir,
        pumping, deadlineSeconds, throwOnTimeout, pumpRunLoop)` returns it.
@@ -3294,13 +3300,18 @@ These are cheap and catch most port-style regressions without a device.
        the same cache.
      - `RunMainEntry` runs a CommonJS entry itself (no `HoldBoot`);
        `RunCommonJsEntry(context, path)` serves worker and tooling entries.
+       Both run a file as `require()` does, so a file already in the
+       require cache does not run again. The main entry becomes
+       `require.main`, cached or not; until it runs, the first
+       `RunCommonJsEntry` is.
      - `platform::RequireNativeAddon(context, request, module)` (Q19): a
        bare Node-API name with `module` empty, or a `kNativeAddon` path with
        the module object, cached before the call; `nullopt` means "not
        mine".
-     - `LoaderConfig::commonJsThisHasExtends` (Q12): false, `this` is
-       `module.exports` as in Node; true (Android), `this` is a fresh
-       object holding `global.__extends`.
+     - `LoaderConfig::commonJsThisHasExtends` (Q12 (d)): false (iOS),
+       `this` is a fresh empty object; true (Android), a fresh object
+       holding `global.__extends`. Node's `module.exports` stays a later
+       deprecation.
      - `ns/loader/Transitional.h` is deleted; `RequireFileForImport` and
        `InstallCreateRequireBinding` are no longer up-calls.
    - **Behaviour:**
@@ -3334,14 +3345,20 @@ These are cheap and catch most port-style regressions without a device.
    - **JS protocol:** `ns-module.js` is unchanged: the binding keeps
      `createRequire`'s five arguments and meanings. The runtimes delete
      `require-factory.js` and `BuiltinId::kRequireFactory`; Android drops
-     `__requireOverride` (a release note: nothing in either repo sets it).
+     `__requireOverride` (a release note: only Android's
+     `require-factory.js` reads it, and neither runtime's sources nor
+     tests set it).
    - **`bundle.js` (Q18):** the core has no `bundle.js` case: an app's
      `bundle.js` is an ordinary CommonJS module, called with the five
      arguments, `this` per the flag. iOS ran it as a plain script, where
-     top-level `this` is the global and top-level `var`s become globals.
-     iOS adoption must check a `@nativescript/webpack` 5 build (the
-     `bundle.js` entry and every chunk it loads) for either reliance, and
-     that its chunk loading works through the core's require.
+     top-level `this` is the global, top-level `var`s become globals, and
+     `module`, `exports` and `require` are the globals (or undefined).
+     As a module they are locals, so `typeof module` / `typeof exports`
+     checks take the CommonJS branch and `module.exports` is real. iOS
+     adoption must check a `@nativescript/webpack` 5 build (the
+     `bundle.js` entry and every chunk it loads) for any of these
+     reliances, and that its chunk loading works through the core's
+     require.
    - **Tests:** `tests/v8/RequireTest.cpp` (shape, module object, cache
      and aliases, cycles, throw rollback, syntax errors, not found,
      packages, URLs, invalidation, `this` both ways, JSON and its sharing
@@ -3384,17 +3401,24 @@ These are cheap and catch most port-style regressions without a device.
          and the `kRequireFactory` run (`ModuleInternal.cpp:109`).
        - The `__nativeRequire` and `require` install (`:128-140`) becomes
          `loader::InstallCommonJs(context)`.
-       - Delete `m_requireCache` and its teardown (`:66-69`),
-         `RequireCacheKey` and the require-function cache (`:146-204`),
+       - Delete `m_requireFunction`, `m_requireFactoryFunction` and
+         `m_requireCache` with their teardown (`:64-69`), `RequireCacheKey`
+         and the require-function cache (`:146-204`),
          `CreateRequireCallback`, `InstallCreateRequireBinding` and
-         `RequireFileForImport` (`:206-297`), `DispatchRequire`,
-         `RequirePublicCallback` and `RequireCallbackImpl` (`:354-500`),
-         `LoadImpl` (`:597-677`), `LoadModule` (`:679-825`) and `LoadData`
-         (`:849-887`); `RuntimeCommonPlatform.cpp:275-290` (the
-         `Transitional.h` up-calls).
-       - The `.so` branch (`ModuleInternal.cpp:714-777`) moves to
+         `RequireFileForImport` (`:206-297`), the `determineSpecificType`
+         port (`:299-352`), `DispatchRequire`, `RequirePublicCallback` and
+         `RequireCallbackImpl` (`:354-500`), `LoadImpl` (`:597-677`),
+         `LoadModule` (`:679-825`) and `LoadData` (`:849-887`);
+         `RuntimeCommonPlatform.cpp:275-290` (the `Transitional.h`
+         up-calls). In `ModuleInternal.h`: `InstallCreateRequireBinding`
+         and `RequireFileForImport` (`:66-80`), the require callbacks,
+         loaders and `GetRequireFunction` (`:103-151`, keeping
+         `LoadScript` while anything calls it) and the three members
+         (`:163-165`).
+       - The `.so` branch (`ModuleInternal.cpp:714-777`) and
+         `RequireNativeCallback` (`:502-507`) move to
          `platform::RequireNativeAddon` for paths with the `.so`
-         extension: `dlopen`, then `NSMain` with the array it reads by
+         extension (its Node-API registration case included): `dlopen`, then `NSMain` with the array it reads by
          index (`module, exports, require, __filename, __dirname`) built
          from the module object (`exports`, `require`, `filename`,
          `path`).
@@ -3402,16 +3426,23 @@ These are cheap and catch most port-style regressions without a device.
          `commonJsThisHasExtends = true`.
        - `Runtime::RunMainModule` (`Runtime.cpp:341-358`) calls
          `loader::RunMainEntry` for every entry; the `HoldBoot` call
-         (`:352`) goes. `ModuleInternal::Load` (`:509-533`) and
-         `LoadWorker` (`:537-`) call `loader::RunCommonJsEntry`.
+         (`:352`) goes. `ModuleInternal::Load` (`:509-533`, also
+         `@JavaScriptImplementation` classes and `inspector_modules` after
+         boot) and `LoadWorker` (`:537-`) call `loader::RunCommonJsEntry`
+         for a CommonJS file; like today's `require(path)`, a cached file
+         does not run again. `createJSInstance`'s `runModule`
+         (`Runtime.java:1080`) can run before `run()` (`:924-933`); the
+         main entry still takes `require.main` from it.
      - This replaces Built: 7's CommonJS adoption lines ("a CommonJS one
        runs today's `require`, then `loader::HoldBoot`", iOS and Android).
      - **Pinned texts that move:** Android `testCreateRequire.js:63-68`
-       (`resolve` and `main` are present now, `cache` stays absent);
-       Android `exceptionHandlingTests.js:318` (no "Cannot compile"
-       prefix: the SyntaxError arrives as it is); tests pinning "Cannot
-       parse JSON file", "Error calling module function" or Android's
-       require arity errors; Android's Node-API failure text becomes
+       (`resolve` and `main` are present now, `cache` stays absent).
+       Android `exceptionHandlingTests.js:308-321` as a whole: it reads
+       `e.fullMessage`, which only `NativeScriptException` attaches
+       (`NativeScriptException.cpp:233-254`), and the SyntaxError now
+       arrives as V8 threw it. No spec in either tree pins "Cannot parse
+       JSON file" or "Error calling module function". The non-string id
+       text is unchanged on both. Android's Node-API failure text becomes
        iOS's.
 
    **Built: 8.5 (core).**
@@ -3430,9 +3461,10 @@ These are cheap and catch most port-style regressions without a device.
    - **`require.resolve.paths(request)`:** null for a builtin, `[dir]` for
      `.`, `..`, `./…` and `../…`, `[appRoot]` for `~/…`, otherwise
      `RequireLookupPaths(dir)` (Node's `_resolveLookupPaths`).
-   - **`require.main`:** the module object of the CommonJS entry
-     (`RunMainEntry`, `RunCommonJsEntry`); undefined before one ran, for an
-     ES module entry and after `Quiesce`. `require.cache` stays absent.
+   - **`require.main`:** the module object of the CommonJS main entry
+     (`RunMainEntry`); before it runs, of the first `RunCommonJsEntry`.
+     Undefined before one ran, for an ES module entry and after `Quiesce`.
+     `require.cache` stays absent.
    - **Detection (Q13):** `CompileFileForRequire` compiles a `.js` file as
      CommonJS and reports "an ES module" when V8's error is an ES module
      syntax error, or a maybe-ES-module one and the file compiles as a
@@ -3443,13 +3475,11 @@ These are cheap and catch most port-style regressions without a device.
    - **Tests:** `RequireTest`'s module object, `resolve`, `resolve.paths`,
      `require.main` (through `RunMainEntry` and `RunCommonJsEntry`) and
      detection cases, the top-level-await text included.
-   - **Runtimes adopt:** nothing beyond 8.4. The iOS and Android
-     `require.resolve`, `require.main` and `module.paths` code (where it
-     exists) goes with `require-factory.js` and the require callbacks.
+   - **Runtimes adopt:** nothing beyond 8.4; neither runtime has
+     `require.resolve` or `require.main` today.
    - **Open:** `__nativeRequire(id, "/")` (the vite HMR fallback) walks
      `/node_modules` and the global roots only, so app `node_modules` are
-     not found from `/`; a `createRequire` base of `/app` names the app
-     root only through `appRootAliases`; a `.js` file detected as an ES
+     not found from `/`; a `.js` file detected as an ES
      module is resolved again on each require (its module is cached by
      the registry, its resolution by the memo only).
 
