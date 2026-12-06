@@ -35,6 +35,7 @@ void EraseKey(v8::Isolate* isolate, ModuleLoaderState& state,
   }
   SupersedeFileJob(state.graph, key);
   ForgetPendingJson(isolate, state, key);
+  ForgetDetectedCommonJsFunction(state, state.registry.FilePathFor(key));
   const size_t before = state.registry.Size();
   if (state.registry.Erase(isolate, key)) {
     if (!IsHttpRegistryKey(key)) {

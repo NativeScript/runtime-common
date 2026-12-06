@@ -48,7 +48,10 @@ inline constexpr std::array<std::string_view, 5> kCommonJsParameters = {
 // The CommonJS function for the file at `logicalPath`, compiled in `context`
 // with ScriptCompiler::CompileFunction and kCommonJsParameters. No text is
 // added to the source, so V8's lines and columns are the file's. Fails as
-// CompileFileEsModule does; its cache is a kCommonJsFunction file. Isolate
+// CompileFileEsModule does; its cache is a kCommonJsFunction file.
+// When CompileFileModule's detection compiled the file as CommonJS for the
+// same Stat, `scriptOrigin` and `context`, returns that function without
+// reading the file again; a detection compile serves one call. Isolate
 // thread, under the Locker, inside a HandleScope.
 v8::MaybeLocal<v8::Function> CompileFileCommonJs(
     v8::Isolate* isolate, v8::Local<v8::Context> context,

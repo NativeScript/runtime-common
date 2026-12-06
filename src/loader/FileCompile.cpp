@@ -1,5 +1,6 @@
 #include "ns/loader/FileCompile.h"
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <optional>
@@ -107,7 +108,8 @@ CommonJsParameterNames(v8::Isolate* isolate) {
   return names;
 }
 
-// The detection compile and CompileFileCommonJs share this.
+// The detection compile and CompileFileCommonJs share this, so a detected
+// function is the one require() would compile.
 v8::MaybeLocal<v8::Function> CompileCommonJsFunction(
     v8::Isolate* isolate, v8::Local<v8::Context> context,
     v8::ScriptCompiler::Source* source,
@@ -183,6 +185,8 @@ struct Detection {
   ModuleFormat format = ModuleFormat::kCommonJs;
   // The module the second compile made, when there was one.
   v8::Local<v8::Module> module;
+  // The CommonJS function, when the first compile succeeded.
+  v8::Local<v8::Function> function;
 };
 
 Detection DetectModuleFormat(v8::Isolate* isolate,
@@ -194,10 +198,11 @@ Detection DetectModuleFormat(v8::Isolate* isolate,
     v8::TryCatch tc(isolate);
     v8::ScriptOrigin scriptOrigin(origin);
     v8::ScriptCompiler::Source source(text, scriptOrigin);
-    if (!CompileCommonJsFunction(isolate, context, &source,
-                                 v8::ScriptCompiler::kNoCompileOptions)
-             .IsEmpty()) {
-      return {};
+    v8::Local<v8::Function> function;
+    if (CompileCommonJsFunction(isolate, context, &source,
+                                v8::ScriptCompiler::kNoCompileOptions)
+            .ToLocal(&function)) {
+      return {ModuleFormat::kCommonJs, {}, function};
     }
     if (tc.HasTerminated() || isolate->IsExecutionTerminating()) {
       throw Terminated();
@@ -208,7 +213,7 @@ Detection DetectModuleFormat(v8::Isolate* isolate,
     message = ToString(isolate, tc.Message()->Get());
   }
   if (ContainsAny(message, kEsModuleSyntaxErrors)) {
-    return {ModuleFormat::kEsModule, {}};
+    return {ModuleFormat::kEsModule, {}, {}};
   }
   if (!ContainsAny(message, kMaybeEsModuleErrors)) {
     return {};
@@ -218,7 +223,7 @@ Detection DetectModuleFormat(v8::Isolate* isolate,
   v8::ScriptCompiler::Source source(text, scriptOrigin);
   v8::Local<v8::Module> module;
   if (v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(&module)) {
-    return {ModuleFormat::kEsModule, module};
+    return {ModuleFormat::kEsModule, module, {}};
   }
   if (tc.HasTerminated() || isolate->IsExecutionTerminating()) {
     throw Terminated();
@@ -247,6 +252,60 @@ void RememberFormat(ModuleLoaderState* state, const std::string& logicalPath,
   }
   state->detectedFormats[logicalPath] =
       DetectedModuleFormat{info.size, info.freshnessToken, format};
+}
+
+void KeepDetectedFunction(ModuleLoaderState* state, v8::Isolate* isolate,
+                          const std::string& logicalPath,
+                          const std::string& scriptOrigin, const FileInfo& info,
+                          v8::Local<v8::Function> function) {
+  if (state == nullptr || state->closing || function.IsEmpty() ||
+      info.freshnessToken.empty()) {
+    return;
+  }
+  ForgetDetectedCommonJsFunction(*state, logicalPath);
+  auto& kept = state->detectedCommonJsFunctions;
+  while (kept.size() >= kMaxDetectedCommonJsFunctions) {
+    kept.pop_front();
+  }
+  DetectedCommonJsFunction detected{
+      logicalPath, info.size, info.freshnessToken, scriptOrigin, {}};
+  detected.function.Reset(isolate, function);
+  kept.push_back(std::move(detected));
+}
+
+// The function kept for `logicalPath`, removed; empty when there is none or
+// it was compiled for another Stat, origin or context.
+v8::Local<v8::Function> TakeDetectedFunction(ModuleLoaderState* state,
+                                             v8::Isolate* isolate,
+                                             v8::Local<v8::Context> context,
+                                             const std::string& logicalPath,
+                                             const std::string& scriptOrigin,
+                                             const FileInfo& info) {
+  if (state == nullptr) {
+    return v8::Local<v8::Function>();
+  }
+  auto& kept = state->detectedCommonJsFunctions;
+  auto it = std::find_if(kept.begin(), kept.end(),
+                         [&](const DetectedCommonJsFunction& detected) {
+                           return detected.path == logicalPath;
+                         });
+  if (it == kept.end()) {
+    return v8::Local<v8::Function>();
+  }
+  const DetectedCommonJsFunction detected = std::move(*it);
+  kept.erase(it);
+  if (detected.size != info.size ||
+      detected.freshnessToken != info.freshnessToken ||
+      detected.origin != scriptOrigin) {
+    return v8::Local<v8::Function>();
+  }
+  v8::Local<v8::Function> function = detected.function.Get(isolate);
+  v8::Local<v8::Context> creation;
+  if (!function->GetCreationContext(isolate).ToLocal(&creation) ||
+      creation != context) {
+    return v8::Local<v8::Function>();
+  }
+  return function;
 }
 
 v8::Local<v8::Module> CommonJsModuleFor(v8::Isolate* isolate,
@@ -287,6 +346,8 @@ v8::MaybeLocal<v8::Module> CompileJsFileModule(
   Detection detection = DetectModuleFormat(isolate, context, text, origin);
   RememberFormat(state, logicalPath, info, detection.format);
   if (detection.format == ModuleFormat::kCommonJs) {
+    KeepDetectedFunction(state, isolate, logicalPath, scriptOrigin, info,
+                         detection.function);
     if (cache) {
       cache->format = ModuleFormat::kCommonJs;
       PostCodeCacheWrite(std::move(*cache), nullptr, 0);
@@ -360,9 +421,22 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
 v8::MaybeLocal<v8::Function> CompileFileCommonJs(
     v8::Isolate* isolate, v8::Local<v8::Context> context,
     const std::string& logicalPath, const std::string& scriptOrigin) {
-  PreparedSource prepared = Prepare(
-      isolate, logicalPath, scriptOrigin, {}, CodeCacheKind::kCommonJsFunction,
-      kScriptOriginFailure, StatSource(logicalPath));
+  const FileInfo info = StatSource(logicalPath);
+  v8::Local<v8::Function> detected =
+      TakeDetectedFunction(LoaderStateFor(isolate), isolate, context,
+                           logicalPath, scriptOrigin, info);
+  if (!detected.IsEmpty()) {
+    std::optional<CodeCacheEntry> cache =
+        CodeCacheEntryFor(logicalPath, CodeCacheKind::kCommonJsFunction, info,
+                          LoaderConfigFor(isolate));
+    if (cache && !HasFreshCodeCache(*cache)) {
+      QueueCodeCache(isolate, detected, std::move(*cache));
+    }
+    return detected;
+  }
+  PreparedSource prepared =
+      Prepare(isolate, logicalPath, scriptOrigin, {},
+              CodeCacheKind::kCommonJsFunction, kScriptOriginFailure, info);
   v8::ScriptOrigin origin(prepared.origin);
   v8::ScriptCompiler::CachedData* cached = prepared.cached.release();
   v8::ScriptCompiler::Source source(prepared.text, origin, cached);

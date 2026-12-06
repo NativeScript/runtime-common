@@ -3,9 +3,12 @@
 
 #include <v8.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "loader/GraphLoadInternal.h"
@@ -26,6 +29,23 @@ struct DetectedModuleFormat {
   std::string freshnessToken;
   ModuleFormat format = ModuleFormat::kNone;
 };
+
+// The function import's detection compiled for a .js file that is CommonJS,
+// until CompileFileCommonJs takes it for the same Stat and origin.
+struct DetectedCommonJsFunction {
+  std::string path;
+  uint64_t size = 0;
+  std::string freshnessToken;
+  std::string origin;
+  v8::Global<v8::Function> function;
+};
+
+// A function is taken only when require() runs its file, and a graph walk
+// compiles every file before it evaluates one, so a walk that detects more
+// CommonJS files than this loses the reuse for the first ones. A CommonJS
+// .js file reached by import is usually a package entry: few load in one
+// walk. Functions nothing takes are kept until evicted.
+inline constexpr size_t kMaxDetectedCommonJsFunctions = 16;
 
 struct V8ModuleTraits {
   using Env = v8::Isolate*;
@@ -79,7 +99,18 @@ struct ModuleLoaderState {
   // require()'s memos (ns/loader/CommonJs.h); InvalidateModules clears both.
   PackageJsonCache packages;
   RequireResolveCache requireResolutions;
+  // Oldest first, one per path, at most kMaxDetectedCommonJsFunctions; empty
+  // once Quiesce ran.
+  std::deque<DetectedCommonJsFunction> detectedCommonJsFunctions;
 };
+
+inline void ForgetDetectedCommonJsFunction(ModuleLoaderState& state,
+                                           std::string_view path) {
+  std::erase_if(state.detectedCommonJsFunctions,
+                [path](const DetectedCommonJsFunction& detected) {
+                  return detected.path == path;
+                });
+}
 
 // Null for a null isolate: callers pass v8::Isolate::TryGetCurrent().
 inline ModuleLoaderState* LoaderStateFor(v8::Isolate* isolate) {

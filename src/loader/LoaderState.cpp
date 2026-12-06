@@ -68,6 +68,7 @@ void Quiesce(v8::Isolate* isolate) {
     state->closing = true;
     QuiesceGraphLoads(isolate, *state);
     state->imports = ImportState();
+    state->detectedCommonJsFunctions.clear();
   }
 }
 
