@@ -269,15 +269,13 @@ std::vector<std::string> RequireLookupPaths(std::string_view fromDir,
 
 std::string RequireErrorMessage(const RequireResolution& resolution) {
   if (resolution.kind == RequireResolution::Kind::kInvalidEntryPath) {
-    std::string message =
-        "The worker script or module filename must be an absolute path or a "
-        "relative path starting with './' or '../'.";
-    if (StartsWith(resolution.specifier, "data:text/javascript")) {
-      message.append(" Wrap data: URLs with `new URL`.");
-    }
-    return message.append(" Received \"")
-        .append(resolution.specifier)
-        .append("\"");
+    return "The worker script or module filename must be an absolute path or "
+           "a relative path starting with './' or '../'. Received \"" +
+           resolution.specifier + "\"";
+  }
+  if (resolution.kind == RequireResolution::Kind::kInvalidEntryUrl) {
+    return "The URL must be of scheme file, app, http or https. Received \"" +
+           resolution.specifier + "\"";
   }
   if (resolution.kind == RequireResolution::Kind::kInvalidPackage) {
     return "Unable to locate main entry in " + resolution.packageJson + ": " +
@@ -298,6 +296,8 @@ std::string_view RequireErrorCode(const RequireResolution& resolution) {
       return "ERR_INVALID_PACKAGE_CONFIG";
     case RequireResolution::Kind::kInvalidEntryPath:
       return "ERR_WORKER_PATH";
+    case RequireResolution::Kind::kInvalidEntryUrl:
+      return "ERR_INVALID_URL_SCHEME";
     default:
       return {};
   }
@@ -325,13 +325,6 @@ RequireResolution ResolveEntry(std::string_view specifier,
                                std::string_view fromDir,
                                const LoaderConfig& config,
                                PackageJsonCache& packages) {
-  if (specifier.find("://") != std::string_view::npos) {
-    RequireResolution result;
-    result.kind = RequireResolution::Kind::kUrl;
-    result.specifier = std::string(specifier);
-    result.path = result.specifier;
-    return result;
-  }
   if (StartsWith(specifier, "./") || StartsWith(specifier, "../")) {
     RequireResolution result =
         ResolveRequire(specifier, fromDir, config, packages);
@@ -349,9 +342,29 @@ RequireResolution ResolveEntry(std::string_view specifier,
     return ResolveRequire(specifier, fromDir, config, packages);
   }
   RequireResolution result;
-  result.kind = RequireResolution::Kind::kInvalidEntryPath;
   result.specifier = std::string(specifier);
-  return result;
+  const std::optional<platform::UrlParts> url =
+      platform::ParseUrl(specifier, std::string_view());
+  if (!url) {
+    result.kind = RequireResolution::Kind::kInvalidEntryPath;
+    return result;
+  }
+  if (url->protocol == "http:" || url->protocol == "https:") {
+    result.kind = RequireResolution::Kind::kUrl;
+    result.path = result.specifier;
+    return result;
+  }
+  if (url->protocol != "file:" && url->protocol != "app:") {
+    result.kind = RequireResolution::Kind::kInvalidEntryUrl;
+    return result;
+  }
+  const std::optional<std::string> path = FileUrlToPath(specifier, config);
+  if (!path) {
+    return result;
+  }
+  RequireResolution found = ResolveRequire(*path, fromDir, config, packages);
+  found.specifier = std::move(result.specifier);
+  return found;
 }
 
 RequireResolution::Format RequireFormatOf(std::string_view path,

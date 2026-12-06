@@ -78,6 +78,8 @@ const char* KindName(Kind kind) {
       return "url";
     case Kind::kInvalidEntryPath:
       return "invalid entry";
+    case Kind::kInvalidEntryUrl:
+      return "invalid entry URL";
   }
   return "?";
 }
@@ -109,6 +111,7 @@ std::string Describe(const RequireResolution& r) {
     case Kind::kUnresolved:
     case Kind::kInvalidPackage:
     case Kind::kInvalidEntryPath:
+    case Kind::kInvalidEntryUrl:
       return std::string(KindName(r.kind)) + ": " + RequireErrorMessage(r) +
              " [" + std::string(RequireErrorCode(r)) + "]";
   }
@@ -563,12 +566,16 @@ void TestEntries() {
   Expect(entry("~", "/data/app/sub"), invalid("~"), "entry: tilde");
   Expect(entry("~sub/worker", "/opt"), "file /data/app/sub/worker.js",
          "entry: ~x");
+  const auto invalidUrl = [](const char* specifier) {
+    return std::string(
+               "invalid entry URL: The URL must be of scheme file, app, http "
+               "or https. Received \"") +
+           specifier + "\" [ERR_INVALID_URL_SCHEME]";
+  };
   Expect(entry("data:text/javascript,1", ""),
-         "invalid entry: The worker script or module filename must be an "
-         "absolute path or a relative path starting with './' or '../'. "
-         "Wrap data: URLs with `new URL`. Received "
-         "\"data:text/javascript,1\" [ERR_WORKER_PATH]",
-         "entry: data URL");
+         invalidUrl("data:text/javascript,1"), "entry: data URL");
+  Expect(entry("blob:nativescript/1234", "/data/app/sub"),
+         invalidUrl("blob:nativescript/1234"), "entry: blob URL");
   Expect(entry("./worker", "/data/app/sub"), "file /data/app/sub/worker.js",
          "entry: ./");
   Expect(entry("../a", "/data/app/sub"), "file /data/app/a.js", "entry: ../");
@@ -588,8 +595,26 @@ void TestEntries() {
          "file /data/app/sub/worker.js", "entry: absolute");
   Expect(entry("http://192.168.1.2:5173/w.js", "/data/app/sub"),
          "url http://192.168.1.2:5173/w.js", "entry: URL");
-  Expect(entry("file:///app/w.js", "/data/app/sub"), "url file:///app/w.js",
-         "entry: file URL");
+  Expect(entry("HTTPS://example.com/w.js", ""), "url HTTPS://example.com/w.js",
+         "entry: URL, verbatim");
+  Expect(entry("file:///data/app/sub/worker.js", "/opt"),
+         "file /data/app/sub/worker.js", "entry: file URL");
+  Expect(entry("file:///data/app/sub/worker", "/opt"),
+         "file /data/app/sub/worker.js", "entry: file URL, probed");
+  Expect(entry("file:///data/alias/app/sub/worker.js?v=1#x", "/opt"),
+         "file /data/app/sub/worker.js", "entry: file URL, canonical");
+  Expect(entry("file:///app/sub/worker.js", "/opt"),
+         "file /data/app/sub/worker.js", "entry: file URL, virtual root");
+  Expect(entry("app:///sub/worker.js", "/opt"), "file /data/app/sub/worker.js",
+         "entry: app URL");
+  Expect(entry("file:///data/app/nope.js", "/data/app/sub"),
+         "unresolved: Cannot find module 'file:///data/app/nope.js' (tried "
+         "/data/app/nope.js) [MODULE_NOT_FOUND]",
+         "entry: missing file URL");
+  Expect(entry("file://host/data/app/a.js", ""),
+         "unresolved: Cannot find module 'file://host/data/app/a.js' "
+         "[MODULE_NOT_FOUND]",
+         "entry: file URL with a host");
 }
 
 // B1: a file required and imported by the same spelling gets one path.

@@ -3120,17 +3120,31 @@ These are cheap and catch most port-style regressions without a device.
      - The V8-free functions return a `RequireResolution`, not a string
        and a thrown `JsError` (`JsError` holds a `v8::Global`).
        `RequireError` is the V8 half.
-     - `ResolveEntry` follows Node's `Worker` (decided 2026-12-06): a URL
-       (`://`) passes through as `kUrl`; `./`, `../`, `~/` and `/` names
-       resolve as `require()` resolves them; any other name, bare and
-       empty ones included, is `kInvalidEntryPath`, which `RequireError`
-       throws as Node's `TypeError` with code `ERR_WORKER_PATH` and Node
-       v24's text (`The worker script or module filename must be an
-       absolute path or a relative path starting with './' or '../'.
-       Received "<name>"`, plus Node's `data:` hint). Nothing is probed
-       for it: no node_modules lookup and no caller-directory join.
-       Absolute paths are canonicalized and probed (`/abs/worker` finds
-       `worker.js`) where the plan let them pass through.
+     - `ResolveEntry` follows Node's `Worker` (decided 2026-12-06): `./`,
+       `../`, `~/` and `/` names resolve as `require()` resolves them. Any
+       other name that is no URL, bare and empty ones included, is
+       `kInvalidEntryPath`, which `RequireError` throws as Node's
+       `TypeError` with code `ERR_WORKER_PATH` and Node v24's text (`The
+       worker script or module filename must be an absolute path or a
+       relative path starting with './' or '../'. Received "<name>"`).
+       Nothing is probed for it: no node_modules lookup and no
+       caller-directory join. Absolute paths are canonicalized and probed
+       (`/abs/worker` finds `worker.js`) where the plan let them pass
+       through.
+     - **Worker entry URLs** (decided 2026-12-06, after both runtimes were
+       found refusing `new Worker(new URL('./w.js', import.meta.url))`,
+       the bundler pattern): http(s) passes through as `kUrl`. A `file:`
+       or `app:` URL resolves the path `FileUrlToPath` gives as an
+       absolute name, so it is probed and canonicalized like `/abs/w`,
+       and a missing file is `MODULE_NOT_FOUND` naming the URL. Node takes
+       a `file:` URL object and refuses the string; the runtimes stringify
+       URL objects, so the string works too. Any other scheme (`data:`,
+       `blob:`) is `kInvalidEntryUrl`: a `TypeError` with Node's code
+       `ERR_INVALID_URL_SCHEME` and "The URL must be of scheme file, app,
+       http or https. Received "<name>"". Node's `data:` hint is gone,
+       since wrapping in `new URL` does not help here. The `type` option
+       (`'module'` or `'classic'`) is not read: the format comes from the
+       file, as in Node, whose `Worker` has no such option.
      - **Documented difference from Node** (decided 2026-12-06): `./` and
        `../` worker names resolve against the calling file's directory
        first, the browser's rule, and when nothing is found there, against

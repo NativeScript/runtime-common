@@ -237,6 +237,14 @@ void TestRequireError(HostRuntime* rt) {
                    "absolute path or a relative path starting with './' or "
                    "'../'. Received \"worker\"|ERR_WORKER_PATH|",
                "worker entry: Node's TypeError and code");
+
+  entry.kind = RequireResolution::Kind::kInvalidEntryUrl;
+  entry.specifier = "data:text/javascript,1";
+  V8HOST_CHECK(shape(entry) ==
+                   "TypeError|The URL must be of scheme file, app, http or "
+                   "https. Received \"data:text/javascript,1\"|"
+                   "ERR_INVALID_URL_SCHEME|",
+               "worker entry URL: Node's TypeError and code");
 }
 
 void TestIsolateMemos(HostRuntime* rt) {

@@ -744,7 +744,8 @@ JsError RequireError(v8::Isolate* isolate,
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
   v8::Local<v8::String> text = ToV8String(isolate, message);
   v8::Local<v8::Object> error =
-      (resolution.kind == RequireResolution::Kind::kInvalidEntryPath
+      (resolution.kind == RequireResolution::Kind::kInvalidEntryPath ||
+               resolution.kind == RequireResolution::Kind::kInvalidEntryUrl
            ? v8::Exception::TypeError(text)
            : v8::Exception::Error(text))
           .As<v8::Object>();

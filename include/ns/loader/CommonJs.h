@@ -46,7 +46,7 @@ RequireResolution ResolveRequireFor(v8::Isolate* isolate,
 // What require() throws for a resolution that found nothing: an Error whose
 // message is RequireErrorMessage and whose `code` is RequireErrorCode, plus
 // an empty `requireStack` for MODULE_NOT_FOUND, as in Node; a TypeError for
-// kInvalidEntryPath.
+// kInvalidEntryPath and kInvalidEntryUrl.
 JsError RequireError(v8::Isolate* isolate, const RequireResolution& resolution);
 
 // Adds `require` to `context`'s global object:
