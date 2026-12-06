@@ -17,6 +17,7 @@
 #include "ns/http/ModuleTransport.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
+#include "ns/loader/ModuleImport.h"
 #include "ns/loader/ModuleRegistry.h"
 
 using namespace nativescript::common;
@@ -671,6 +672,30 @@ void ImportAfterQuiesce() {
   Pump(100);
   const std::string settled = Run("__q");
   V8HOST_CHECK(settled == "pending", "import() after Quiesce never settles");
+
+  // A runtime that instantiates a module itself after Quiesce.
+  v8::Isolate* isolate = g_rt->isolate;
+  v8::HandleScope handleScope(isolate);
+  v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+  v8::Context::Scope contextScope(context);
+  v8::TryCatch tryCatch(isolate);
+  v8::ScriptOrigin origin(ToV8String(isolate, "late.mjs"), 0, 0, false, -1,
+                          v8::Local<v8::Value>(), false, false, true);
+  v8::ScriptCompiler::Source source(
+      ToV8String(isolate, "import d from './good2.mjs'; export default d;"),
+      origin);
+  v8::Local<v8::Module> module;
+  V8HOST_CHECK(
+      v8::ScriptCompiler::CompileModule(isolate, &source).ToLocal(&module),
+      "a module compiles after Quiesce");
+  const bool linked =
+      module->InstantiateModule(context, loader::ResolveModuleCallback)
+          .FromMaybe(false);
+  V8HOST_CHECK(!linked, "a static import after Quiesce fails to link");
+  V8HOST_CHECK(
+      tryCatch.HasCaught() && ToString(isolate, tryCatch.Exception()) ==
+                                  "Error: The module loader is shutting down",
+      "a static import after Quiesce throws");
 }
 
 void RunMode(const Mode& mode) {

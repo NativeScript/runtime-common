@@ -1379,6 +1379,8 @@ v8::MaybeLocal<v8::Module> ResolveModuleCallback(
     v8::Local<v8::Module> referrer) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   if (OpenStateFor(isolate) == nullptr) {
+    isolate->ThrowException(
+        NewError(isolate, "The module loader is shutting down"));
     return v8::MaybeLocal<v8::Module>();
   }
   const std::optional<std::string> spec = SpecifierUtf8(isolate, specifier);

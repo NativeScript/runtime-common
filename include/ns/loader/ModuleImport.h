@@ -30,7 +30,7 @@ namespace nativescript::common::loader {
 // never instantiated or evaluated: V8 is linking the importer and evaluates
 // the graph in order itself. A registered module that has not errored is
 // returned as it is, which is how import cycles end. Empty, with an exception
-// pending, when it cannot be loaded.
+// pending, when it cannot be loaded, and after loader::Quiesce.
 v8::MaybeLocal<v8::Module> ResolveModuleCallback(
     v8::Local<v8::Context> context, v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> importAttributes, v8::Local<v8::Module> referrer);
