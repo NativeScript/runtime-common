@@ -358,7 +358,7 @@ std::string AttributeProblemMessage(AttributeProblem problem,
 // Checks an import of the module at `url` against its attributes. Empty
 // when the import goes on; under enforceImportAttributes, the TypeError to
 // reject it with. A debug build logs a mismatch it lets through, once per
-// module.
+// module whatever its query.
 v8::Local<v8::Value> CheckImportAttributes(v8::Isolate* isolate,
                                            ImportState& imports,
                                            const ImportAttributes& attributes,
@@ -374,7 +374,10 @@ v8::Local<v8::Value> CheckImportAttributes(v8::Isolate* isolate,
   if (config.enforceImportAttributes) {
     return v8::Exception::TypeError(ToV8String(isolate, message));
   }
-  if (config.isDebug && imports.attributeWarnings.insert(url).second) {
+  // Keyed without the query, so a dev server's cache-busting queries do not
+  // grow the set with every reload.
+  if (config.isDebug &&
+      imports.attributeWarnings.insert(url.substr(0, url.find('?'))).second) {
     Logf(
         "NativeScript: %s (\"%s\" imported from %s). Import attributes will "
         "be enforced in a future release.",
