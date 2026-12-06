@@ -2049,10 +2049,11 @@ These are cheap and catch most port-style regressions without a device.
        module loader is shutting down", so an instantiate a runtime runs
        then fails cleanly instead of returning empty with no exception
        pending.
-   - **`import ''` in a static import** fails the link with no exception, as
-     in both runtimes: the resolver returns empty for an empty specifier.
-     Under a file `import()` the reason is "Failed to instantiate module:
-     <spec>" with no detail.
+   - **`import ''` in a static import** throws Error "Cannot find module ''
+     (tried )", the message `import('')` rejects with. Both runtimes failed
+     the link with no exception pending. Under a file `import()` the reason
+     is "Failed to instantiate module: <spec> — Error: Cannot find module ''
+     (tried )".
    - **Verification:** `ModuleImport.cpp` has no V8-free part. It is
      syntax-checked against iOS's and NDK 27's V8 headers, and
      `tests/v8/ModuleImportTest.cpp` (the opt-in V8-linked lane) asserts

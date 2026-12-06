@@ -319,7 +319,8 @@ void FileAndJsonCases() {
   Expect("empty specifier", "import('')",
          "REJECT Error: Cannot find module '' (tried )");
   Expect("static empty specifier", "import('./empty-static.mjs')",
-         "REJECT Error: Failed to instantiate module: ./empty-static.mjs");
+         "REJECT Error: Failed to instantiate module: ./empty-static.mjs — "
+         "Error: Cannot find module '' (tried )");
   Expect("NUL in specifier", "import('./a\\u0000b')",
          "REJECT Error: Cannot resolve module specifier \"./a\\u0000b\": a "
          "module specifier must not contain U+0000");

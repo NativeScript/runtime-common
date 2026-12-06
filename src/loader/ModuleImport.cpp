@@ -1389,9 +1389,6 @@ v8::MaybeLocal<v8::Module> ResolveModuleCallback(
         NewError(isolate, NulSpecifierMessage(isolate, specifier)));
     return v8::MaybeLocal<v8::Module>();
   }
-  if (spec->empty()) {
-    return v8::MaybeLocal<v8::Module>();
-  }
   const std::string referrerKey = FindKeyForModule(isolate, referrer);
   const ModuleResolution resolution =
       ResolveModuleSpecifier(isolate, *spec, referrerKey);
