@@ -867,8 +867,9 @@ twice in place.
 | Android | `Module.java` resolution keeps mutable statics with no locking (`possibleException`, `checkForExternalPath`, `folderAsModuleCache`). After an `IOException` in the helper, `file` is null and `file.getCanonicalPath()` throws an NPE | `Module.java:23-27, 85` | step 8: the CJS resolver moves to the core |
 | iOS | Cache-name flattening collides (`a/b-c.js` vs `a-b/c.js`). With 1 s mtimes and V8 not hashing content, a same-length collision could load the wrong code *(risk, not reproduced)* | `ModuleInternal.mm` `GetCacheFileName` | step 4 once adopted: hashed names, and the header holds the key |
 | iOS | Calling-dir check `substr(0,4) == "/app"` also rewrites `/apple/...` | `ModuleInternal.mm:547` | step 8 |
-| iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 |
-| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); JSON modules in step 6.5 |
+| both | `import()` once `loader::Quiesce` has run (iOS also once `Caches::IsTearingDown`) returns an empty promise with no exception pending, and V8 aborts the process in `Isolate::UnwindAndFindHandler`. Reproduced against the core's 6.5 callback, which keeps that behavior | `ImportModuleDynamicallyCallback`, `moduleState == nullptr` | open: a choice visible to JS (a rejection, a pending promise or a throw) |
+| iOS | File `import()` evaluation failure rejects with a generic "Evaluation failed" `Error` and drops the V8 exception | `ModuleInternalCallbacks.mm:3829` | step 6.5 once adopted (built: "Evaluation failed for module: <spec> — <V8 message>") |
+| iOS | `tns::ReadText` aborts the process (`Assert` → `Fatal`) when a file it was told exists can't be opened; reachable from ES-module compiles and JSON modules | `Helpers.mm:110-114` | step 4 once adopted for compiles (`CompileFile*` throw "Cannot read module"); step 6.5 once adopted for JSON modules (built: `platform::ReadFile`, Error "Cannot read module <path>") |
 
 **Fixed**
 
@@ -1145,7 +1146,8 @@ These are cheap and catch most port-style regressions without a device.
 
      The pool keeps the `SourceUnchanged` re-check unconditionally.
 
-   **6.5 Static and dynamic import, JSON modules.** (Found in 6.4: both
+   **6.5 Static and dynamic import, JSON modules.** Built (see "Built: 6.5"
+   below). (Found in 6.4: both
    runtimes build a JSON module as `"export default " + text + ";"`, so a
    served body is compiled as JavaScript, not validated as JSON. 6.5's JSON
    module should parse it with `v8::JSON::Parse` into a synthetic module.)
@@ -1768,6 +1770,178 @@ These are cheap and catch most port-style regressions without a device.
      - Expectations that may move: iOS's eager-compile choice now comes
        from the flag string (the same in practice), and iOS's pool threads
        follow `--stack-size` instead of 2 MiB.
+
+   **Built: 6.5.**
+   - **Core API** (`ns/loader/ModuleImport.h`): `ResolveModuleCallback` and
+     `ImportModuleDynamicallyCallback`, which each runtime installs or passes
+     to `InstantiateModule`. Both resolve once, through
+     `ResolveModuleSpecifier`, and load what the resolution names. Behind
+     them, in `src/loader/ModuleImport.cpp`: the http(s) and blob: waiters,
+     the top-level-await continuations, the settling of a file `import()`
+     (Android's `SettleDynamicImport`) and `FinishHttpImport`. The waiters,
+     the file imports' resolvers (by id, so a walk's `onComplete` holds no
+     V8 state) and the JSON values live in `ImportState`, in the core
+     `ModuleLoaderState`.
+   - **Platform:** a new `platform::BuiltinModule(context, specifier)`
+     (`ns/RuntimeAccess.h`) returns the builtin's module, already evaluated,
+     or empty with an exception pending ("No such built-in module: X" for an
+     unknown name). Both runtimes have it as `NsBuiltinModules::GetModule`
+     plus `NotFoundMessage`. `platform::CompileJsonModule` is gone from
+     `ns/loader/Transitional.h`.
+   - **Departures from the plan:**
+     - `BuiltinModule` is a new up-call. The plan had none, but the
+       builtin registry is per runtime until the builtins move (follow-on
+       3).
+     - No blob-store platform lookup. Both runtimes' store is JS beside
+       `URL.createObjectURL`, and both read it as
+       `URL.InternalAccessor.getData(url).blob.text()`, so the core reads
+       the same accessor.
+     - `InvalidateModules(isolate, context, urls)` takes the context and
+       drops `beforeRemove`. It rejects the `import()`s still waiting on a
+       key it removes with "Module invalidated during dev reload: <key>",
+       which is what both runtimes' `beforeRemove` did.
+     - `Quiesce` drops all import state. An `import()` still pending then
+       stays pending, as before. A new `import()` after it aborts the
+       process, as before (§8).
+   - **Settles:**
+     - A9: a builtin is matched after the single resolution, for
+       `import()` too (Android matched the raw specifier before it). Any
+       `kBlob` resolution takes the blob path, as on iOS; Android took it
+       only for the `blob:nativescript/` prefix, and rejected any other
+       `blob:` URL with "Cannot find module '<url>' (tried )". Such a URL
+       now loads when the store has it, and otherwise rejects with "Blob not
+       found: <url>".
+     - Invariant 19: Android's reasons, listed below.
+     - The `Then(...)` results are ignored, as `FromMaybe` does; no
+       `ToLocalChecked`. The continuations keep their state in the
+       function's data array, not in a heap block a never-settling promise
+       would leak.
+     - The `import()` referrer key comes from `OriginToPath` (Android's
+       `ReferrerKeyFromOrigin`), and falls back to `RegistryKeyFor`.
+     - A `.json` file is read through `platform::ReadFile`; a failed read
+       throws Error "Cannot read module <path>".
+   - **Rejection reasons.** `<stage>: <url or key> — <V8 message>` is
+     Android's `BuildModuleFailureReason`; the message comes from
+     `TryCatch::Message()`, so it starts with "Uncaught ". A module that
+     throws while it evaluates rejects V8's evaluation promise, so its
+     exception reaches JS as it is; the "Evaluation failed …" stages are
+     left for an `Evaluate` that returns empty, which only termination
+     does.
+
+     | Path | Failure | Reason |
+     |---|---|---|
+     | any | NUL in the specifier | Error `Cannot resolve module specifier "<spec, \u0000 escaped>": a module specifier must not contain U+0000` |
+     | any | unresolved, or blocked by a rule | Error from `UnresolvedModuleMessage`; `import('')` gives "Cannot find module '' (tried )" |
+     | builtin | unknown name | `BuiltinModule`'s exception |
+     | file | load (read, compile, JSON parse) | the exception itself |
+     | file | link | Error "Failed to instantiate module: <spec> — <exception as a string>" |
+     | file | evaluation, or its top-level await | the exception itself (V8 rejects the evaluation promise) |
+     | http(s) | fetch or compile in the walk | Error with the walk's message, as in 6.4 |
+     | http(s) | load after the walk | the exception itself, or "HTTP fetch/compile failed: <url>" |
+     | http(s) | link | Error "Instantiation failed (http-loader): <url> — <message>" ("(http-cache hit)" on a registered module) |
+     | http(s) | evaluation, or its top-level await | the exception itself |
+     | blob: | lookup | Error "URL constructor not available", "URL.InternalAccessor not available", "URL.InternalAccessor.getData not available", "Blob not found: <url>", "Invalid blob data", "Blob object not found", "Blob.text() not available", "Blob.text() threw[: <thrown>]", "Blob.text() did not return a thenable", "Blob text is not a string" |
+     | blob: | compile | Error "Failed to compile blob module: <message> (line L:C)" |
+     | blob: | link | Error "Failed to instantiate blob module: <key> — <message>" |
+     | blob: | evaluation, or its top-level await | the exception itself |
+     | http(s), blob: | waiting on an evaluation that ended unevaluated | Error "Module did not finish evaluation: <key>" |
+
+     Rows that change, from grepping both test trees at `bae0c78e` (iOS)
+     and `1ee254f22` (Android) for every reason above and the texts they
+     replace: one iOS row. `import('')` from a module rejected with "Module
+     resolution failed for dynamic import: <empty>" and now gets Android's
+     "Cannot find module '' (tried )" (the `["esm", "", …]` row of
+     `DynamicImportTests.js`). No test checks a JSON failure text or a blob
+     failure other than "Blob not found", and every `.json` fixture and
+     JSON test-server response in both trees is strict JSON.
+   - **JSON modules** (`src/loader/JsonModule.cpp`): a synthetic module
+     whose only export, `default`, is `JSON.parse` of the text, BOM
+     dropped. The value is parsed when the module is created, and kept in
+     `ImportState::pendingJson` until the evaluation steps set the export.
+     Text that is not JSON throws SyntaxError "<url>: <V8's JSON.parse
+     message>", e.g. "app:///x.json: Expected double-quoted property name
+     in JSON at position 8 (line 1 column 9)". Every path that loads JSON
+     goes through it: a file (`ReadFile`), and an http(s) response served as
+     JSON, in the walk and in `LoadHttpModuleForUrl`.
+
+     Differences JS can see, compared with both runtimes' `"export default "
+     + text + ";"`:
+
+     | Text | Before | Now |
+     |---|---|---|
+     | JS that is not JSON: trailing commas, comments, unquoted keys, single quotes, hex, `.5`, `Infinity`, `undefined`, `\x41`, `1+1`, a raw tab in a string, a vertical tab or NBSP between tokens | loaded | SyntaxError |
+     | Code after the value, `{"a":1};globalThis.x=1` | loaded, and ran the code | SyntaxError; nothing runs |
+     | `{"__proto__": {…}}` | set the object's prototype | an own `__proto__` property |
+     | `__proto__` twice | SyntaxError (compile) | loaded, last one wins |
+     | Empty or whitespace only | SyntaxError (compile) | SyntaxError "Unexpected end of JSON input" |
+     | Other invalid text (leading zero, two values, a line break in a string) | SyntaxError "Failed to compile JSON module" | SyntaxError with V8's JSON message |
+     | Nesting deep enough to exhaust the compiler (3000 levels and up) | RangeError, reported as "Failed to compile JSON module" | loads |
+     | BOM, U+2028 in a string, `-0`, a lone surrogate escape, `null`, a trailing newline | same | same |
+
+     Timing. The parse happens where the compile did, when the module is
+     loaded and before it is linked, so an invalid file fails the same step
+     it failed before. The old module was also instantiated and evaluated
+     right after its compile; the synthetic module is linked and evaluated
+     with its importer's graph. Its evaluation only sets the export, so the
+     order is invisible except through code after the value, which no
+     longer runs. Settling, measured in a V8 harness against the old module
+     registered under the same key:
+     - a file `import()`: 2 microtask turns, before and now;
+     - a registered http(s) module: 1 turn, before and now;
+     - the first `import()` whose root is an http(s) JSON module: one turn
+       later than before, inside the same checkpoint. The old module was
+       already evaluated, so its waiters resolved at once; now the import
+       waits on the evaluation's promise, as it does for any module (by
+       reading the code; the harness cannot count across the fetch).
+
+     Which paths hand the SyntaxError object to JS:
+
+     | Where the bad JSON is | What JS gets |
+     |---|---|
+     | `import()` of the file | the SyntaxError |
+     | a static import, under a file `import()` | Error "Failed to instantiate module: <spec> — SyntaxError: <url>: …" |
+     | `import()` of the http(s) URL | Error "JSON module failed to compile: <url> — Uncaught SyntaxError: <url>: …" (the walk reports its root's failure as a string) |
+     | a static import, under an http(s) `import()` | Error "Instantiation failed (http-loader): <url> — Uncaught SyntaxError: <url>: …" |
+   - **Import attributes** are not read, and enforcement is unchanged. A
+     module is JSON when its path ends in `.json` or its response is served
+     as JSON, as in both runtimes today. V8 hands every attribute to the
+     host and rejects none: `with { type: "json" }` on an `.mjs` loads it as
+     JavaScript, an unknown key is accepted, and a `.json` loads as JSON
+     without the attribute. `assert { … }` is a SyntaxError.
+   - **`import ''` in a static import** fails the link with no exception, as
+     in both runtimes: the resolver returns empty for an empty specifier.
+     Under a file `import()` the reason is "Failed to instantiate module:
+     <spec>" with no detail.
+   - **Verification:** `ModuleImport.cpp` has no V8-free part, so there are
+     no new host tests. It is syntax-checked against iOS's and NDK 27's V8
+     headers. A scratch harness linked the core against Catalyst's V8 with
+     the fake platform and ran the rows above: JSON (file and http(s),
+     static and dynamic, BOM, `__proto__`, the injection text), file, http(s)
+     and blob `import()` with link, evaluation and top-level-await failures,
+     coalesced imports, builtins, NUL and empty specifiers, invalidation of
+     an import in flight, and Quiesce.
+   - **Adoption** (on top of 6.4):
+     - Implement `platform::BuiltinModule`: `NsBuiltinModules::GetModule`,
+       throwing `NotFoundMessage` when it returns empty with no exception
+       pending.
+     - Install the core's `ImportModuleDynamicallyCallback`, and pass the
+       core's `ResolveModuleCallback` wherever a runtime instantiates.
+     - The dev `invalidateModules` binding calls the core's
+       `InvalidateModules(isolate, context, urls)`.
+     - Delete:
+       - both callbacks and everything only they use: the waiters,
+         `FinishHttpDynamicImport`, `SettleDynamicImport` /
+         `SettleFileDynamicImport`, `BuildModuleFailureReason`,
+         `AdoptThenable`, the blob path, `LoadResolvedFileModule`;
+       - `DynamicImportReferrerKey` and `ReferrerKeyFromOrigin`;
+       - the JSON code (`CompileJsonTextAsEsModule`) and the
+         `platform::CompileJsonModule` definitions;
+       - the runtimes' `InvalidateModules` wrappers and
+         `RejectAndClearInvalidatedModuleState`;
+       - the matching `ModuleLoaderState` fields.
+     - Expectations that move: the iOS `import('')` row above, and any JSON
+       file or response that is not strict JSON.
+
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
    loop (C1, C2, C5).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
