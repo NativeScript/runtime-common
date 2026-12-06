@@ -886,6 +886,7 @@ twice in place.
 | Android | The entry `Load` discarded an empty `LoadESModule` result | android#2179 |
 | iOS | The top-level-await deadline was wall-clock (`NSDate`) | ios#625 (`Loop::PumpUntil`) |
 | iOS | The boot backstop deadline was wall-clock (`CFAbsoluteTime`) | ios#625 (`Loop::PumpUntil`) |
+| both | `import()` of a module whose evaluation was on the stack (a self-import, or a cycle back to a module being evaluated) hit V8's CHECK in `Module::Evaluate` | core `fix/evaluating-import` (settles after the evaluation, §9 6.5), once adopted |
 | both | `import()` once `loader::Quiesce` had run returned an empty promise with no exception pending, and V8 aborted the process in `Isolate::UnwindAndFindHandler` | core 6.5 (decided 2026-12-05: a promise that never settles), once adopted. A runtime wrapper that checks its own teardown state first must return such a promise too |
 
 ---
@@ -2054,6 +2055,54 @@ These are cheap and catch most port-style regressions without a device.
      the link with no exception pending. Under a file `import()` the reason
      is "Failed to instantiate module: <spec> — Error: Cannot find module ''
      (tried )".
+   - **`import()` of a module being evaluated.** V8 CHECKs (`Module::Evaluate`
+     on a `kEvaluating` module) when an `import()` names a module whose
+     evaluation is on the stack: a module that imports itself, or B,
+     statically imported by A, calling `import('./A.mjs')`. Both runtimes
+     crashed this way inside the `import()` call (iOS `d888aad5`, Android
+     `83a72561f` and `a12106397`), and so did the core through 6.5.
+     - Such an import is parked and settles from a microtask after the
+       evaluation returns, as in Node: with the namespace once the
+       evaluation has finished, following its top-level await, or with
+       its error. Awaiting it inside that evaluation never settles (A
+       awaits B, which awaits A), as in Node.
+     - When a microtask checkpoint nested in the evaluation runs it, the
+       module is still evaluating, and the retry goes to a 4 ms delayed
+       loop task, never to another microtask, so the checkpoint cannot
+       spin. Inside a `kPlatformWork` pump within that evaluation it polls
+       at that interval until the evaluation returns.
+     - Decided 2026-12-06: an http(s) `import()` of a module a static
+       import is evaluating waits the same way. Both runtimes resolved it
+       with the namespace at once ("avoiding re-entrant Evaluate"), and so
+       did the core: reading an export could hit its temporal dead zone,
+       and a module that went on to throw, or was still in its top-level
+       await, was handed over as evaluated.
+     - JS-visible, both runtimes: a crash becomes a settlement after the
+       evaluation, for a file `import()`; an immediate namespace becomes
+       one after the evaluation, for an http(s) `import()`.
+     - Known difference from Node, decided 2026-12-06 to stay: an
+       `import()`, made during an evaluation, of a module not yet loaded
+       whose static graph reaches the module being evaluated.
+       `reach-a.mjs` is `import './reach-b.mjs'; export const a = 'A';`,
+       `reach-b.mjs` is `globalThis.reach = import('./reach-c.mjs');`, and
+       `reach-c.mjs` is `import { a } from './reach-a.mjs'; export const
+       seen = a;`. Node gives `seen === 'A'`. When the walk for
+       `reach-c.mjs` completes synchronously (a small file), the core
+       evaluates it inside the `import()` call and it rejects with
+       ReferenceError "Cannot access 'a' before initialization"; when it
+       completes through a background job (an `.mjs` file of 32 KiB or
+       more, 256 KiB with a fresh code cache), it evaluates after A and
+       gives `'A'`. Both runtimes evaluate
+       inside the call too, so this is no regression. Matching Node would
+       defer the evaluation of every `import()` made during an evaluation,
+       which changes the timing of all of them.
+     - Open:
+       - A blob `import()` of a blob module that something other than an
+         `import()` is evaluating queues a waiter that nothing settles.
+       - `LinkAndEvaluateForWaiters` returns, leaving its waiters pending,
+         when the module is being evaluated by someone else. That needs an
+         http(s) walk to complete inside a pump nested in that module's
+         evaluation.
    - **Verification:** `ModuleImport.cpp` has no V8-free part. It is
      syntax-checked against iOS's and NDK 27's V8 headers, and
      `tests/v8/ModuleImportTest.cpp` (the opt-in V8-linked lane) asserts
@@ -2062,6 +2111,9 @@ These are cheap and catch most port-style regressions without a device.
      injection text), file, http(s) and blob `import()` with link,
      evaluation and top-level-await failures, coalesced imports, builtins,
      NUL and empty specifiers, invalidation of an import in flight,
+     `import()` of a module being evaluated (itself, back through a cycle,
+     throwing, with top-level await, under a nested checkpoint, awaited,
+     and an http(s) module a file's static import is evaluating),
      `import()` and a runtime's own instantiate after Quiesce, and every
      attribute case in both modes (JSON without the attribute, `type:
      "json"` on JavaScript and builtins, unsupported types including
