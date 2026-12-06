@@ -19,9 +19,9 @@
 // as JSON, never because of an import attribute. The `type` attribute is then
 // checked against it (LoaderConfig::enforceImportAttributes): a JSON module
 // imported without `type: "json"`, `type: "json"` on any other module, or
-// another `type` value rejects the import with a TypeError, or, while
-// enforcement is off, is let through and logged once per module by a debug
-// build. Other attribute keys are ignored.
+// another `type` value (`"javascript"` included), or any key other than
+// `type`, rejects the import with a TypeError, or, while enforcement is off,
+// is let through and logged once per module by a debug build.
 //
 // Isolate thread, under the Locker.
 namespace nativescript::common::loader {

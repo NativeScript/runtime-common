@@ -245,7 +245,6 @@ bool QueueWaiterIfInFlight(v8::Isolate* isolate, ImportState& imports,
 
 // `attributes` as V8 hands them over: key, value, and for a static import
 // (`stride` 3) the source offset. V8 has already refused non-string values.
-// Keys other than `type` are ignored.
 ImportAttributes ReadImportAttributes(v8::Isolate* isolate,
                                       v8::Local<v8::FixedArray> attributes,
                                       int stride) {
@@ -257,8 +256,15 @@ ImportAttributes ReadImportAttributes(v8::Isolate* isolate,
   for (int i = 0; i + 1 < length; i += stride) {
     v8::Local<v8::Data> key = attributes->Get(i);
     v8::Local<v8::Data> value = attributes->Get(i + 1);
-    if (!key->IsValue() || !value->IsValue() ||
-        ToString(isolate, key.As<v8::Value>()) != "type") {
+    if (!key->IsValue() || !value->IsValue()) {
+      continue;
+    }
+    std::string name = ToString(isolate, key.As<v8::Value>());
+    if (name != "type") {
+      if (!result.unsupportedKey) {
+        result.unsupportedKey = std::move(name);
+        result.unsupportedKeyValue = ToString(isolate, value.As<v8::Value>());
+      }
       continue;
     }
     std::string type = ToString(isolate, value.As<v8::Value>());
@@ -301,10 +307,20 @@ std::string AttributeModuleUrl(v8::Isolate* isolate,
   }
 }
 
-enum class AttributeProblem { kNone, kUnsupported, kNotJson, kNeedsJson };
+enum class AttributeProblem {
+  kNone,
+  kUnsupportedKey,
+  kUnsupported,
+  kNotJson,
+  kNeedsJson
+};
 
+// Node's order: an unsupported key first, then the type.
 AttributeProblem AttributeProblemOf(const ImportAttributes& attributes,
                                     bool json) {
+  if (attributes.unsupportedKey) {
+    return AttributeProblem::kUnsupportedKey;
+  }
   switch (attributes.type) {
     case ImportAttributes::Type::kUnsupported:
       return AttributeProblem::kUnsupported;
@@ -321,6 +337,10 @@ std::string AttributeProblemMessage(AttributeProblem problem,
                                     const ImportAttributes& attributes,
                                     const std::string& url) {
   switch (problem) {
+    case AttributeProblem::kUnsupportedKey:
+      return "Import attribute \"" + *attributes.unsupportedKey +
+             "\" with value \"" + attributes.unsupportedKeyValue +
+             "\" is not supported in " + url;
     case AttributeProblem::kUnsupported:
       return "Import attribute \"type\" with value \"" +
              attributes.unsupportedType + "\" is not supported in " + url;
@@ -955,8 +975,9 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
              key.c_str());
     RemoveModuleFromRegistry(isolate, key);
   }
-  // An unsupported type needs no fetch to be refused.
-  if (check.attributes.type == ImportAttributes::Type::kUnsupported &&
+  // An unsupported key or type needs no fetch to be refused.
+  if ((check.attributes.unsupportedKey ||
+       check.attributes.type == ImportAttributes::Type::kUnsupported) &&
       RefuseImport(isolate, context, imports, check, /*json=*/false, requestUrl,
                    resolver)) {
     return;

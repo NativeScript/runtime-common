@@ -177,6 +177,15 @@ void WriteFiles() {
       "import d from './good.json' assert { type: 'json' }; export default d;");
   file("/attr-http.mjs",
        "import d from 'http://h.test/good.json'; export default d.a;");
+  for (const char* plain : {"/plain-k.mjs", "/plain-k2.mjs", "/plain-j.mjs",
+                            "/plain-s.mjs", "/plain-sj.mjs"}) {
+    file(plain, "export default 3;");
+  }
+  file("/attr-key.mjs",
+       "import d from './plain-s.mjs' with { foo: 'bar' }; export default d;");
+  file("/attr-javascript.mjs",
+       "import d from './plain-sj.mjs' with { type: 'javascript' };"
+       " export default d;");
 }
 
 void ServeHttp() {
@@ -200,6 +209,9 @@ void ServeHttp() {
     if (path == "/imports-bad.mjs") {
       return ok("text/javascript",
                 "import d from './bad.json'; export default d;");
+    }
+    if (path == "/plain.mjs") {
+      return ok("text/javascript", "export default 3;");
     }
     if (path == "/tla.mjs") {
       return ok("text/javascript", "await null; export const v = 7;");
@@ -447,7 +459,26 @@ const AttributeCase kAttributeCases[] = {
     {"two attributes",
      "import('./good.json', { with: { foo: 'bar', type: 'json' } })"
      ".then(m => m.default.a)",
-     "OK 1", "OK 1"},
+     "OK 1",
+     "REJECT TypeError: Import attribute \"foo\" with value \"bar\" is not "
+     "supported in {json}good.json"},
+    {"unknown key",
+     "import('./plain-k.mjs', { with: { foo: 'bar' } }).then(m => m.default)",
+     "OK 3",
+     "REJECT TypeError: Import attribute \"foo\" with value \"bar\" is not "
+     "supported in {json}plain-k.mjs"},
+    {"unknown key before an unsupported type",
+     "import('./plain-k2.mjs', { with: { type: 'css', foo: 'bar' } })"
+     ".then(m => m.default)",
+     "OK 3",
+     "REJECT TypeError: Import attribute \"foo\" with value \"bar\" is not "
+     "supported in {json}plain-k2.mjs"},
+    {"type javascript",
+     "import('./plain-j.mjs', { with: { type: 'javascript' } })"
+     ".then(m => m.default)",
+     "OK 3",
+     "REJECT TypeError: Import attribute \"type\" with value \"javascript\" "
+     "is not supported in {json}plain-j.mjs"},
     {"assert option",
      "import('./good.json', { assert: { type: 'json' } })"
      ".then(m => m.default.a)",
@@ -475,7 +506,20 @@ const AttributeCase kAttributeCases[] = {
      "Import attribute \"type\" with value \"css\" is not supported in "
      "{json}good.json"},
     {"static two attributes", "import('./attr-two.mjs').then(m => m.default)",
-     "OK 1", "OK 1"},
+     "OK 1",
+     "REJECT Error: Failed to instantiate module: ./attr-two.mjs — TypeError: "
+     "Import attribute \"foo\" with value \"bar\" is not supported in "
+     "{json}good.json"},
+    {"static unknown key", "import('./attr-key.mjs').then(m => m.default)",
+     "OK 3",
+     "REJECT Error: Failed to instantiate module: ./attr-key.mjs — TypeError: "
+     "Import attribute \"foo\" with value \"bar\" is not supported in "
+     "{json}plain-s.mjs"},
+    {"static type javascript",
+     "import('./attr-javascript.mjs').then(m => m.default)", "OK 3",
+     "REJECT Error: Failed to instantiate module: ./attr-javascript.mjs — "
+     "TypeError: Import attribute \"type\" with value \"javascript\" is not "
+     "supported in {json}plain-sj.mjs"},
     {"static assert", "import('./attr-assert.mjs')",
      "REJECT SyntaxError: Unexpected identifier 'assert'",
      "REJECT SyntaxError: Unexpected identifier 'assert'"},
@@ -515,6 +559,12 @@ const AttributeCase kAttributeCases[] = {
      "OK 7",
      "REJECT TypeError: Import attribute \"type\" with value \"css\" is not "
      "supported in http://h.test/tla.mjs"},
+    {"http unknown key",
+     "import('http://h.test/plain.mjs', { with: { foo: 'bar' } })"
+     ".then(m => m.default)",
+     "OK 3",
+     "REJECT TypeError: Import attribute \"foo\" with value \"bar\" is not "
+     "supported in http://h.test/plain.mjs"},
     {"static http json without type",
      "import('./attr-http.mjs').then(m => m.default)", "OK 1",
      "REJECT Error: Failed to instantiate module: ./attr-http.mjs — "
@@ -573,6 +623,21 @@ void RunAttributeCases(bool enforce) {
       "json\" (\"http://h.test/c3.json\" imported from {json}entry.js)",
       "Module \"http://h.test/side.mjs\" is not of type \"json\" "
       "(\"http://h.test/side.mjs\" imported from {json}entry.js)",
+      "Import attribute \"foo\" with value \"bar\" is not supported in "
+      "{json}plain-k.mjs (\"./plain-k.mjs\" imported from {json}entry.js)",
+      "Import attribute \"foo\" with value \"bar\" is not supported in "
+      "{json}plain-k2.mjs (\"./plain-k2.mjs\" imported from {json}entry.js)",
+      "Import attribute \"type\" with value \"javascript\" is not supported "
+      "in {json}plain-j.mjs (\"./plain-j.mjs\" imported from {json}entry.js)",
+      "Import attribute \"foo\" with value \"bar\" is not supported in "
+      "{json}plain-s.mjs (\"./plain-s.mjs\" imported from "
+      "{json}attr-key.mjs)",
+      "Import attribute \"type\" with value \"javascript\" is not supported "
+      "in {json}plain-sj.mjs (\"./plain-sj.mjs\" imported from "
+      "{json}attr-javascript.mjs)",
+      "Import attribute \"foo\" with value \"bar\" is not supported in "
+      "http://h.test/plain.mjs (\"http://h.test/plain.mjs\" imported from "
+      "{json}entry.js)",
       "Import attribute \"type\" with value \"css\" is not supported in "
       "http://h.test/tla.mjs (\"http://h.test/tla.mjs\" imported from "
       "{json}entry.js)",

@@ -16,13 +16,16 @@ namespace nativescript::common::loader {
 
 struct ModuleLoaderState;
 
-// The `type` import attribute: absent, "json", or a value the loader does not
-// support.
+// An import's attributes: its `type` (absent, "json", or a value the loader
+// does not support), and the first key other than `type`, which the loader
+// supports none of.
 struct ImportAttributes {
   enum class Type { kJavaScript, kJson, kUnsupported };
   Type type = Type::kJavaScript;
   // The value, for kUnsupported.
   std::string unsupportedType;
+  std::optional<std::string> unsupportedKey;
+  std::string unsupportedKeyValue;
 };
 
 // An import()'s attributes, to check once the type of the module it waits on
