@@ -924,6 +924,8 @@ void ReleaseParkedWalks(v8::Isolate* isolate, GraphLoaderState& graph) {
   }
   for (std::function<void()>& walk : parked) {
     graph.liveness->Post([isolate, walk = std::move(walk)] {
+      v8::Locker locker(isolate);
+      v8::Isolate::Scope isolateScope(isolate);
       ModuleLoaderState* state = LoaderStateFor(isolate);
       if (state == nullptr) {
         return;
