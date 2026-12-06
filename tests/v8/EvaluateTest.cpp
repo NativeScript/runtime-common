@@ -820,6 +820,15 @@ void LoadCases() {
              "ok");
     ExpectEq("and not evaluated again", Run("countedRuns"), "1");
 
+    Run("import('./imports-counted.mjs').then(ns => globalThis.viaImport = "
+        "ns)");
+    Pump(20);
+    ExpectEq("a spelling with dot segments",
+             Load("/sub/../imports-counted.mjs", Strict(), true), "ok");
+    ExpectEq("is the module import() loaded", Run("viaImport === __last"),
+             "true");
+    ExpectEq("evaluated once", Run("countedRuns"), "1");
+
     ExpectEq("a name containing '?' is one file", Load("/q?x.mjs", Strict()),
              "ok");
     ExpectEq("read as written", Run("__last.v"), "literal ?");
