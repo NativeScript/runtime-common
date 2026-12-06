@@ -1768,8 +1768,8 @@ These are cheap and catch most port-style regressions without a device.
      teardown pattern (a drain does not wait for another owner's running
      job), and `FileJobSignal`. It also runs a concurrent close-and-drain
      stress (5,000 rounds under a sanitizer, 20,000 without; an `Enter`
-     that checks the flag before taking the mutex shows hundreds of
-     violations at that count), a post that lands after the drain's first
+     that checks the flag before taking the mutex showed 100 to 300
+     violations in 2,000 rounds), a post that lands after the drain's first
      `Discard`, and a job taken off the queue but not yet run when
      `Discard` runs. It runs clean under ASan/UBSan (all three lanes) and
      under TSan.
@@ -1841,6 +1841,11 @@ These are cheap and catch most port-style regressions without a device.
        are killed, so the boot backstops may stop pumping sooner.
      - `RunModuleGraphLoadPumped` called off the loop's home thread returns
        at once.
+     - `loader::Quiesce` after the loop stopped no longer hangs on a
+       background compile waiting for its GC: it logs once, collects
+       garbage itself, and aborts the process after 10 s. That is a
+       backstop. Every teardown path should still quiesce before it stops
+       the loop.
 
    **Built: 6.5.**
    - **Core API** (`ns/loader/ModuleImport.h`): `ResolveModuleCallback` and
@@ -2006,11 +2011,8 @@ These are cheap and catch most port-style regressions without a device.
    - **Decided 2026-12-05:**
      - JSON errors: the walk passes its failing JSON root's exception
        through `onComplete`, so `import()` of an http(s) JSON URL rejects
-       with the SyntaxError itself, as a local file does. A JS root's
-       compile failure keeps "HTTP import compile failed: <url> — …",
-       which names the module (V8's own SyntaxError does not, and iOS's
-       `HttpEsmLoaderTests` checks for the name). Failures deeper in the
-       graph keep Android's wrapped messages.
+       with the SyntaxError itself, as a local file does. Failures deeper
+       in the graph keep Android's wrapped messages.
      - `import()` after `loader::Quiesce` returns a promise that never
        settles, as the imports in flight at teardown do. It runs no JS.
      - Import attributes: warn now, enforce later, as above. The default
@@ -2022,6 +2024,21 @@ These are cheap and catch most port-style regressions without a device.
        supported in <url>`); the core ignores them in both modes. Options:
        keep ignoring them; warn and enforce them with `type`; or reject
        them only under enforcement.
+     - Open: an http(s) JavaScript root that does not compile still
+       rejects with an Error, "HTTP import compile failed: <url> — …".
+       V8's SyntaxError does not name the module, and iOS's
+       `HttpEsmLoaderTests` checks the message for the name. Options: keep
+       the wrapper, or reject with the SyntaxError as for JSON and move
+       that test.
+     - Open: `type: "javascript"` is unsupported, as in Node, so it warns
+       and, under enforcement, rejects. Browsers reject it too.
+     - Open: a module whose static import breaks the attribute rule makes
+       the outer `import()` reject with "Failed to instantiate module:
+       <spec> — TypeError: …", an Error wrapping the TypeError's text,
+       while a direct `import()` rejects with the TypeError itself.
+     - Open: after `loader::Quiesce`, `ResolveModuleCallback` returns
+       empty with no exception, as before. Only a runtime's own
+       instantiate can reach it then.
    - **`import ''` in a static import** fails the link with no exception, as
      in both runtimes: the resolver returns empty for an empty specifier.
      Under a file `import()` the reason is "Failed to instantiate module:
@@ -2062,11 +2079,12 @@ These are cheap and catch most port-style regressions without a device.
        false. A platform may expose it as an app config flag; nothing has
        to set it.
      - Debug builds log a warning for every JSON module imported without
-       `with { type: "json" }`, once per module. Both runtimes' test
-       fixtures that import JSON will log it; none fails.
+       `with { type: "json" }`, once per module. Both runtimes' HTTP loader
+       tests import `data.json` that way: they will log it, and with the
+       default they still pass.
      - `import()` of an http(s) JSON URL that does not parse rejects with
-       the SyntaxError instead of an Error wrapping its text. Neither test
-       tree checks that text.
+       the SyntaxError instead of an Error wrapping its text. A search of
+       both test trees for "failed to compile" found no test of that text.
      - A runtime's own `import()` wrapper must not return an empty
        `MaybeLocal` when its loader state is closing or gone (iOS's
        `ModuleLoaderStateFor` returns null once teardown has begun): call
