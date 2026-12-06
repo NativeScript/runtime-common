@@ -46,6 +46,19 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
     v8::Local<v8::Value> resourceName, v8::Local<v8::String> specifier,
     v8::Local<v8::FixedArray> importAttributes);
 
+// Fills import.meta of `module` from ImportMetaFor: `url` for every module;
+// `dirname` for a module read from a file; `filename` too outside
+// legacyOrigins. A module the registry does not know gets the app root's
+// strings. Leaves `meta` empty once the isolate's loader state is gone.
+void InitializeImportMetaObject(v8::Local<v8::Context> context,
+                                v8::Local<v8::Module> module,
+                                v8::Local<v8::Object> meta);
+
+// Installs ImportModuleDynamicallyCallback and InitializeImportMetaObject on
+// `isolate`. ResolveModuleCallback is not an isolate callback: pass it to
+// every Module::InstantiateModule.
+void InstallHostCallbacks(v8::Isolate* isolate);
+
 }  // namespace nativescript::common::loader
 
 #endif  // NATIVESCRIPT_COMMON_LOADER_MODULE_IMPORT_H_

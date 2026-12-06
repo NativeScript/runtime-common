@@ -227,6 +227,9 @@ void WriteFiles() {
                             "/plain-s.mjs", "/plain-sj.mjs"}) {
     file(plain, "export default 3;");
   }
+  file("/sub/meta.mjs", "export default import.meta;");
+  file("/sub/meta-cycle.mjs",
+       "import m from './meta.mjs'; export default m === import.meta;");
   file("/attr-key.mjs",
        "import d from './plain-s.mjs' with { foo: 'bar' }; export default d;");
   file("/attr-javascript.mjs",
@@ -300,6 +303,9 @@ void ServeHttp() {
                 "globalThis.reenterOrder = [];"
                 " globalThis.reenter = import('http://h.test/reenter-m.mjs')"
                 ".then(n => { reenterOrder.push('import ' + n.m); });");
+    }
+    if (path == "/meta.mjs") {
+      return ok("text/javascript", "export default import.meta;");
     }
     if (path == "/t.mjs") {
       return ok("text/javascript", "export default {\"a\": 1};");
@@ -421,6 +427,40 @@ void FileAndJsonCases() {
                   "'./good.json?t1'", "'./esm-default.mjs?t1'");
   ExpectSameTicks("cached JSON import takes as long as a module",
                   "'./good.json?t1'", "'./esm-default.mjs?t1'");
+}
+
+void ImportMetaCases() {
+  const std::string meta = "import('./sub/meta.mjs').then(m => m.default)";
+  const std::string metaQuery =
+      "import('./sub/meta.mjs?v=1').then(m => m.default)";
+  const std::string name(g_mode.name);
+  if (name == "default") {
+    Expect("import.meta", meta,
+           "OK {\"url\":\"file:///app/sub/meta.mjs\",\"filename\":"
+           "\"/app/sub/meta.mjs\",\"dirname\":\"/app/sub\"}");
+    Expect("import.meta with a query", metaQuery,
+           "OK {\"url\":\"file:///app/sub/meta.mjs?v=1\",\"filename\":"
+           "\"/app/sub/meta.mjs\",\"dirname\":\"/app/sub\"}");
+  } else if (name == "ios") {
+    Expect("import.meta", meta,
+           "OK {\"url\":\"file:///app/sub/meta.mjs\",\"dirname\":"
+           "\"/app/sub\"}");
+    Expect("import.meta with a query", metaQuery,
+           "OK {\"url\":\"file:///app/sub/meta.mjs?v=1\",\"dirname\":"
+           "\"/app/sub\"}");
+  } else {
+    Expect("import.meta", meta,
+           "OK {\"url\":\"file://{root}/sub/meta.mjs\",\"dirname\":"
+           "\"{root}/sub\"}");
+    Expect("import.meta with a query", metaQuery,
+           "OK {\"url\":\"file://{root}/sub/meta.mjs?v=1\",\"dirname\":"
+           "\"{root}/sub\"}");
+  }
+  Expect("import.meta is one object per module",
+         "import('./sub/meta-cycle.mjs').then(m => m.default)", "OK false");
+  Expect("import.meta of an http module",
+         "import('http://h.test/meta.mjs').then(m => m.default)",
+         "OK {\"url\":\"http://h.test/meta.mjs\"}");
 }
 
 void HttpCases() {
@@ -812,6 +852,7 @@ void RunMode(const Mode& mode) {
     v8::Isolate::Scope isolateScope(rt->isolate);
     InstallCheckpoint();
     FileAndJsonCases();
+    ImportMetaCases();
     HttpCases();
     BlobCases();
     ImportAfterQuiesce();

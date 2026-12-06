@@ -250,8 +250,7 @@ std::unique_ptr<HostRuntime> NewRuntime() {
   rt->context.Reset(rt->isolate, v8::Context::New(rt->isolate));
   rt->loop = std::make_shared<HostLoop>(rt->isolate);
   rt->loop->SetContext(&rt->context);
-  rt->isolate->SetHostImportModuleDynamicallyCallback(
-      ns::loader::ImportModuleDynamicallyCallback);
+  ns::loader::InstallHostCallbacks(rt->isolate);
   ns::loader::InstallLoader(rt->isolate, ns::platform::LoaderSnapshot());
   return rt;
 }

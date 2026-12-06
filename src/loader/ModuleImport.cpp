@@ -1673,6 +1673,39 @@ v8::MaybeLocal<v8::Promise> ImportModuleDynamicallyCallback(
   return scope.Escape(resolver->GetPromise());
 }
 
+void InitializeImportMetaObject(v8::Local<v8::Context> context,
+                                v8::Local<v8::Module> module,
+                                v8::Local<v8::Object> meta) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  if (LoaderStateFor(isolate) == nullptr) {
+    return;
+  }
+  v8::HandleScope handleScope(isolate);
+  const std::string key = FindKeyForModule(isolate, module);
+  const ImportMetaStrings strings = ImportMetaFor(
+      key, key.empty() ? std::string() : ModuleFilePathForKey(isolate, key),
+      LoaderConfigFor(isolate));
+  auto set = [&](const char* name, const std::string& value) {
+    meta->CreateDataProperty(context, ToV8String(isolate, name),
+                             ToV8String(isolate, value))
+        .FromMaybe(false);
+  };
+  set("url", strings.url);
+  if (strings.filename) {
+    set("filename", *strings.filename);
+  }
+  if (strings.dirname) {
+    set("dirname", *strings.dirname);
+  }
+}
+
+void InstallHostCallbacks(v8::Isolate* isolate) {
+  isolate->SetHostImportModuleDynamicallyCallback(
+      ImportModuleDynamicallyCallback);
+  isolate->SetHostInitializeImportMetaObjectCallback(
+      InitializeImportMetaObject);
+}
+
 void RejectInvalidatedImports(v8::Isolate* isolate,
                               v8::Local<v8::Context> context,
                               ModuleLoaderState& state,
