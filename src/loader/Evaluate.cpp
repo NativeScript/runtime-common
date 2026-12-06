@@ -1,6 +1,9 @@
 #include "ns/loader/Evaluate.h"
 
+#include <chrono>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -127,9 +130,10 @@ void ThrowIfLoadTerminated(v8::Isolate* isolate, const std::string& key) {
 v8::Local<v8::Module> LoadHttpRoot(v8::Isolate* isolate,
                                    v8::Local<v8::Context> context,
                                    const std::string& url,
-                                   const std::string& key) {
+                                   const std::string& key,
+                                   const Deadline& deadline) {
   RunModuleGraphLoadPumped(isolate, context, ModuleGraphRoot::HttpUrl(url),
-                           kModuleSettleSeconds);
+                           SecondsLeft(deadline));
   ThrowIfLoadTerminated(isolate, key);
   v8::TryCatch tryCatch(isolate);
   v8::Local<v8::Module> module;
@@ -142,9 +146,10 @@ v8::Local<v8::Module> LoadHttpRoot(v8::Isolate* isolate,
 
 v8::Local<v8::Module> LoadFileRoot(v8::Isolate* isolate,
                                    v8::Local<v8::Context> context,
-                                   const std::string& key) {
+                                   const std::string& key,
+                                   const Deadline& deadline) {
   RunModuleGraphLoadPumped(isolate, context, ModuleGraphRoot::FilePath(key),
-                           kModuleSettleSeconds);
+                           SecondsLeft(deadline));
   ThrowIfLoadTerminated(isolate, key);
   v8::Local<v8::Module> module = FindRegisteredModule(isolate, key);
   if (!module.IsEmpty() && module->GetStatus() != v8::Module::kErrored) {
@@ -163,15 +168,25 @@ v8::Local<v8::Module> LoadFileRoot(v8::Isolate* isolate,
   return module;
 }
 
-bool NamespaceHasOwn(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                     v8::Local<v8::Object> ns, const char* name,
-                     const v8::TryCatch& tryCatch, const std::string& key) {
+// [[HasProperty]] of a module namespace checks the export list without
+// reading the binding, which throws while it is in its TDZ.
+bool NamespaceHas(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                  v8::Local<v8::Object> ns, const char* name,
+                  const v8::TryCatch& tryCatch, const std::string& key) {
   bool has = false;
-  if (!ns->HasOwnProperty(context, ToV8String(isolate, name)).To(&has)) {
+  if (!ns->Has(context, ToV8String(isolate, name)).To(&has)) {
     JsError::ThrowCaught(isolate, tryCatch,
                          "Cannot read the exports of " + key);
   }
   return has;
+}
+
+// The walk of a load that does not pump still gets the settle limit.
+Deadline LoadDeadline(const ModuleEvaluationOptions& options) {
+  return DeadlineAfterSeconds(options.policy ==
+                                      ModuleEvaluationPolicy::kSyncPumping
+                                  ? options.deadlineSeconds
+                                  : kModuleSettleSeconds);
 }
 
 }  // namespace
@@ -186,6 +201,23 @@ bool IsTerminating(v8::Isolate* isolate, Loop* loop) {
   return isolate->IsExecutionTerminating() ||
          (loop != nullptr &&
           (loop->TerminationRequested() || loop->IsStopped()));
+}
+
+double SecondsLeft(const Deadline& deadline) {
+  if (!deadline) {
+    return std::numeric_limits<double>::infinity();
+  }
+  const double left = std::chrono::duration<double>(
+                          *deadline - std::chrono::steady_clock::now())
+                          .count();
+  return left > 0.001 ? left : 0.001;
+}
+
+void EvictInstance(v8::Isolate* isolate, const std::string& key,
+                   v8::Local<v8::Module> module) {
+  if (FindRegisteredModule(isolate, key) == module) {
+    RemoveModuleFromRegistry(isolate, key);
+  }
 }
 
 std::string RejectionReasonText(v8::Isolate* isolate,
@@ -210,9 +242,10 @@ std::string RejectionReasonText(v8::Isolate* isolate,
 
 void ThrowEvaluationRejection(v8::Isolate* isolate,
                               v8::Local<v8::Context> context,
+                              v8::Local<v8::Module> module,
                               v8::Local<v8::Promise> promise,
                               const std::string& key) {
-  RemoveModuleFromRegistry(isolate, key);
+  EvictInstance(isolate, key, module);
   promise->MarkAsHandled();
   NS_TRACE(TraceCategory::kEsm, "[evaluate][promise-rejected] %s", key.c_str());
   const v8::Local<v8::Value> reason = promise->Result();
@@ -227,19 +260,37 @@ void ThrowEvaluationRejection(v8::Isolate* isolate,
 v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
     v8::Local<v8::Context> context, v8::Local<v8::Module> module,
     const std::string& key, const ModuleEvaluationOptions& options) {
+  return EvaluateModuleGraphUntil(
+      context, module, key, options,
+      DeadlineAfterSeconds(options.deadlineSeconds));
+}
+
+v8::MaybeLocal<v8::Promise> EvaluateModuleGraphUntil(
+    v8::Local<v8::Context> context, v8::Local<v8::Module> module,
+    const std::string& key, const ModuleEvaluationOptions& options,
+    const Deadline& deadline) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  if (module->GetStatus() == v8::Module::kEvaluating) {
+  const v8::Module::Status status = module->GetStatus();
+  if (status == v8::Module::kEvaluating) {
     // V8 CHECK-fails an Evaluate() of a module whose evaluation is on the
     // stack.
     return v8::MaybeLocal<v8::Promise>();
   }
+  const std::shared_ptr<Loop> loop = EvaluationLoop(isolate);
+  if (IsTerminating(isolate, loop.get())) {
+    ThrowTerminated(key, "evaluate");
+  }
+  const bool pumping = options.policy == ModuleEvaluationPolicy::kSyncPumping;
+  const bool inMicrotask = pumping && module->IsGraphAsync() &&
+                           v8::MicrotasksScope::IsRunningMicrotasks(isolate);
   if (options.policy == ModuleEvaluationPolicy::kSyncStrict &&
       module->IsGraphAsync()) {
     ThrowAsyncGraphRefusal(key);
   }
-  if (options.policy == ModuleEvaluationPolicy::kSyncPumping &&
-      module->IsGraphAsync() &&
-      v8::MicrotasksScope::IsRunningMicrotasks(isolate)) {
+  // Only the call that starts an evaluation may drop the module when that
+  // evaluation is cut short: another one (an import()) still owns it.
+  const bool starts = status == v8::Module::kInstantiated;
+  if (starts && inMicrotask) {
     ThrowMicrotaskPumpRefusal(key);
   }
 
@@ -248,70 +299,75 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
   {
     v8::TryCatch tryCatch(isolate);
     if (!module->Evaluate(context).ToLocal(&result)) {
-      RemoveModuleFromRegistry(isolate, key);
-      if (tryCatch.HasTerminated() ||
-          IsTerminating(isolate, EvaluationLoop(isolate).get())) {
+      EvictInstance(isolate, key, module);
+      if (tryCatch.HasTerminated() || IsTerminating(isolate, loop.get())) {
         ThrowTerminated(key, "evaluate");
       }
       NS_TRACE(TraceCategory::kEsm, "[evaluate][fail] %s", key.c_str());
       JsError::ThrowCaught(isolate, tryCatch, "Cannot evaluate module " + key);
     }
   }
-  if (!result->IsPromise()) {
+  const v8::Local<v8::Promise> promise =
+      result->IsPromise() ? result.As<v8::Promise>() : v8::Local<v8::Promise>();
+  const auto pending = [&promise] {
+    return !promise.IsEmpty() && promise->State() == v8::Promise::kPending;
+  };
+  const auto terminated = [&] {
+    if (starts && !promise.IsEmpty() &&
+        promise->State() != v8::Promise::kFulfilled) {
+      EvictInstance(isolate, key, module);
+    }
+    ThrowTerminated(key, "evaluate");
+  };
+  if (IsTerminating(isolate, loop.get())) {
+    terminated();
+  }
+  if (promise.IsEmpty()) {
     return v8::MaybeLocal<v8::Promise>();
   }
-  const v8::Local<v8::Promise> promise = result.As<v8::Promise>();
+  if (inMicrotask && pending()) {
+    ThrowMicrotaskPumpRefusal(key);
+  }
   if (options.policy == ModuleEvaluationPolicy::kAsync) {
     return promise;
   }
-
+  if (promise->State() == v8::Promise::kRejected) {
+    ThrowEvaluationRejection(isolate, context, module, promise, key);
+  }
   if (options.policy == ModuleEvaluationPolicy::kSyncStrict) {
-    switch (promise->State()) {
-      case v8::Promise::kRejected:
-        ThrowEvaluationRejection(isolate, context, promise, key);
-      case v8::Promise::kPending:
-        // V8 settles the evaluation of a graph it reports as synchronous
-        // before Evaluate() returns.
-        throw JsError("ES module " + key +
-                      " left its evaluation promise pending on a graph "
-                      "reported as synchronous");
-      case v8::Promise::kFulfilled:
-        break;
+    if (pending()) {
+      // V8 settles the evaluation of a graph it reports as synchronous
+      // before Evaluate() returns.
+      throw JsError("ES module " + key +
+                    " left its evaluation promise pending on a graph "
+                    "reported as synchronous");
     }
     return v8::MaybeLocal<v8::Promise>();
   }
 
-  // Pumped even when the promise has settled: termination outranks a
-  // settled evaluation, and the pump checks it first.
-  const std::shared_ptr<Loop> loop = EvaluationLoop(isolate);
-  PumpResult pumped;
-  bool terminated = false;
-  {
-    v8::TryCatch tryCatch(isolate);
-    const auto settled = [&promise] {
-      return promise->State() != v8::Promise::kPending;
-    };
-    if (loop != nullptr && loop->IsOnHomeThread()) {
-      pumped = loop->PumpUntil(
-          DeadlineAfterSeconds(options.deadlineSeconds), settled,
-          options.pumpPlatformWork ? PumpMode::kPlatformWork
-                                   : PumpMode::kV8Tasks);
-    } else {
-      pumped = settled() ? PumpResult::kSettled : PumpResult::kDeadline;
-    }
-    terminated = pumped == PumpResult::kTerminated ||
-                 tryCatch.HasTerminated() || IsTerminating(isolate, loop.get());
+  const bool throwsAtDeadline =
+      options.timeoutBehavior ==
+      ModuleEvaluationOptions::TimeoutBehavior::kThrow;
+  if (throwsAtDeadline) {
+    // Every outcome becomes this call's throw. Marked before pumping: a
+    // runtime's rejection tracker drains inside the pump's slices.
+    promise->MarkAsHandled();
   }
-  if (terminated) {
-    if (promise->State() == v8::Promise::kPending) {
-      RemoveModuleFromRegistry(isolate, key);
+  if (pending() && loop != nullptr && loop->IsOnHomeThread()) {
+    v8::TryCatch tryCatch(isolate);
+    const PumpResult pumped = loop->PumpUntil(
+        deadline, [&] { return !pending() || IsClosing(isolate); },
+        options.pumpPlatformWork ? PumpMode::kPlatformWork
+                                 : PumpMode::kV8Tasks);
+    if (pumped == PumpResult::kTerminated || tryCatch.HasTerminated() ||
+        IsTerminating(isolate, loop.get())) {
+      terminated();
     }
-    ThrowTerminated(key, "evaluate");
   }
 
   switch (promise->State()) {
     case v8::Promise::kRejected:
-      ThrowEvaluationRejection(isolate, context, promise, key);
+      ThrowEvaluationRejection(isolate, context, module, promise, key);
     case v8::Promise::kFulfilled:
       NS_TRACE(TraceCategory::kEsm, "[evaluate][promise-resolved] %s",
                key.c_str());
@@ -319,10 +375,14 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
     case v8::Promise::kPending:
       break;
   }
+  if (IsClosing(isolate)) {
+    throw JsError("The module loader is shutting down");
+  }
   NS_TRACE(TraceCategory::kEsm, "[evaluate][promise-timeout] %s", key.c_str());
-  if (options.timeoutBehavior ==
-      ModuleEvaluationOptions::TimeoutBehavior::kThrow) {
-    RemoveModuleFromRegistry(isolate, key);
+  if (throwsAtDeadline) {
+    if (starts) {
+      EvictInstance(isolate, key, module);
+    }
     throw JsError("Top-level await timed out for ES module " + key);
   }
   return promise;
@@ -330,7 +390,8 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
 
 LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
                              const std::string& pathOrUrl,
-                             const ModuleEvaluationOptions& options) {
+                             const ModuleEvaluationOptions& options,
+                             const Deadline& deadline) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   if (IsClosing(isolate)) {
     throw JsError("The module loader is shutting down");
@@ -342,6 +403,7 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
                    : http::CanonicalizeNormalizedHttpUrlKey(
                          url, CanonicalizationConfigFor(isolate));
   const std::string& key = loaded.key;
+  ThrowIfLoadTerminated(isolate, key);
 
   v8::Local<v8::Module> module = FindRegisteredModule(isolate, key);
   Step step = Step::kLoad;
@@ -357,10 +419,16 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
     return loaded;
   }
 
-  SyncModuleLoadScope syncLoad(isolate);
+  // Not around a wait for an evaluation another call started: it may await
+  // an import() whose walk the scope would park.
+  std::optional<SyncModuleLoadScope> syncLoad;
+  if (step != Step::kEvaluate ||
+      module->GetStatus() == v8::Module::kInstantiated) {
+    syncLoad.emplace(isolate);
+  }
   if (step == Step::kLoad) {
-    module = url.empty() ? LoadFileRoot(isolate, context, key)
-                         : LoadHttpRoot(isolate, context, url, key);
+    module = url.empty() ? LoadFileRoot(isolate, context, key, deadline)
+                         : LoadHttpRoot(isolate, context, url, key, deadline);
     step = StepFor(isolate, module, key, options);
     if (step == Step::kDone) {
       loaded.module = module;
@@ -371,20 +439,21 @@ LoadedModule LoadModuleGraph(v8::Local<v8::Context> context,
     v8::TryCatch tryCatch(isolate);
     if (!module->InstantiateModule(context, ResolveModuleCallback)
              .FromMaybe(false)) {
-      RemoveModuleFromRegistry(isolate, key);
+      EvictInstance(isolate, key, module);
       ThrowIfTerminatingElse(isolate, tryCatch, key, "instantiate",
                              "Cannot instantiate module " + key);
     }
   }
   loaded.module = module;
-  loaded.promise = EvaluateModuleGraph(context, module, key, options);
+  loaded.promise =
+      EvaluateModuleGraphUntil(context, module, key, options, deadline);
   return loaded;
 }
 
 v8::Local<v8::Object> LoadEsModule(v8::Local<v8::Context> context,
                                    const std::string& pathOrUrl,
                                    const ModuleEvaluationOptions& options) {
-  return LoadModuleGraph(context, pathOrUrl, options)
+  return LoadModuleGraph(context, pathOrUrl, options, LoadDeadline(options))
       .module->GetModuleNamespace()
       .As<v8::Object>();
 }
@@ -393,14 +462,21 @@ v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context> context,
                                      const std::string& path,
                                      const ModuleEvaluationOptions& options) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  const LoadedModule loaded = LoadModuleGraph(context, path, options);
+  const LoadedModule loaded =
+      LoadModuleGraph(context, path, options, LoadDeadline(options));
   const v8::Local<v8::Object> ns =
       loaded.module->GetModuleNamespace().As<v8::Object>();
   const std::string& key = loaded.key;
+  v8::Local<v8::Promise> promise;
+  if (loaded.promise.ToLocal(&promise) &&
+      promise->State() == v8::Promise::kPending) {
+    // Its bindings may still be in their TDZ, and the facade re-exports only
+    // an evaluated target.
+    return ns;
+  }
 
-  // Export names are arbitrary strings, hence the own-property reads.
   v8::TryCatch tryCatch(isolate);
-  if (NamespaceHasOwn(isolate, context, ns, "module.exports", tryCatch, key)) {
+  if (NamespaceHas(isolate, context, ns, "module.exports", tryCatch, key)) {
     v8::Local<v8::Value> exports;
     if (!ns->Get(context, ToV8String(isolate, "module.exports"))
              .ToLocal(&exports)) {
@@ -409,8 +485,8 @@ v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context> context,
     }
     return exports;
   }
-  if (!NamespaceHasOwn(isolate, context, ns, "default", tryCatch, key) ||
-      NamespaceHasOwn(isolate, context, ns, "__esModule", tryCatch, key)) {
+  if (!NamespaceHas(isolate, context, ns, "default", tryCatch, key) ||
+      NamespaceHas(isolate, context, ns, "__esModule", tryCatch, key)) {
     return ns;
   }
   const v8::Local<v8::Module> target = FindRegisteredModule(isolate, key);

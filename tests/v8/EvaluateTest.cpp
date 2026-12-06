@@ -46,11 +46,15 @@ bool g_verbose = false;
 
 // Promises rejected with no handler that have not been handled since.
 std::vector<v8::Global<v8::Promise>> g_unhandled;
+// Every kPromiseRejectWithNoHandler, handled later or not: what a runtime's
+// tracker that drains inside a pump slice would report.
+int g_noHandlerEvents = 0;
 
 void OnPromiseReject(v8::PromiseRejectMessage message) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::Local<v8::Promise> promise = message.GetPromise();
   if (message.GetEvent() == v8::kPromiseRejectWithNoHandler) {
+    g_noHandlerEvents++;
     g_unhandled.emplace_back(isolate, promise);
     return;
   }
@@ -359,6 +363,11 @@ void RequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   LoadOrRequire(info, true);
 }
 
+// __quiesce(): loader::Quiesce from inside a pump.
+void QuiesceCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  loader::Quiesce(info.GetIsolate());
+}
+
 // __evict(rel): drops the module from the registry.
 void EvictCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
@@ -466,6 +475,7 @@ void InstallNatives() {
       {"__handOff", HandOffCallback},
       {"__runMain", RunMainCallback},
       {"__holdBoot", HoldBootCallback},
+      {"__quiesce", QuiesceCallback},
   };
   for (const auto& [name, callback] : natives) {
     context->Global()
@@ -515,6 +525,8 @@ void WriteFiles() {
   File("/tla-timer-reject.mjs",
        "await new Promise((_, r) => __setTimeout("
        "() => r(new TypeError('late')), 100)); export const v = 1;");
+  File("/tla-micro-reject.mjs",
+       "await null; throw new TypeError('micro boom');");
   File("/throws.mjs",
        "globalThis.thrownByModule = new RangeError('eval boom');"
        " throw thrownByModule;");
@@ -581,6 +593,40 @@ void WriteFiles() {
        " globalThis.reenterMain = e.message; }"
        " try { __holdBoot(); } catch (e) {"
        " globalThis.reenterHold = e.message; }");
+  File("/released-runs.mjs",
+       "globalThis.releasedRuns = (globalThis.releasedRuns || 0) + 1;"
+       " export const v = await new Promise(r => globalThis.releaseRuns = r);");
+  File("/reqterm-sync.mjs", "__requestTermination(); export const v = 1;");
+  File("/reqterm-throw.mjs",
+       "__requestTermination(); throw new Error('after term');");
+  File("/reqterm-tla.mjs",
+       "__requestTermination(); await new Promise(() => {});");
+  File("/swap.mjs",
+       "globalThis.swapRuns = (globalThis.swapRuns || 0) + 1;"
+       " await new Promise((_, rej) => globalThis.swapReject = rej);");
+  File("/tdz-default.mjs",
+       "await new Promise(r => globalThis.tdzRelease = r); export default 7;");
+  File("/dep-tla.mjs",
+       "export const d = await new Promise(r => globalThis.depRelease = r);");
+  File("/dep-mid.mjs",
+       "import { d } from './dep-tla.mjs'; export const m = d + '!';");
+  File("/dep-top.mjs",
+       "import { m } from './dep-mid.mjs'; export const t = m;");
+  File("/main-term-pending.mjs",
+       "__v8task(() => __requestTermination()); await new Promise(() => {});");
+  File("/awaits-import.mjs",
+       "await import('http://h.test/slow.mjs'); export const v = 1;");
+  File("/strict-cycle-a.mjs",
+       "import './strict-cycle-b.mjs'; export const a = 1;");
+  File("/strict-cycle-b.mjs",
+       "try { __require('/strict-cycle-a.mjs', 0); } catch (e) {"
+       " globalThis.strictCycle = e.code + ' ' + e.message; }");
+  File("/main-quiesce.mjs",
+       "__v8task(() => __quiesce()); await new Promise(() => {});");
+  File("/main-quiesce-walk.mjs",
+       "import('http://h.test/slow.mjs?q'); __v8task(() => __quiesce());");
+  File("/tla-quiesce.mjs",
+       "__v8task(() => __quiesce()); await new Promise(() => {});");
   File("/shape-evicts-itself.mjs",
        "__evict('/shape-evicts-itself.mjs'); export default 1;");
 }
@@ -606,9 +652,15 @@ void ServeHttp() {
     if (path == "/syntax.mjs") {
       return ok("export default (;");
     }
-    if (path == "/slow.mjs") {
+    if (path.rfind("/slow.mjs", 0) == 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(150));
       return ok("globalThis.slowRan = (globalThis.slowRan || 0) + 1;");
+    }
+    if (path == "/slow-tla.mjs") {
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      return ok(
+          "await new Promise(r => __setTimeout(r, 250));"
+          " export const v = 1;");
     }
     http::AttemptOutcome outcome;
     outcome.arrived = true;
@@ -1142,8 +1194,311 @@ void BootCases() {
              "JsError Module evaluation promise rejected: " +
                  Key("/throws.mjs") + " — eval boom | RangeError: eval boom");
     Check(!Registered("/throws.mjs"), "is evicted");
+    ExpectEq("a worker entry whose top-level await rejects through microtasks",
+             entry("/tla-micro-reject.mjs").text,
+             "JsError Module evaluation promise rejected: " +
+                 Key("/tla-micro-reject.mjs") +
+                 " — micro boom | TypeError: micro boom");
     ExpectEq("an http worker entry", entry("http://h.test/plain.mjs").text,
              "empty");
+  });
+}
+
+// --- Ownership, termination and deadlines ----------------------------------
+
+double MsSince(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start)
+      .count();
+}
+
+std::string Ms(double ms) {
+  return std::to_string(static_cast<int>(ms)) + " ms";
+}
+
+void OwnershipCases() {
+  // A pumping load of a module whose top-level await waits on an import()
+  // walk already in flight.
+  for (const bool platformWork : {false, true}) {
+    WithRuntime([platformWork] {
+      Run("import('./awaits-import.mjs')");
+      Check(loader::HasPendingGraphWork(g_rt->isolate), "a walk is in flight");
+      const auto start = Clock::now();
+      ExpectEq(std::string("a pumping load waits for the walk it awaits") +
+                   (platformWork ? " (platform work)" : ""),
+               Load("/awaits-import.mjs", Pumping(2, true, platformWork)),
+               "ok");
+      Check(MsSince(start) < 1000, "not the deadline", Ms(MsSince(start)));
+    });
+  }
+
+  // A deadline or termination does not drop an evaluation another call
+  // started.
+  WithRuntime([] {
+    Run("globalThis.first = import('./released-runs.mjs');"
+        " first.then(ns => globalThis.firstNs = ns)");
+    Pump(50);
+    ExpectEq("a pumping load past its deadline",
+             Load("/released-runs.mjs", Pumping(0.05)),
+             "JsError Top-level await timed out for ES module " +
+                 Key("/released-runs.mjs") +
+                 " | Error: Top-level await timed out for ES module " +
+                 Key("/released-runs.mjs"));
+    Check(Registered("/released-runs.mjs"),
+          "keeps an evaluation import() started");
+    Run("__v8task(() => __requestTermination())");
+    ExpectEq("a pumping load cut short by termination",
+             Load("/released-runs.mjs", Pumping(2)), "Terminated");
+    Check(Registered("/released-runs.mjs"), "keeps it too");
+    g_rt->isolate->CancelTerminateExecution();
+  });
+  WithRuntime([] {
+    Run("import('./released-runs.mjs').then(ns => globalThis.firstNs = ns)");
+    Pump(50);
+    (void)Load("/released-runs.mjs", Pumping(0.05));
+    Run("releaseRuns('x');"
+        " import('./released-runs.mjs').then(ns => globalThis.secondNs = ns)");
+    Pump(50);
+    ExpectEq("the next import() gets the same instance",
+             Run("[firstNs === secondNs, releasedRuns].join()"), "true,1");
+  });
+
+  // An evaluated graph that already settled is not refused from a microtask.
+  WithRuntime([] {
+    Check(Load("/tla-task.mjs", Pumping(5)) == "ok", "first load");
+    Run("globalThis.again = 'none'; Promise.resolve().then(() => {"
+        " try { __load('/tla-task.mjs', 1); again = 'ok'; }"
+        " catch (e) { again = 'threw ' + e.message; } }); 0");
+    g_rt->isolate->PerformMicrotaskCheckpoint();
+    ExpectEq("a pumping load from a microtask of a settled graph", Run("again"),
+             "ok");
+  });
+  WithRuntime([] {
+    Run("import('./tla-task.mjs').then(() => {"
+        " try { __load('/tla-task.mjs', 1); globalThis.afterImport = 'ok'; }"
+        " catch (e) { globalThis.afterImport = 'threw ' + e.message; } })");
+    Pump(100);
+    ExpectEq("a pumping load inside import().then",
+             Run("String(globalThis.afterImport)"), "ok");
+  });
+
+  // Termination outranks settlement where nothing pumps.
+  const std::pair<const char*, std::function<std::string()>> terminating[] = {
+      {"strict, the body completes",
+       [] { return Evaluate("/reqterm-sync.mjs", Strict()).text; }},
+      {"strict, the body throws",
+       [] { return Evaluate("/reqterm-throw.mjs", Strict()).text; }},
+      {"kAsync",
+       [] {
+         return Evaluate("/reqterm-sync.mjs", Options{Policy::kAsync}).text;
+       }},
+      {"a worker entry that completes",
+       [] {
+         return Capture([] {
+                  return loader::RunEsModuleEntry(
+                      g_rt->context.Get(g_rt->isolate),
+                      Spec("/reqterm-sync.mjs"));
+                })
+             .text;
+       }},
+      {"a worker entry that awaits",
+       [] {
+         return Capture([] {
+                  return loader::RunEsModuleEntry(
+                      g_rt->context.Get(g_rt->isolate),
+                      Spec("/reqterm-tla.mjs"));
+                })
+             .text;
+       }},
+      {"a worker entry that throws",
+       [] {
+         return Capture([] {
+                  return loader::RunEsModuleEntry(
+                      g_rt->context.Get(g_rt->isolate),
+                      Spec("/reqterm-throw.mjs"));
+                })
+             .text;
+       }},
+  };
+  for (const auto& [name, call] : terminating) {
+    WithRuntime([&] {
+      ExpectEq(std::string("termination requested by the body: ") + name,
+               call(), "Terminated");
+    });
+  }
+  WithRuntime([] {
+    Instantiated("/counted.mjs");
+    Run("globalThis.countedRuns = 0");
+    g_rt->loop->RequestTermination();
+    ExpectEq("a registered root on a terminating isolate",
+             Load("/counted.mjs", Strict()), "Terminated");
+    g_rt->isolate->CancelTerminateExecution();
+    ExpectEq("is not evaluated", Run("countedRuns"), "0");
+  });
+
+  // Eviction drops the instance the call saw, not whatever holds the key.
+  WithRuntime([] {
+    Run("import('./swap.mjs').catch(() => {})");
+    Pump(20);
+    Run("__v8task(() => { __evict('/swap.mjs'); const old = swapReject;"
+        " import('./swap.mjs').catch(() => {});"
+        " __v8task(() => old(new Error('old instance'))); })");
+    ExpectPrefix(
+        "a rejection of a replaced instance", Load("/swap.mjs", Pumping(2)),
+        "JsError Module evaluation promise rejected: " + Key("/swap.mjs") +
+            " — old instance");
+    ExpectEq("ran twice", Run("swapRuns"), "2");
+    Check(Registered("/swap.mjs"), "leaves the new instance registered");
+  });
+
+  // A require of a module still evaluating reads no binding.
+  WithRuntime([] {
+    ExpectEq("require under kAsync of a pending default export",
+             Require("/tdz-default.mjs", Options{Policy::kAsync}), "ok");
+    ExpectEq("gives the namespace",
+             Run("Object.prototype.toString.call(__last)"), "[object Module]");
+    ExpectEq("require past a kReturnPending deadline",
+             Require("/tdz-default.mjs", Pumping(0.05, false)), "ok");
+    Run("tdzRelease()");
+    Pump(20);
+    ExpectEq("once settled, the facade",
+             Require("/tdz-default.mjs", Pumping(1)), "ok");
+    ExpectEq("with __esModule", Run("[__last.__esModule, __last.default]"),
+             "true,7");
+  });
+
+  // A rejection the core throws is never reported as unhandled first.
+  WithRuntime([] {
+    g_noHandlerEvents = 0;
+    (void)Evaluate("/tla-timer-reject.mjs", Pumping(5, true, true));
+    Check(g_noHandlerEvents == 0, "a pumped late rejection",
+          std::to_string(g_noHandlerEvents) + " no-handler events");
+    g_noHandlerEvents = 0;
+    (void)Boot("/main-late-reject.mjs", StrictBoot());
+    Check(g_noHandlerEvents == 0, "a boot late rejection",
+          std::to_string(g_noHandlerEvents) + " no-handler events");
+  });
+
+  // One deadline across the walk and the settle: the fetch takes 150 ms and
+  // the top-level await 250 ms.
+  WithRuntime([] {
+    ExpectPrefix("a pumping load's walk and settle share its deadline",
+                 Load("http://h.test/slow-tla.mjs", Pumping(0.3, true, true)),
+                 "JsError Top-level await timed out for ES module "
+                 "http://h.test/slow-tla.mjs");
+  });
+  WithRuntime([] {
+    ExpectPrefix("a boot's walk and hold share its deadline",
+                 Boot("http://h.test/slow-tla.mjs", StrictBoot(0.3)),
+                 "JsError The main entry module 'http://h.test/slow-tla.mjs' "
+                 "never settled within 0.3s");
+  });
+  WithRuntime([] {
+    ExpectEq("and settle inside it",
+             Boot("http://h.test/slow-tla.mjs", StrictBoot(2)), "settled");
+  });
+
+  // A pumping load of a module below another graph's root.
+  WithRuntime([] {
+    Run("import('./dep-top.mjs').then(ns => globalThis.top = ns)");
+    Pump(20);
+    Run("__v8task(() => depRelease('D'))");
+    ExpectEq("a synchronous module above a pending top-level await",
+             Load("/dep-mid.mjs", Pumping(2)), "ok");
+    ExpectEq("its value", Run("__last.m"), "D!");
+  });
+  WithRuntime([] {
+    Run("import('./dep-top.mjs').then(ns => globalThis.top = ns)");
+    Pump(20);
+    Run("__v8task(() => depRelease('D'))");
+    ExpectEq("the pending module itself", Load("/dep-tla.mjs", Pumping(2)),
+             "ok");
+    ExpectEq("its value", Run("__last.d"), "D");
+    Pump(20);
+    ExpectEq("the graph above settles", Run("top.t"), "D!");
+  });
+
+  WithRuntime([] {
+    ExpectEq("a strict require cycle",
+             Load("/strict-cycle-a.mjs", Strict(), true), "ok");
+    ExpectEq("throws ERR_REQUIRE_CYCLE_MODULE", Run("strictCycle"),
+             "ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module " +
+                 Key("/strict-cycle-a.mjs") + " in a cycle.");
+  });
+}
+
+void BootEdgeCases() {
+  {
+    std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
+    g_rt = rt.get();
+    {
+      v8::Locker locker(rt->isolate);
+      v8::Isolate::Scope isolateScope(rt->isolate);
+      InstallNatives();
+    }
+    std::string text;
+    std::thread other([&] {
+      v8::Locker locker(rt->isolate);
+      v8::Isolate::Scope isolateScope(rt->isolate);
+      v8::HandleScope handleScope(rt->isolate);
+      v8::Context::Scope contextScope(rt->context.Get(rt->isolate));
+      text = Boot("/main-timer.mjs", StrictBoot(5));
+    });
+    other.join();
+    ExpectEq("a boot off the home thread", text,
+             "JsError The main entry module '" + Key("/main-timer.mjs") +
+                 "' is still evaluating, and a boot off the event loop's home "
+                 "thread cannot wait for it | Error: The main entry module '" +
+                 Key("/main-timer.mjs") +
+                 "' is still evaluating, and a boot off the event loop's home "
+                 "thread cannot wait for it");
+    g_rt = nullptr;
+    v8host::DestroyRuntime(std::move(rt));
+  }
+
+  WithRuntime([] {
+    loader::Quiesce(g_rt->isolate);
+    const std::string closing =
+        "JsError The module loader is shutting down | Error: The module "
+        "loader is shutting down";
+    ExpectEq("HoldBoot after Quiesce", Hold(StrictBoot()), closing);
+    ExpectEq("RunMainEntry after Quiesce", Boot("/main-sync.mjs", StrictBoot()),
+             closing);
+  });
+
+  WithRuntime([] {
+    ExpectEq("termination with the entry pending",
+             Boot("/main-term-pending.mjs", StrictBoot()), "Terminated");
+    Check(!Registered("/main-term-pending.mjs"), "evicts the entry");
+  });
+
+  WithRuntime([] {
+    ExpectEq("an http main entry",
+             Boot("http://h.test/plain.mjs", StrictBoot()), "settled");
+    ExpectPrefix("an http main entry that is missing",
+                 Boot("http://h.test/missing.mjs", StrictBoot()),
+                 "JsError Cannot load ES module http://h.test/missing.mjs");
+  });
+
+  const std::string closing =
+      "JsError The module loader is shutting down | Error: The module loader "
+      "is shutting down";
+  WithRuntime([&] {
+    const auto start = Clock::now();
+    ExpectEq("Quiesce inside the boot hold, entry pending",
+             Boot("/main-quiesce.mjs", StrictBoot(2)), closing);
+    Check(MsSince(start) < 1000, "ends the hold", Ms(MsSince(start)));
+  });
+  WithRuntime([] {
+    const auto start = Clock::now();
+    ExpectEq("Quiesce inside the boot hold, a walk running",
+             Boot("/main-quiesce-walk.mjs", StrictBoot(2)), "settled");
+    Check(MsSince(start) < 1000, "ends the hold", Ms(MsSince(start)));
+  });
+  WithRuntime([&] {
+    const auto start = Clock::now();
+    ExpectEq("Quiesce inside a pumping load",
+             Load("/tla-quiesce.mjs", Pumping(2)), closing);
+    Check(MsSince(start) < 1000, "ends the wait", Ms(MsSince(start)));
   });
 }
 
@@ -1167,6 +1522,8 @@ void RunMode(const Mode& mode) {
   EvaluateCases();
   LoadCases();
   BootCases();
+  OwnershipCases();
+  BootEdgeCases();
 }
 
 }  // namespace

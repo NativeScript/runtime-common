@@ -23,23 +23,33 @@ namespace nativescript::common::loader {
 // further up the stack (a cycle) is not evaluated again: empty, and its
 // namespace holds what has run so far.
 //
-// `key` is the module's registry key: a failed evaluation evicts it, as does
-// a termination or a kThrow deadline while the promise is still pending.
+// `key` is the module's registry key. Only an evaluation this call started
+// is evicted, and only while `key` still maps to `module`: on a failed
+// Evaluate(), and on a termination or a kThrow deadline with the promise
+// still pending. An evaluation started elsewhere (an import()) is waited for
+// and left registered. Under kThrow the promise is marked handled before
+// pumping; under kReturnPending it is not, since the caller gets it back.
+// Under kSyncPumping, options.deadlineSeconds bounds the wait, and
+// loader::Quiesce ends it.
 // Throws:
 // - JsError "require() cannot load ES module '<key>': the module graph
 //   contains top-level await. ..." under kSyncStrict, before evaluating, so
 //   the graph stays loadable through import();
 // - JsError "createPumpingRequire cannot settle module graph '<key>' from
-//   inside a microtask ..." under kSyncPumping from a microtask, also before
-//   evaluating;
+//   inside a microtask ..." under kSyncPumping from a microtask, for a graph
+//   with top-level await that is not evaluated yet (before evaluating) or
+//   whose evaluation is still pending; a settled one is returned as usual;
 // - JsError::FromValue(reason, "Module evaluation promise rejected: <key> —
 //   <reason's message>") on a rejection, after marking the promise handled:
 //   the throw is the one report of the failure;
 // - JsError "Top-level await timed out for ES module <key>" under kThrow;
+// - JsError "The module loader is shutting down" when loader::Quiesce ends
+//   the wait;
 // - JsError "Cannot evaluate module <key>: ..." when Evaluate() fails without
 //   a termination;
-// - Terminated when the isolate is terminating, which outranks an evaluation
-//   that settled.
+// - Terminated when the isolate is terminating, checked before and after
+//   Evaluate() under every policy, so it outranks an evaluation that settled
+//   or rejected.
 v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
     v8::Local<v8::Context> context, v8::Local<v8::Module> module,
     const std::string& key, const ModuleEvaluationOptions& options);
@@ -54,7 +64,9 @@ v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
 // and an evaluated one whose top-level await is still running is waited for
 // under kSyncPumping (refused under kSyncStrict, returned under kAsync).
 // Under kAsync, or past a kReturnPending deadline, the namespace may belong
-// to a module that has not finished evaluating.
+// to a module that has not finished evaluating. Under kSyncPumping,
+// options.deadlineSeconds covers an http(s) graph walk and the settle
+// together.
 //
 // Throws, besides what EvaluateModuleGraph throws:
 // - JsError "The module loader is shutting down" after loader::Quiesce;
@@ -77,9 +89,10 @@ v8::Local<v8::Object> LoadEsModule(v8::Local<v8::Context> context,
 // the module's own `module.exports` export when it has one; otherwise the
 // namespace, when it has no default export or exports `__esModule`;
 // otherwise the namespace of a facade that adds `__esModule: true`
-// (GetOrCreateRequireFacade). Loads as LoadEsModule does and throws what it
-// throws, plus JsError when an export cannot be read or the facade cannot be
-// built.
+// (GetOrCreateRequireFacade). A module still evaluating (kAsync, or past a
+// kReturnPending deadline) returns its namespace unshaped, since its exports
+// cannot be read yet. Loads as LoadEsModule does and throws what it throws,
+// plus JsError when an export cannot be read or the facade cannot be built.
 v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context> context,
                                      const std::string& path,
                                      const ModuleEvaluationOptions& options);

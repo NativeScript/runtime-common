@@ -46,10 +46,12 @@ std::string Seconds(double seconds) {
   return text;
 }
 
-// `entry` may be empty (HoldBoot); `key` is its registry key.
+// `entry` may be empty (HoldBoot); `module` and `key` are its module and
+// registry key.
 BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                v8::Local<v8::Promise> entry, const std::string& key,
-                const BootOptions& options) {
+                v8::Local<v8::Module> module, v8::Local<v8::Promise> entry,
+                const std::string& key, const BootOptions& options,
+                const Deadline& deadline) {
   const auto state = [&entry] {
     return entry.IsEmpty() ? v8::Promise::kFulfilled : entry->State();
   };
@@ -58,23 +60,29 @@ BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
   };
   bool handedOff = false;
   const auto done = [&] {
-    if (state() == v8::Promise::kRejected || settled()) {
+    if (state() == v8::Promise::kRejected || settled() || IsClosing(isolate)) {
       return true;
     }
     handedOff = options.handOff != nullptr && options.handOff();
     return handedOff;
   };
+  if (!entry.IsEmpty()) {
+    // A rejection becomes this call's throw, and a hand-off's caller attaches
+    // its own handler. Marked before pumping: a runtime's rejection tracker
+    // drains inside the pump's slices.
+    entry->MarkAsHandled();
+  }
 
   const std::shared_ptr<Loop> loop = EvaluationLoop(isolate);
-  PumpResult pumped;
+  const bool pumps = loop != nullptr && loop->IsOnHomeThread();
   bool terminated = false;
   {
     v8::TryCatch tryCatch(isolate);
-    if (loop != nullptr && loop->IsOnHomeThread()) {
-      pumped = loop->PumpUntil(DeadlineAfterSeconds(options.deadlineSeconds),
-                               done, PumpMode::kPlatformWork);
+    PumpResult pumped = PumpResult::kSettled;
+    if (pumps) {
+      pumped = loop->PumpUntil(deadline, done, PumpMode::kPlatformWork);
     } else {
-      pumped = done() ? PumpResult::kSettled : PumpResult::kDeadline;
+      (void)done();
     }
     terminated = pumped == PumpResult::kTerminated ||
                  tryCatch.HasTerminated() || IsTerminating(isolate, loop.get());
@@ -82,13 +90,13 @@ BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
 
   if (terminated) {
     if (state() == v8::Promise::kPending) {
-      RemoveModuleFromRegistry(isolate, key);
+      EvictInstance(isolate, key, module);
     }
     NS_TRACE(TraceCategory::kEsm, "[boot][terminated] %s", key.c_str());
     throw Terminated();
   }
   if (state() == v8::Promise::kRejected) {
-    ThrowEvaluationRejection(isolate, context, entry, key);
+    ThrowEvaluationRejection(isolate, context, module, entry, key);
   }
   if (settled()) {
     NS_TRACE(TraceCategory::kEsm, "[boot][settled] %s", key.c_str());
@@ -104,8 +112,16 @@ BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
     return result;
   }
   if (state() == v8::Promise::kPending) {
+    if (IsClosing(isolate)) {
+      throw JsError("The module loader is shutting down");
+    }
+    if (!pumps) {
+      throw JsError("The main entry module '" + key +
+                    "' is still evaluating, and a boot off the event loop's "
+                    "home thread cannot wait for it");
+    }
     NS_TRACE(TraceCategory::kEsm, "[boot][timeout] %s", key.c_str());
-    RemoveModuleFromRegistry(isolate, key);
+    EvictInstance(isolate, key, module);
     throw JsError("The main entry module '" + key + "' never settled within " +
                   Seconds(options.deadlineSeconds) + "s");
   }
@@ -122,24 +138,31 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
                         const BootOptions& options) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   BootScope scope(isolate);
+  const Deadline deadline = DeadlineAfterSeconds(options.deadlineSeconds);
   ModuleEvaluationOptions evaluation;
   evaluation.policy = ModuleEvaluationPolicy::kAsync;
-  const LoadedModule loaded = LoadModuleGraph(context, pathOrUrl, evaluation);
+  const LoadedModule loaded =
+      LoadModuleGraph(context, pathOrUrl, evaluation, deadline);
   // Empty when nothing is left to settle.
   v8::Local<v8::Promise> promise;
   (void)loaded.promise.ToLocal(&promise);
-  return Hold(isolate, context, promise, loaded.key, options);
+  return Hold(isolate, context, loaded.module, promise, loaded.key, options,
+              deadline);
 }
 
 BootOutcome HoldBoot(v8::Local<v8::Context> context,
                      const BootOptions& options) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   BootScope scope(isolate);
-  return Hold(isolate, context, v8::Local<v8::Promise>(), "", options).outcome;
+  return Hold(isolate, context, v8::Local<v8::Module>(),
+              v8::Local<v8::Promise>(), "", options,
+              DeadlineAfterSeconds(options.deadlineSeconds))
+      .outcome;
 }
 
 v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
                                              const std::string& pathOrUrl) {
+  const Deadline deadline = DeadlineAfterSeconds(kModuleSettleSeconds);
   ModuleEvaluationOptions options;
   if (!platform::NormalizeHttpModuleUrl(pathOrUrl).empty()) {
     // The dev client needs an http entry's failure synchronously.
@@ -147,10 +170,11 @@ v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
     options.deadlineSeconds = kModuleSettleSeconds;
     options.timeoutBehavior = ModuleEvaluationOptions::TimeoutBehavior::kThrow;
     options.pumpPlatformWork = true;
-    return LoadModuleGraph(context, pathOrUrl, options).promise;
+    return LoadModuleGraph(context, pathOrUrl, options, deadline).promise;
   }
   options.policy = ModuleEvaluationPolicy::kAsync;
-  const LoadedModule loaded = LoadModuleGraph(context, pathOrUrl, options);
+  const LoadedModule loaded =
+      LoadModuleGraph(context, pathOrUrl, options, deadline);
   v8::Local<v8::Promise> promise;
   if (!loaded.promise.ToLocal(&promise)) {
     return v8::MaybeLocal<v8::Promise>();
@@ -159,8 +183,8 @@ v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
     case v8::Promise::kFulfilled:
       return v8::MaybeLocal<v8::Promise>();
     case v8::Promise::kRejected:
-      ThrowEvaluationRejection(v8::Isolate::GetCurrent(), context, promise,
-                               loaded.key);
+      ThrowEvaluationRejection(v8::Isolate::GetCurrent(), context,
+                               loaded.module, promise, loaded.key);
     case v8::Promise::kPending:
       break;
   }
