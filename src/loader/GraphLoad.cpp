@@ -1058,8 +1058,8 @@ ModuleResolution ResolutionForRoot(v8::Isolate* isolate,
     return resolution;
   }
   if (!root.key.empty()) {
-    // A FromResolution root: the resolver has just found the file, and a
-    // second Stat is a measurable share of a cached import().
+    // A FromResolution root: the resolver has just found the file, so a
+    // second Stat would only repeat it.
     resolution.kind = ModuleResolution::Kind::kFile;
     resolution.specifier = root.path;
     resolution.key = std::move(root.key);

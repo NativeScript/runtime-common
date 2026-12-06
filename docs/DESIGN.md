@@ -348,7 +348,9 @@ Built: the code cache, in `nativescript::common::loader`.
   consumes the cache (B5). A missing file throws `JsError`
   "Cannot find module", an unreadable one "Cannot read module". A compile
   error returns empty with the exception pending. The caller passes the
-  script origin (A10) and the classic wrapper (A7) as parameters.
+  script origin (A10) and, for a classic script, the wrapper (A7) as
+  parameters. 6.6 added `CompileFileModule`, which picks how `import`
+  takes a file (Q13).
 
 The pool-thread consumer of #622 (step 6) uses the same calls:
 `CodeCacheEntryFor` and `HasFreshCodeCache` at dispatch, then `ReadFile`,
@@ -2365,8 +2367,9 @@ These are cheap and catch most port-style regressions without a device.
        importMap must be an object or a JSON string" instead of a parse
        error.
      - Debug builds gain `httpFetchDiagnostics` and `streamedCompileStats`
-       once `ns-module.js` forwards them. `remoteUrlMatchesAllowlist`
-       reads lone surrogates as U+FFFD (`ToExactUtf8`).
+       once `ns-module.js` forwards them. A `remoteUrlMatchesAllowlist`
+       entry holding a lone surrogate is dropped, as the app config's
+       array drops one (`ToExactUtf8`); iOS read it through `NSString`.
      - A C++ exception in a binding member is a JS exception, not a crash.
      - The facade after `loader::Quiesce` throws "The module loader is
        shutting down", and a facade that cannot be built throws the core's
@@ -2426,7 +2429,14 @@ These are cheap and catch most port-style regressions without a device.
      - Implement `platform::RequireFileForImport` with `LoadImpl` and the
        require cache, converting `NativeScriptException` to a pending
        exception. A module still loading gives its exports so far;
-       `bundle.js` gives `{}`.
+       `bundle.js` gives `{}`. The path is canonical and names an existing
+       file, so skip `ResolvePath`. It can end in anything but `.mjs` and
+       `.json`: `LoadImpl` throws "Unsupported file extension: <ext>" for
+       anything but `.js`, `.mjs` and `.json` (an extensionless path
+       included), so load such a file as a CommonJS script
+       (`LoadModule`'s classic path, with the CommonJS wrapper) under its
+       path in the require cache. `require('./x.cjs')` itself still
+       throws until step 8.
      - Delete `platform::FileModuleSourceWrap` (`ModuleInternal.mm`'s
        definition). `LoadClassicScript` takes its wrap from a private
        helper, today's `ModuleSourceWrap` body: no wrap for `bundle.js` or
@@ -2454,7 +2464,15 @@ These are cheap and catch most port-style regressions without a device.
        turns `JsError` and `Terminated` into its own exceptions.
      - Implement `platform::RequireFileForImport` (the `require()` cache,
        a pending exception on failure) and
-       `platform::InstallCreateRequireBinding`.
+       `platform::InstallCreateRequireBinding`. As on iOS, the path is
+       canonical and can end in anything but `.mjs` and `.json`: neither
+       `Module.java`'s resolution (it appends `.js` or `.mjs` to an
+       unknown extension) nor `LoadImpl` (it throws "Unsupported file
+       extension: <ext>" for anything but `.js`, `.mjs`, `.json` and
+       `.so`) takes it, so load the file by path as a CommonJS script
+       (`LoadScript`). A `.so` path: `LoadModule`'s addon path gives the
+       addon's exports, as `require()` does; refusing it instead is the
+       alternative.
      - Delete `platform::FileModuleSourceWrap` (`RuntimeCommonPlatform.cpp`).
      - `ModuleInternal::CompileFileEsModule`: as on iOS.
      - `InitLoaderConfig` skips its override under `appSchemeOrigins`.
@@ -2463,8 +2481,11 @@ These are cheap and catch most port-style regressions without a device.
      local `.js` file with `import` (the shared tests reach
      `sibling-cjs.js` only through `createRequire`; iOS's
      `/nonexistent-module-404.js` row only checks that it rejects),
-     and none checks the facade's texts. Neither tree imports a `.cjs`
-     file or another extension. Android's
+     and none checks the facade's texts. No `import` in either tree (the
+     shared tests included) names a local file other than `.mjs`, `.js`
+     or `.json`. The shared `Import/ImportCommonJS` test has
+     `import file from './file'`, but inside a `.js` file that `require()`
+     loads, which this unit does not change (it is `xit` on iOS). Android's
      `testEsmHttpLoader.js` already expects "importMap must be an object
      or a JSON string"; iOS has no such row.
    - **Cached `import()` trims.** Android's 6.4/6.5 adoption measured a
