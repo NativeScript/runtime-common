@@ -315,9 +315,15 @@ Built: the code cache, in `nativescript::common::loader`.
     it. A relative key keeps names stable when the iOS bundle path changes on
     an app update.
   - **File:** a header (magic `NSCC`, format version, kind, key, source size,
-    freshness token, payload length), then V8's cached data. The header must
-    match exactly, so a hash collision reads as a miss. V8 validates its own
-    version and flags.
+    freshness token, payload length, module format), then V8's cached data.
+    The header must match exactly, so a hash collision reads as a miss. V8
+    validates its own version and flags. Format version 2 (6.6) added the
+    module format, which records how `import` takes a `.js` file (Q13): an ES
+    module file carries `kEsModule` and its payload; a CommonJS marker
+    carries `kCommonJs` and no payload. A classic script's file carries
+    `kNone`. `FreshModuleFormat` reads it from the header alone;
+    `LoadCodeCache` never returns a marker. Version 1 files read as stale,
+    so each app recompiles once after the update.
   - **`CodeCacheEntryFor(path, kind, stat)`** names the file and records the
     `Stat` it was decided on. It returns nullopt when caching is off:
     `codeCacheEnabled` false, no `codeCacheDir`, or no freshness token. It
@@ -763,15 +769,18 @@ core spells them separately:
   inspectors' `loadNetworkResource`.
 
 **Rollout.** Each platform keeps today's behaviour by default and offers an
-opt-in app config flag (proposed name `appSchemeOrigins: true`) that removes
-its override:
+opt-in app config flag, `appSchemeOrigins: true` (named and wired in 6.6),
+that removes its override:
 - iOS: `appRootOrigin = "file:///app"`, `import.meta` = the origin, and the
   `/app/` resolver alias stays.
 - Android: `appRootOrigin = "file://" + appRoot`, `import.meta` = the origin.
 
 The flag switches to the whole model above: origins and `import.meta`
-together. Once plugins and tools that parse stack traces handle `app:///`,
-the default flips (or the override is kept), decided then.
+together. The `LoaderConfig` defaults are that model, so the core has no code
+for the flag: a runtime that reads it set skips its `appRootOrigin` and
+`legacyOrigins` override. The virtual roots stay either way (Q10). Once
+plugins and tools that parse stack traces handle `app:///`, the default flips
+(or the override is kept), decided then.
 
 ### B. Code cache
 
@@ -991,6 +1000,13 @@ These are cheap and catch most port-style regressions without a device.
    deleted on purpose. The third goes there too if Q13 is still open when 6.4
    lands.
 
+   As built: 6.4 retired the third into `platform::FileModuleSourceWrap`,
+   which 6.6 narrowed to extensions other than `.mjs`, `.js` and `.json`.
+   6.6 never added the second: the core evaluates the facade itself, so the
+   facade needs no up-call. Q13 added `platform::RequireFileForImport`. The
+   three left (`InstallCreateRequireBinding`, `RequireFileForImport`,
+   `FileModuleSourceWrap`) all go with step 8's CommonJS core.
+
    `LoadESModule` is not an up-call. The callbacks never call it. It is
    `ModuleInternal`'s driver of the walk (`SyncModuleLoadScope`,
    `RunModuleGraphLoadPumped`, `LoadHttpModuleForUrl`,
@@ -1132,7 +1148,7 @@ These are cheap and catch most port-style regressions without a device.
    - Platform: none new. Q15 settles the external memory charge.
    - Transitional: if Q13 is still open, `CompileFileEsModule`'s `SourceWrap`
      for a `.js` reached through `import` comes from a `Transitional.h`
-     up-call.
+     up-call (it was; 6.6 settled Q13).
    - Runtimes delete:
      - `StreamCompilePool`, `StreamFeed` and `BodySourceStream`;
      - `FileModuleJob` and its functions;
@@ -1185,6 +1201,8 @@ These are cheap and catch most port-style regressions without a device.
      - A8;
      - wiring the `appSchemeOrigins` app-config flag on both platforms;
      - Q11, Q16 and Q17.
+
+   Built (see "Built: 6.6" below), with Q13.
 
    **Liveness and config snapshot.** Decided 2026-12-05: both are accepted
    as written here. The core needs them before it posts work that outlives a
@@ -1306,7 +1324,7 @@ These are cheap and catch most port-style regressions without a device.
    - **Q11. `import.meta.filename`.** Neither runtime sets it today.
      Decided: set it only under the opt-in, as A10 lists (6.6). In legacy
      mode, iOS's `dirname` is not a real path, so a `filename` there would
-     not be one either.
+     not be one either. Done in 6.6.
    - **Q12. Ada in the core.** Decided: keep ada behind `platform::ParseUrl`
      for step 6, and move it into the core with the URL follow-on. Both
      runtimes link their own ada today (iOS hides its symbols, #589). The
@@ -1316,6 +1334,14 @@ These are cheap and catch most port-style regressions without a device.
      4). iOS wraps it in the CommonJS wrapper; Android compiles it as is.
      Still settled in 6.4, with the require(esm) interop rules.
      `CompileFileEsModule` keeps `SourceWrap` until then.
+
+     Decided 2026-12-06: Node's detection (`shouldRetryAsESM`,
+     `containsModuleSyntax`). A `.js` file is an ES module when it has
+     module syntax, and otherwise CommonJS: a synthetic module whose
+     `default` is `module.exports`, loaded by the runtime's `require()`.
+     Named exports wait for a CommonJS lexer (merve, as in Node);
+     `default` only until then. Built in 6.6, with the format recorded in
+     the code cache file so the hot path parses once; see "Built: 6.6".
    - **Q14. When the off-thread consume did not run** (carried over from
      step 4). Android loads the cache synchronously; iOS compiles without
      it. Decided: Android, since a consume is cheaper than a compile, once a
@@ -1353,10 +1379,19 @@ These are cheap and catch most port-style regressions without a device.
      both, after a check against #507's backoff (§4.8), in 6.4.
    - **Q16. `createRequire`'s JS signature.** The headers disagree:
      `(baseDir, pumping)` vs `(path)`. Decided: reconcile in 6.6.
+
+     Done in 6.6. The native binding is the same on both platforms,
+     `createRequire(baseDir, pumping, deadlineSeconds, throwOnTimeout,
+     pumpRunLoop)`, and so are both `ns-module.js` halves, which validate
+     the arguments first. The `(path)` header was stale. The one difference
+     is in native code JS cannot reach through `ns-module.js`: iOS throws on
+     a bad deadline, Android ignores it.
    - **Q17. Android-only `ns:module` debug calls.** These are
      `httpFetchDiagnostics`, `streamedCompileStats` and
      `forcePlatformHttpTransport`. Decided: the first two become core and
-     debug-only, and the third stays a platform row (6.6).
+     debug-only, and the third stays a platform row (6.6). Done in 6.6:
+     Android adds `forcePlatformHttpTransport` to the binding after the
+     core fills it.
    - **Q18. Virtual roots in key canonicalization.** Both runtimes key
      `file:///app/x.mjs` as `/app/x.mjs` today. That matches no module, so
      `invalidateModules` with an app file's legacy `import.meta.url`
@@ -1718,7 +1753,8 @@ These are cheap and catch most port-style regressions without a device.
      becomes a file job, and the inline compile takes its wrap from the
      `platform::FileModuleSourceWrap(path)` up-call
      (`ns/loader/Transitional.h`). iOS returns its CommonJS wrapper there,
-     and Android returns none.
+     and Android returns none. (Settled in 6.6: `CompileFileModule` detects
+     the format, and the up-call is left for other extensions.)
    - **JSON modules** reached by an http(s) edge or `LoadHttpModuleForUrl`
      compile through the `platform::CompileJsonModule` up-call until 6.5.
      The runtimes' versions instantiate with `ResolveModuleCallback`, which
@@ -1790,7 +1826,7 @@ These are cheap and catch most port-style regressions without a device.
      fall away (marked "until 6.5").
      - Platform functions to implement:
        - `platform::FileModuleSourceWrap` (iOS: today's `ModuleSourceWrap`;
-         Android: `{}`).
+         Android: `{}`). 6.6 narrows it; see its adoption list.
        - `platform::CompileJsonModule` (today's `CompileJsonTextAsEsModule`),
          until 6.5, which removes it.
      - Interfaces that change:
@@ -2173,6 +2209,253 @@ These are cheap and catch most port-style regressions without a device.
          import in either test tree passes attributes (`with` or `assert`,
          static or in `import()`'s options), checked at iOS `d888aad5`
          with the shared tests at `2cb9c23` and Android `a12106397`.
+
+   **Built: 6.6.**
+   - **Core API:**
+     - `ns/loader/ModuleImport.h`: `InitializeImportMetaObject`, on
+       `ImportMetaFor`, and `InstallHostCallbacks(isolate)`, which installs
+       it with `ImportModuleDynamicallyCallback`. `ResolveModuleCallback`
+       is not an isolate callback and is still passed to every
+       `InstantiateModule`.
+     - `ns/loader/RequireEsm.h`: `GetOrCreateRequireFacade(context, target,
+       label)`, Node's facade source (re-exports and `__esModule = true`),
+       returned instantiated and evaluated, one per target. It throws
+       `JsError` or `Terminated`; the runtime's `require()` catches them.
+     - `ns/loader/NsModuleBinding.h`: `BuildNsModuleBinding(context,
+       binding, diagnostics)`. `configureLoader`, `invalidateModules`,
+       `getLoadedModuleUrls`, `setHttpCacheEnabled`, `clearHttpCache`, then
+       `createRequire` from the platform. With `diagnostics`:
+       `canonicalizeHttpUrlKey`, `remoteUrlMatchesAllowlist`,
+       `httpFetchDiagnostics` and `streamedCompileStats`. Every member runs
+       inside Android's barrier: `JsError`, `Terminated`, any
+       `std::exception` ("C++ exception: <what>") and anything else become
+       a JS exception. `diagnostics` is a parameter, not
+       `LoaderConfig::isDebug`, which must never change what JS observes.
+     - `ns/loader/FileCompile.h`: `CompileFileModule(isolate, context, path,
+       origin)`, the file module `import` loads, by extension (Q13 below).
+       The walk and both import callbacks call it.
+     - The code cache's module format (§4.3).
+   - **Platform** (`ns/loader/Transitional.h`, all deleted by step 8):
+     - `InstallCreateRequireBinding(context, binding)`, as before.
+     - `RequireFileForImport(context, path)`, new: `module.exports` of a
+       CommonJS file through the runtime's `require()` and its cache. Empty
+       with an exception pending on failure; never throws C++.
+     - `FileModuleSourceWrap(path)`, narrowed to extensions other than
+       `.mjs`, `.js` and `.json`.
+   - **Departures from the plan:**
+     - No `EvaluateModuleGraph(…, kSyncStrict)` up-call. The facade only
+       re-exports an evaluated target, so the core evaluates it: a rejected
+       evaluation is marked handled and its value thrown; a pending one
+       (impossible without top-level await in the facade) throws "The
+       require() facade for <label> did not evaluate synchronously". After
+       `loader::Quiesce` it throws "The module loader is shutting down".
+     - `RequireFileForImport` is a new up-call, for Q13.
+     - A synthetic module other than JSON that throws while it evaluates
+       (the CommonJS leaf) rejects `import()` with the thrown value, as an
+       ES module does, not with "Evaluation failed …".
+   - **Settles:**
+     - A8: one `import.meta` callback, on `ImportMetaFor`, which both
+       runtimes already called.
+     - Q11: `filename` under the opt-in only, from `ImportMetaFor`.
+     - Q13: below.
+     - Q16 and Q17: in their entries above.
+     - `appSchemeOrigins`: see "Rollout" in §7 A. The core has nothing to
+       wire; each runtime skips its override when the flag is set (adoption
+       below).
+   - **Q13, as built.** `CompileFileModule` on a `.js` file:
+     1. It `Stat`s the file. A format remembered for that `Stat` (size and
+        freshness token) skips detection: first the isolate's memo
+        (`ModuleLoaderState::detectedFormats`), then the code cache
+        header (`FreshModuleFormat`).
+     2. Otherwise it reads the file and compiles it with
+        `ScriptCompiler::CompileFunction` and the CommonJS parameters
+        (`exports`, `require`, `module`, `__filename`, `__dirname`). Success
+        means CommonJS. A failure is ES module syntax when V8's message is
+        one of Node's three ESM-only messages ("Cannot use import statement
+        outside a module", "Unexpected token 'export'", "Cannot use
+        'import.meta' outside a module"). When it is one of Node's
+        maybe-ESM messages (the five "Identifier '<cjs name>' has already
+        been declared", the top-level `await` message, "missing ) after
+        argument list", "SyntaxError: Unexpected"), it compiles as a module, and success
+        means ES module; that module is the one returned. Anything else is
+        CommonJS, so the syntax error surfaces when `require()` compiles
+        it.
+     3. An ES module compiles with its code cache as `.mjs` does, and
+        queues a cache when there was none. A CommonJS file becomes a
+        synthetic module with two exports, `default` and
+        `'module.exports'` (as in Node 24), both `RequireFileForImport`'s
+        value when it evaluates; the source is not read again. The cache
+        writer gets a CommonJS marker for it.
+
+     So with the code cache on, a `.js` file parses once on every boot but
+     its first: an ES module consumes its cache; a CommonJS file reads a
+     36-byte header and is compiled only by `require()`, which has its own
+     classic cache. With the code cache off, each isolate detects once per
+     file.
+
+     Named exports from CommonJS wait for a lexer. merve
+     (`nodejs/merve`, the lexer Node uses since PR 61456; MIT or
+     Apache-2.0, C++20) would do it. It needs the names stored with the
+     marker (the marker path never reads the source), a CommonJS-resolve
+     up-call for re-exports, a check of `-fno-rtti` and `-Werror` builds,
+     and its size counted. Until then: `default` and `'module.exports'`.
+
+     Detection cost, measured 2026-12-06 with raw V8 calls (not
+     `CompileFileModule`), as for Q14: the 14.9 Mac Catalyst static
+     libraries on an M-series Mac, a fresh isolate per sample, the median
+     of 15, prettier's plugin bundles (the ESM build's only module syntax
+     is a trailing `export{}`, so its CommonJS compile fails at the end).
+     In ms:
+
+     | File, flags | ES module compile | Failed CommonJS compile + module compile | CommonJS detection compile | `require()`'s own compile |
+     | --- | --- | --- | --- | --- |
+     | babel 311 KiB, `--jitless` | 2.35 | 2.01 + 2.25 | 1.90 | 1.87 |
+     | typescript 880 KiB, `--jitless` | 6.34 | 5.16 + 6.05 | 4.25 | 4.10 |
+     | flow 1.06 MiB, `--jitless` | 2.18 | 2.04 + 2.06 | 1.95 | 1.91 |
+     | babel, `--jitless --no-lazy` | 5.68 | 2.45 + 5.55 | 5.88 | 5.68 |
+     | typescript, `--jitless --no-lazy` | 12.09 | 5.87 + 11.66 | 12.31 | 11.74 |
+     | flow, `--jitless --no-lazy` | 4.44 | 2.42 + 4.34 | 4.58 | 4.38 |
+
+     Reading the header on the remembered path costs 0.014 to 0.036 ms.
+     A cold detection about doubles a `.js` file's compile: a failed
+     CommonJS compile before an ES module's, a second compile before
+     `require()`'s. Under `--no-lazy` the CommonJS detection is a full
+     eager compile. Only the first boot with the cache on, and every
+     isolate with it off, pays.
+   - **A webpack `bundle.js` with no module syntax,** reached by
+     `import` (a `require()` of it, the usual entry, is unchanged):
+     - iOS: it was compiled as a strict ES module, unwrapped, beside and
+       apart from `require()`, so it could run a second time. It is now
+       CommonJS: `require()` runs it once, as its unwrapped sloppy classic
+       script (top-level `var`s become globals, `this` is the global
+       object), and `default` is `{}`, as `require('./bundle.js')`
+       returns.
+     - Android: it was a strict ES module, where `module` and `exports`
+       are undefined. It is now the CommonJS file `require()` loads, with
+       the same cache.
+   - **JS-visible changes, iOS:**
+     - A `.js` file reached by `import` with module syntax, top-level
+       `await` or a redeclared CommonJS name was a SyntaxError (it was
+       wrapped in the CommonJS function), and loads as an ES module.
+     - A `.js` file without module syntax compiled as an ES module
+       wrapping a function that never ran: nothing ran, `import()` gave an
+       empty namespace and a default import failed to link. It now runs
+       through `require()` and its cache, exports `default` and
+       `'module.exports'`, and a throw rejects `import()` with the thrown
+       value.
+     - `bundle.js`, above.
+     - `configureLoader` with a function `importMap`, or one whose
+       `toJSON` returns undefined, throws TypeError "configureLoader:
+       importMap must be an object or a JSON string" instead of a parse
+       error.
+     - Debug builds gain `httpFetchDiagnostics` and `streamedCompileStats`
+       once `ns-module.js` forwards them. `remoteUrlMatchesAllowlist`
+       reads lone surrogates as U+FFFD (`ToExactUtf8`).
+     - A C++ exception in a binding member is a JS exception, not a crash.
+     - The facade after `loader::Quiesce` throws "The module loader is
+       shutting down", and a facade that cannot be built throws the core's
+       texts ("Cannot compile/link/evaluate the require() facade for
+       <label>").
+     - Once the isolate's loader state is gone, `import.meta` is left
+       empty instead of getting the app root's strings.
+     - Every cache file is stale once (format version 2).
+   - **JS-visible changes, Android:**
+     - A `.js` file without module syntax was a strict ES module: `module`
+       and `exports` were undefined, a default import failed to link, and
+       it ran apart from `require()`. It now runs through `require()`, as
+       on iOS.
+     - A `.js` file that parses neither way reports the CommonJS compile's
+       SyntaxError, as Node does.
+     - The facade texts and the Quiesce error, as on iOS.
+     - Every cache file is stale once, which also drops `.mcache` files
+       compiled from CommonJS `.js` files as ES modules.
+   - **Verification:**
+     - `tests/CodeCacheTest.cpp` (host): the format field, markers, and
+       corrupt headers (a marker with a payload, an ES module file with no
+       format, an unknown format).
+     - `tests/v8/ModuleImportTest.cpp`, under the default, iOS and Android
+       configurations: `import.meta` strings, with a query and over http;
+       every detection row (ESM-only messages, top-level `await` in three
+       positions, redeclared names, `return`, `await` as an identifier,
+       `import()` in CommonJS, syntax errors, a file that parses neither
+       way, throws, cycles through `require()`, the memo per `Stat`, other
+       extensions); the facade (live bindings, dropped with its target,
+       after Quiesce); every binding member, error and barrier, with and
+       without diagnostics; and a code cache mode that checks the marker
+       and the ES module cache, then reads the marker from a new isolate.
+     - Lanes: host ASan+UBSan (fake and ada), V8-linked ASan, and TSan on
+       `CodeCacheTest`, `ModuleImportTest` and `LoaderHostTest`;
+       syntax-checked against iOS's and NDK 27's headers.
+   - **Adoption, iOS** (on top of 6.5):
+     - Add `CommonJsModule.cpp`, `NsModuleBinding.cpp` and
+       `RequireEsm.cpp` to the RuntimeCommon target in the Xcode project.
+     - `Runtime.mm`: replace the two `Set…Callback` calls with
+       `loader::InstallHostCallbacks(isolate)` and delete the static
+       `InitializeImportMetaObject`.
+     - `ModuleInternalCallbacks.mm`: delete `GetOrCreateRequireFacade` and
+       `BuildNsModuleBinding`. `NsBuiltinModules.cpp` calls
+       `loader::BuildNsModuleBinding(context, binding,
+       RuntimeConfig.IsDebug)`.
+     - `ModuleInternal.mm`'s require(esm) path calls the core's facade and
+       turns `JsError` and `Terminated` into its own exceptions.
+     - Implement `platform::InstallCreateRequireBinding` with
+       `ModuleInternal::InstallCreateRequireBinding`.
+     - Implement `platform::RequireFileForImport` with `LoadImpl` and the
+       require cache, converting `NativeScriptException` to a pending
+       exception. A module still loading gives its exports so far;
+       `bundle.js` gives `{}`.
+     - `LoadClassicScript` takes its wrap from a private helper that keeps
+       the `bundle.js` case; `platform::FileModuleSourceWrap` returns the
+       CommonJS wrapper (it is only asked about other extensions now).
+     - `ModuleInternal::CompileFileEsModule`, used by `LoadESModule`, is
+       for `.mjs` only, or calls `CompileFileModule`: a `.js` entry would
+       otherwise skip detection and overwrite its marker.
+     - `js/ns-module.js` forwards `httpFetchDiagnostics` and
+       `streamedCompileStats`.
+     - `RefreshLoaderConfig` skips its `appRootOrigin` and `legacyOrigins`
+       override when the app config sets `appSchemeOrigins: true`.
+   - **Adoption, Android** (on top of 6.5):
+     - The core's sources come in through `add_subdirectory`; nothing to
+       list.
+     - `Runtime.cpp`: `loader::InstallHostCallbacks(isolate)` replaces the
+       two `Set…Callback` calls. Delete `InitializeImportMetaObject`,
+       `GetOrCreateRequireFacade` and `BuildNsModuleBinding` from
+       `ModuleInternalCallbacks.cpp`.
+     - `NsBuiltinModules.cpp` calls `loader::BuildNsModuleBinding(context,
+       binding, <debuggable>)`, then adds `forcePlatformHttpTransport`
+       inside its own barrier.
+     - `ModuleInternal.cpp`'s require(esm) path calls the core's facade and
+       turns `JsError` and `Terminated` into its own exceptions.
+     - Implement `platform::RequireFileForImport` (the `require()` cache,
+       a pending exception on failure) and
+       `platform::InstallCreateRequireBinding`.
+       `platform::FileModuleSourceWrap` stays `{}`.
+     - `ModuleInternal::CompileFileEsModule`: as on iOS.
+     - `InitLoaderConfig` skips its override under `appSchemeOrigins`.
+   - **Expectations that move:** none found, searching both test trees at
+     iOS `dbc010c5` and Android `9768a8a4c`. No test imports an existing
+     local `.js` file with `import` (the shared tests reach
+     `sibling-cjs.js` only through `createRequire`; iOS's
+     `/nonexistent-module-404.js` row only checks that it rejects),
+     and none checks the facade's texts. Android's
+     `testEsmHttpLoader.js` already expects "importMap must be an object
+     or a JSON string"; iOS has no such row.
+   - **Open:**
+     - With the code cache off (Android's default, debug builds) every
+       boot detects again. The marker could be written whatever the cache
+       switch says.
+     - Named exports (merve), above.
+     - Other extensions (`.cjs` and the rest) still differ: a CommonJS
+       wrap on iOS, none on Android. Node reads `.cjs` as CommonJS. A
+       CommonJS leaf for them would delete `FileModuleSourceWrap`; it is
+       JS-visible.
+     - `invalidateModules` on a CommonJS leaf leaves the `require()` cache
+       alone, so the next `import` gets the old exports.
+     - One `.js` file under two queries is two leaves and one `require()`
+       entry.
+     - The detection compile reports `scriptParsed` or
+       `scriptFailedToParse` to the inspector, as Node's does.
+     - An ES module `.js` never becomes a file job.
 
 
 7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
