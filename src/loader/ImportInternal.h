@@ -3,11 +3,14 @@
 
 #include <v8.h>
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
-// Import state that holds V8 handles: JSON modules waiting to be evaluated.
-// Isolate thread only.
+// Import state that holds V8 handles: the promises of import() calls still
+// loading, and JSON modules waiting to be evaluated. Isolate thread only.
 namespace nativescript::common::loader {
 
 struct ModuleLoaderState;
@@ -18,6 +21,17 @@ struct PendingJsonModule {
 };
 
 struct ImportState {
+  // Keys of http(s) and blob: modules an import() is loading or evaluating.
+  // Another import() of one waits in `waiters` instead of starting again.
+  std::unordered_set<std::string> inFlight;
+  std::unordered_map<std::string,
+                     std::vector<v8::Global<v8::Promise::Resolver>>>
+      waiters;
+  // The promise of each file import() whose graph walk is running, by id:
+  // the walk's completion may be dropped off the isolate's thread, so it
+  // holds only the id.
+  std::unordered_map<uint64_t, v8::Global<v8::Promise::Resolver>> fileImports;
+  uint64_t nextFileImportId = 0;
   // The parsed value of each JSON module not yet evaluated, by the module's
   // identity hash. Its evaluation steps take the entry.
   std::unordered_multimap<int, PendingJsonModule> pendingJson;
@@ -33,6 +47,12 @@ struct ImportState {
 v8::MaybeLocal<v8::Module> CreateJsonModule(
     v8::Isolate* isolate, v8::Local<v8::Context> context, std::string text,
     const std::string& key, const std::string& url, std::string filePath);
+
+// InvalidateModules is about to remove `key`: rejects the import() calls
+// waiting on it, in `context`.
+void RejectInvalidatedImports(v8::Isolate* isolate,
+                              v8::Local<v8::Context> context,
+                              ModuleLoaderState& state, const std::string& key);
 
 // Drops the parsed value of the JSON module registered under `key`, which
 // the registry is about to erase.

@@ -116,9 +116,8 @@ std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate) {
                           : std::vector<std::string>();
 }
 
-void InvalidateModules(
-    v8::Isolate* isolate, const std::vector<std::string>& urls,
-    const std::function<void(const std::string& key)>& beforeRemove) {
+void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                       const std::vector<std::string>& urls) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   if (state == nullptr || urls.empty()) {
     return;
@@ -144,9 +143,7 @@ void InvalidateModules(
     hits += present ? 1 : 0;
     NS_TRACE(TraceCategory::kRegistry, "invalidate %s key=%s",
              present ? "HIT " : "MISS", key.c_str());
-    if (beforeRemove) {
-      beforeRemove(key);
-    }
+    RejectInvalidatedImports(isolate, context, *state, key);
     EraseKey(isolate, *state, key, key);
   }
   NS_TRACE(TraceCategory::kRegistry,

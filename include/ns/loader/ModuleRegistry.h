@@ -4,7 +4,6 @@
 #include <v8.h>
 
 #include <cstddef>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -58,12 +57,11 @@ std::string ModuleFilePathForKey(v8::Isolate* isolate, const std::string& key);
 // Dev tooling only.
 std::vector<std::string> GetLoadedModuleUrls(v8::Isolate* isolate);
 
-// Removes the modules `urls` name, each key once. `beforeRemove` runs for
-// every key, registered or not, just before it is removed: the runtime drops
-// the loading state it still keeps for that key.
-void InvalidateModules(
-    v8::Isolate* isolate, const std::vector<std::string>& urls,
-    const std::function<void(const std::string& key)>& beforeRemove);
+// Removes the modules `urls` name, each key once. An import() still loading
+// one rejects, in `context`, with "Module invalidated during dev reload:
+// <key>".
+void InvalidateModules(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                       const std::vector<std::string>& urls);
 
 // The require(esm) facade cached for `target`; empty when there is none.
 v8::Local<v8::Module> FindRequireFacade(v8::Isolate* isolate,

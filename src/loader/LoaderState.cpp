@@ -56,7 +56,7 @@ void Quiesce(v8::Isolate* isolate) {
   if (state != nullptr && !state->closing) {
     state->closing = true;
     QuiesceGraphLoads(isolate, *state);
-    state->imports.pendingJson.clear();
+    state->imports = ImportState();
   }
 }
 
