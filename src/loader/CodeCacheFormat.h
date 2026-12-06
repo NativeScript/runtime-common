@@ -15,11 +15,12 @@
 //  16  u64 source size
 //  24  u32 freshness token length
 //  28  u32 payload length
-//  32  key, token, payload
+//  32  u32 module format
+//  36  key, token, payload
 namespace nativescript::common::loader {
 
-inline constexpr uint32_t kCodeCacheFormatVersion = 1;
-inline constexpr size_t kCodeCacheFixedHeaderBytes = 32;
+inline constexpr uint32_t kCodeCacheFormatVersion = 2;
+inline constexpr size_t kCodeCacheFixedHeaderBytes = 36;
 
 struct CodeCacheHeader {
   uint32_t version = 0;
@@ -28,6 +29,7 @@ struct CodeCacheHeader {
   uint64_t sourceSize = 0;
   uint32_t tokenLength = 0;
   uint32_t payloadLength = 0;
+  uint32_t format = 0;
 };
 
 // The fixed part followed by the key and the token. Empty when a length does

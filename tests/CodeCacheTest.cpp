@@ -267,6 +267,42 @@ void TestStaleness() {
         "stale: the original still matches");
 }
 
+void TestModuleFormat() {
+  Configure(true, tempRoot + "/format");
+  const CodeCacheEntry esm =
+      EntryFor("/root/app/f.js", CodeCacheKind::kEsModule, Info(5, "t1"));
+  const CodeCacheEntry script =
+      EntryFor("/root/app/f.js", CodeCacheKind::kClassicScript, Info(5, "t1"));
+  Check(esm.format == ModuleFormat::kEsModule &&
+            script.format == ModuleFormat::kNone,
+        "format: the entry's default follows its kind");
+  Check(!FreshModuleFormat(esm), "format: none before a write");
+
+  Check(Write(esm), "format: write an ES module cache");
+  Check(FreshModuleFormat(esm) == ModuleFormat::kEsModule,
+        "format: an ES module cache records kEsModule");
+
+  CodeCacheEntry marker = esm;
+  marker.format = ModuleFormat::kCommonJs;
+  Check(!WriteCodeCache(marker, kPayload.data(), kPayload.size()),
+        "format: a CommonJS marker takes no payload");
+  Check(WriteCodeCache(marker, nullptr, 0), "format: write a CommonJS marker");
+  Check(FreshModuleFormat(esm) == ModuleFormat::kCommonJs,
+        "format: the marker replaced the ES module cache");
+  Check(!HasFreshCodeCache(esm) && !LoadCodeCache(esm),
+        "format: a marker is no ES module cache");
+  Check(HasFreshCodeCache(marker) && !LoadCodeCache(marker),
+        "format: a marker is fresh but has no payload");
+
+  CodeCacheEntry changed = esm;
+  changed.source.freshnessToken = "t2";
+  Check(!FreshModuleFormat(changed), "format: a stale marker records nothing");
+
+  Check(Write(script), "format: write a classic script cache");
+  Check(HasFreshCodeCache(script) && LoadsPayload(script),
+        "format: a classic script cache has no format");
+}
+
 void TestCorruption() {
   Configure(true, tempRoot + "/corrupt");
   const CodeCacheEntry entry =
@@ -319,6 +355,21 @@ void TestCorruption() {
   }
   {
     std::string bytes = valid;
+    PutU32At(bytes, 32, static_cast<uint32_t>(ModuleFormat::kCommonJs));
+    cases.push_back({"corrupt: a CommonJS marker with a payload", bytes});
+  }
+  {
+    std::string bytes = valid;
+    PutU32At(bytes, 32, static_cast<uint32_t>(ModuleFormat::kNone));
+    cases.push_back({"corrupt: an ES module cache with no format", bytes});
+  }
+  {
+    std::string bytes = valid;
+    PutU32At(bytes, 32, 7);
+    cases.push_back({"corrupt: an unknown format", bytes});
+  }
+  {
+    std::string bytes = valid;
     bytes[kCodeCacheFixedHeaderBytes] ^= 1;
     cases.push_back({"corrupt: key bytes", bytes});
   }
@@ -330,7 +381,9 @@ void TestCorruption() {
 
   for (const Case& c : cases) {
     WriteAll(entry.file, c.bytes);
-    Check(!HasFreshCodeCache(entry) && !LoadCodeCache(entry), c.what);
+    Check(!HasFreshCodeCache(entry) && !LoadCodeCache(entry) &&
+              !FreshModuleFormat(entry),
+          c.what);
   }
 
   RemoveTree(entry.file);
@@ -439,6 +492,7 @@ int main() {
   TestEntryFor();
   TestRoundTrip();
   TestStaleness();
+  TestModuleFormat();
   TestCorruption();
   TestFailedWrites();
   TestSourceUnchanged();

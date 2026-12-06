@@ -120,9 +120,11 @@ bool MakeDirectories(const std::string& dir) {
 }
 
 // The open cache file positioned at its payload, or -1 when it is not a cache
-// for exactly `entry`. Every length is checked against the expected values
-// and the file's size before anything is allocated from it.
-int OpenValidated(const CodeCacheEntry& entry, uint32_t& payloadLength) {
+// for exactly `entry`, in `entry.format` unless `anyFormat`. `format` is the
+// one it records. Every length is checked against the expected values and
+// the file's size before anything is allocated from it.
+int OpenValidated(const CodeCacheEntry& entry, bool anyFormat,
+                  uint32_t& payloadLength, ModuleFormat& format) {
   const int fd = open(entry.file.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     return -1;
@@ -138,11 +140,22 @@ int OpenValidated(const CodeCacheEntry& entry, uint32_t& payloadLength) {
                header.keyLength == entry.key.size() &&
                header.tokenLength == entry.source.freshnessToken.size() &&
                header.sourceSize == entry.source.size &&
-               header.payloadLength > 0 && header.payloadLength <= INT_MAX &&
+               header.payloadLength <= INT_MAX &&
                static_cast<uint64_t>(st.st_size) ==
                    kCodeCacheFixedHeaderBytes +
                        static_cast<uint64_t>(header.keyLength) +
                        header.tokenLength + header.payloadLength;
+  if (valid) {
+    const bool marker =
+        header.format == static_cast<uint32_t>(ModuleFormat::kCommonJs);
+    const bool known =
+        entry.kind == CodeCacheKind::kEsModule
+            ? marker || header.format ==
+                            static_cast<uint32_t>(ModuleFormat::kEsModule)
+            : header.format == static_cast<uint32_t>(ModuleFormat::kNone);
+    valid = known && (header.payloadLength == 0) == marker &&
+            (anyFormat || header.format == static_cast<uint32_t>(entry.format));
+  }
   if (valid) {
     std::string tail(entry.key.size() + entry.source.freshnessToken.size(),
                      '\0');
@@ -156,6 +169,7 @@ int OpenValidated(const CodeCacheEntry& entry, uint32_t& payloadLength) {
     return -1;
   }
   payloadLength = header.payloadLength;
+  format = static_cast<ModuleFormat>(header.format);
   return fd;
 }
 
@@ -235,6 +249,7 @@ std::string EncodeCodeCacheHeader(const CodeCacheEntry& entry,
   PutU64(out, entry.source.size);
   PutU32(out, static_cast<uint32_t>(token.size()));
   PutU32(out, static_cast<uint32_t>(payloadLength));
+  PutU32(out, static_cast<uint32_t>(entry.format));
   out += entry.key;
   out += token;
   return out;
@@ -250,6 +265,7 @@ bool DecodeCodeCacheFixedHeader(const uint8_t* bytes, CodeCacheHeader& out) {
   out.sourceSize = GetU64(bytes + 16);
   out.tokenLength = GetU32(bytes + 24);
   out.payloadLength = GetU32(bytes + 28);
+  out.format = GetU32(bytes + 32);
   return true;
 }
 
@@ -284,13 +300,16 @@ std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
   entry.file = config.codeCacheDir + "/" + CodeCacheFileName(entry.key, kind);
   entry.sourcePath = std::string(logicalPath);
   entry.kind = kind;
+  entry.format = kind == CodeCacheKind::kEsModule ? ModuleFormat::kEsModule
+                                                  : ModuleFormat::kNone;
   entry.source = source;
   return entry;
 }
 
 bool HasFreshCodeCache(const CodeCacheEntry& entry) {
   uint32_t payloadLength = 0;
-  const int fd = OpenValidated(entry, payloadLength);
+  ModuleFormat format = ModuleFormat::kNone;
+  const int fd = OpenValidated(entry, false, payloadLength, format);
   if (fd < 0) {
     return false;
   }
@@ -298,10 +317,25 @@ bool HasFreshCodeCache(const CodeCacheEntry& entry) {
   return true;
 }
 
+std::optional<ModuleFormat> FreshModuleFormat(const CodeCacheEntry& entry) {
+  uint32_t payloadLength = 0;
+  ModuleFormat format = ModuleFormat::kNone;
+  const int fd = OpenValidated(entry, true, payloadLength, format);
+  if (fd < 0) {
+    return std::nullopt;
+  }
+  close(fd);
+  return format;
+}
+
 std::optional<CodeCacheBytes> LoadCodeCache(const CodeCacheEntry& entry) {
   uint32_t payloadLength = 0;
-  const int fd = OpenValidated(entry, payloadLength);
-  if (fd < 0) {
+  ModuleFormat format = ModuleFormat::kNone;
+  const int fd = OpenValidated(entry, false, payloadLength, format);
+  if (fd < 0 || payloadLength == 0) {
+    if (fd >= 0) {
+      close(fd);
+    }
     return std::nullopt;
   }
   CodeCacheBytes bytes;
@@ -317,7 +351,9 @@ std::optional<CodeCacheBytes> LoadCodeCache(const CodeCacheEntry& entry) {
 
 bool WriteCodeCache(const CodeCacheEntry& entry, const uint8_t* payload,
                     size_t length) {
-  if (payload == nullptr || length == 0 || length > INT_MAX) {
+  const bool marker = entry.format == ModuleFormat::kCommonJs;
+  if (marker ? payload != nullptr || length != 0
+             : payload == nullptr || length == 0 || length > INT_MAX) {
     return false;
   }
   const std::string header = EncodeCodeCacheHeader(entry, length);
@@ -332,7 +368,7 @@ bool WriteCodeCache(const CodeCacheEntry& entry, const uint8_t* payload,
     return false;
   }
   bool ok = WriteFully(fd, header.data(), header.size()) &&
-            WriteFully(fd, payload, length);
+            (marker || WriteFully(fd, payload, length));
   ok = close(fd) == 0 && ok;
   ok = ok && rename(temp.c_str(), entry.file.c_str()) == 0;
   if (!ok) {
