@@ -1272,6 +1272,20 @@ bool HasPendingGraphWork() {
   return g_walksRunning.load(std::memory_order_acquire) > 0;
 }
 
+bool HasPendingGraphWork(v8::Isolate* isolate) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    return false;
+  }
+  for (const std::weak_ptr<AsyncGraphLoad>& weak : state->graph.loads) {
+    const std::shared_ptr<AsyncGraphLoad> load = weak.lock();
+    if (load != nullptr && load->running) {
+      return true;
+    }
+  }
+  return false;
+}
+
 v8::MaybeLocal<v8::Module> LoadHttpModuleForUrl(v8::Isolate* isolate,
                                                 v8::Local<v8::Context> context,
                                                 const std::string& url) {

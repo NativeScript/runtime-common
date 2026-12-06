@@ -45,10 +45,23 @@ void RequireOptions() {
         "policy values");
 }
 
+void EsModuleEntries() {
+  Check(loader::IsEsModuleEntry("/app/main.mjs"), "a .mjs path");
+  Check(!loader::IsEsModuleEntry("/app/main.js"), "a .js path");
+  Check(!loader::IsEsModuleEntry("/app/main.cjs"), "a .cjs path");
+  Check(!loader::IsEsModuleEntry("/app/main.mjs.map"), "a source map");
+  Check(!loader::IsEsModuleEntry("/app/mjs"), "no dot");
+  Check(!loader::IsEsModuleEntry(""), "empty");
+  Check(loader::IsEsModuleEntry("http://h.test/main.js"), "an http URL");
+  Check(loader::IsEsModuleEntry("https://h.test/main"), "an https URL");
+  Check(!loader::IsEsModuleEntry("file:///app/main.js"), "a file URL");
+}
+
 }  // namespace
 
 int main() {
   RequireOptions();
+  EsModuleEntries();
   if (failures > 0) {
     std::fprintf(stderr, "%d failure(s)\n", failures);
     return 1;

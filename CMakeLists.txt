@@ -70,6 +70,7 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/JsError.cpp
         src/Loop.cpp
         src/V8Helpers.cpp
+        src/loader/Boot.cpp
         src/loader/CodeCacheQueue.cpp
         src/loader/CommonJsModule.cpp
         src/loader/Evaluate.cpp

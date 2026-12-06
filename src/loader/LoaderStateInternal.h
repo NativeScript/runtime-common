@@ -63,6 +63,8 @@ struct ModuleLoaderState {
 
   std::shared_ptr<const LoaderConfig> config;
   bool closing = false;
+  // A RunMainEntry or HoldBoot is running.
+  bool booting = false;
   LoaderVocabulary vocabulary;
   RegistryTable<V8ModuleTraits> registry;
   GraphLoaderState graph;

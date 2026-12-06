@@ -18,8 +18,10 @@
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
 #include "ns/http/ModuleTransport.h"
+#include "ns/loader/Boot.h"
 #include "ns/loader/Evaluate.h"
 #include "ns/loader/FileCompile.h"
+#include "ns/loader/GraphLoad.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
 #include "ns/loader/ModuleImport.h"
@@ -363,6 +365,91 @@ void EvictCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   loader::RemoveModuleFromRegistry(isolate, Key(ToString(isolate, info[0])));
 }
 
+bool g_handOff = false;
+
+loader::BootOptions HandOffWhenAsked(double seconds = 5) {
+  loader::BootOptions options;
+  options.handOff = [] { return g_handOff; };
+  options.deadlineSeconds = seconds;
+  return options;
+}
+
+loader::BootOptions StrictBoot(double seconds = 5) {
+  loader::BootOptions options;
+  options.deadlineSeconds = seconds;
+  return options;
+}
+
+// The outcome of a boot call: "settled", "handed-off pending|empty",
+// "JsError <message> | <thrown>" or "Terminated". A pending entry lands in
+// `pending`.
+std::string BootText(const std::function<loader::BootResult()>& call,
+                     v8::Global<v8::Promise>* pending = nullptr) {
+  v8::Isolate* isolate = g_rt->isolate;
+  try {
+    const loader::BootResult result = call();
+    if (pending != nullptr && !result.pendingEntry.IsEmpty()) {
+      pending->Reset(isolate, result.pendingEntry);
+    }
+    if (result.outcome == loader::BootOutcome::kSettled) {
+      return result.pendingEntry.IsEmpty() ? "settled" : "settled pending?";
+    }
+    return std::string("handed-off ") +
+           (result.pendingEntry.IsEmpty() ? "empty" : "pending");
+  } catch (const JsError& error) {
+    v8::Local<v8::Value> value = error.ToV8(isolate);
+    return "JsError " + error.message() +
+           (value.IsEmpty() ? "" : " | " + ToString(isolate, value));
+  } catch (const Terminated&) {
+    return "Terminated";
+  }
+}
+
+std::string Boot(const std::string& relOrUrl,
+                 const loader::BootOptions& options,
+                 v8::Global<v8::Promise>* pending = nullptr) {
+  return BootText(
+      [&] {
+        return loader::RunMainEntry(g_rt->context.Get(g_rt->isolate),
+                                    Spec(relOrUrl), options);
+      },
+      pending);
+}
+
+std::string Hold(const loader::BootOptions& options) {
+  return BootText([&] {
+    loader::BootResult result;
+    result.outcome =
+        loader::HoldBoot(g_rt->context.Get(g_rt->isolate), options);
+    return result;
+  });
+}
+
+// __handOff(): the hand-off predicate turns true.
+void HandOffCallback(const v8::FunctionCallbackInfo<v8::Value>&) {
+  g_handOff = true;
+}
+
+// __runMain(rel) / __holdBoot(): a nested boot call, throwing what it throws.
+void RunMainCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  try {
+    (void)loader::RunMainEntry(isolate->GetCurrentContext(),
+                               Spec(ToString(isolate, info[0])), StrictBoot());
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  }
+}
+
+void HoldBootCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  try {
+    (void)loader::HoldBoot(isolate->GetCurrentContext(), StrictBoot());
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  }
+}
+
 void InstallNatives() {
   v8::Isolate* isolate = g_rt->isolate;
   v8::HandleScope handleScope(isolate);
@@ -376,6 +463,9 @@ void InstallNatives() {
       {"__load", LoadCallback},
       {"__require", RequireCallback},
       {"__evict", EvictCallback},
+      {"__handOff", HandOffCallback},
+      {"__runMain", RunMainCallback},
+      {"__holdBoot", HoldBootCallback},
   };
   for (const auto& [name, callback] : natives) {
     context->Global()
@@ -391,6 +481,7 @@ void WithRuntime(const std::function<void()>& body) {
   std::unique_ptr<HostRuntime> rt = v8host::NewRuntime();
   HostRuntime* previous = g_rt;
   g_rt = rt.get();
+  g_handOff = false;
   {
     v8::Locker locker(rt->isolate);
     v8::Isolate::Scope isolateScope(rt->isolate);
@@ -470,6 +561,26 @@ void WriteFiles() {
   File("/shape-module-exports.mjs",
        "const x = { k: 1 }; export { x as 'module.exports' };"
        " export default 9;");
+  File("/main-sync.mjs", "globalThis.mainRan = 1;");
+  File("/main-throws.mjs",
+       "globalThis.mainError = new RangeError('main boom'); throw mainError;");
+  File("/main-late-reject.mjs",
+       "await new Promise((_, r) => __setTimeout("
+       "() => r(new TypeError('late main')), 50));");
+  File("/main-forever.mjs", "await new Promise(() => {});");
+  File("/main-timer.mjs",
+       "await new Promise(r => __setTimeout(r, 100)); globalThis.mainTimer = "
+       "1;");
+  File("/main-handoff.mjs",
+       "__handOff(); await new Promise(r => __setTimeout(r, 200));"
+       " globalThis.mainHandedOff = 1;");
+  File("/main-handoff-throws.mjs", "__handOff(); throw new Error('first');");
+  File("/main-import.mjs", "import('http://h.test/slow.mjs');");
+  File("/main-reenter.mjs",
+       "try { __runMain('/main-sync.mjs'); } catch (e) {"
+       " globalThis.reenterMain = e.message; }"
+       " try { __holdBoot(); } catch (e) {"
+       " globalThis.reenterHold = e.message; }");
   File("/shape-evicts-itself.mjs",
        "__evict('/shape-evicts-itself.mjs'); export default 1;");
 }
@@ -494,6 +605,10 @@ void ServeHttp() {
     }
     if (path == "/syntax.mjs") {
       return ok("export default (;");
+    }
+    if (path == "/slow.mjs") {
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      return ok("globalThis.slowRan = (globalThis.slowRan || 0) + 1;");
     }
     http::AttemptOutcome outcome;
     outcome.arrived = true;
@@ -869,6 +984,148 @@ void LoadCases() {
   });
 }
 
+// --- 7.3 Boot ---------------------------------------------------------------
+
+void BootCases() {
+  WithRuntime([] {
+    ExpectEq("a synchronous entry settles",
+             Boot("/main-sync.mjs", StrictBoot()), "settled");
+    ExpectEq("and ran", Run("mainRan"), "1");
+    ExpectEq("timers run during boot", Boot("/main-timer.mjs", StrictBoot()),
+             "settled");
+    ExpectEq("the timer's continuation ran", Run("mainTimer"), "1");
+  });
+
+  WithRuntime([] {
+    ExpectEq(
+        "a rejection at the first poll", Boot("/main-throws.mjs", StrictBoot()),
+        "JsError Module evaluation promise rejected: " +
+            Key("/main-throws.mjs") + " — main boom | RangeError: main boom");
+    Check(!Registered("/main-throws.mjs"), "a rejected entry is evicted");
+    ExpectEq("a later rejection is observed",
+             Boot("/main-late-reject.mjs", StrictBoot()),
+             "JsError Module evaluation promise rejected: " +
+                 Key("/main-late-reject.mjs") +
+                 " — late main | TypeError: late main");
+    ExpectEq("a rejection outranks a hand-off",
+             Boot("/main-handoff-throws.mjs", HandOffWhenAsked()),
+             "JsError Module evaluation promise rejected: " +
+                 Key("/main-handoff-throws.mjs") + " — first | Error: first");
+    Pump(20);
+    Check(g_unhandled.empty(), "a boot rejection is not also unhandled");
+  });
+
+  WithRuntime([] {
+    ExpectEq(
+        "the deadline", Boot("/main-forever.mjs", StrictBoot(0.1)),
+        "JsError The main entry module '" + Key("/main-forever.mjs") +
+            "' never settled within 0.1s | Error: The main entry module '" +
+            Key("/main-forever.mjs") + "' never settled within 0.1s");
+    Check(!Registered("/main-forever.mjs"), "a timed-out entry is evicted");
+  });
+
+  WithRuntime([] {
+    ExpectEq("termination outranks settlement",
+             Boot("/tla-settle-terminate.mjs", StrictBoot()), "Terminated");
+    Check(Registered("/tla-settle-terminate.mjs"),
+          "a settled entry is not evicted");
+  });
+
+  WithRuntime([] {
+    g_rt->loop->RequestTermination();
+    ExpectEq("termination before the boot",
+             Boot("/main-sync.mjs", StrictBoot()), "Terminated");
+  });
+
+  WithRuntime([] {
+    const long owners = g_rt->loop.use_count();
+    v8::Global<v8::Promise> pending;
+    const auto start = Clock::now();
+    ExpectEq("a hand-off returns the pending entry",
+             Boot("/main-handoff.mjs", HandOffWhenAsked(), &pending),
+             "handed-off pending");
+    const double ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    Check(ms < 150, "without waiting for it",
+          std::to_string(static_cast<int>(ms)) + " ms");
+    Check(Registered("/main-handoff.mjs"), "a handed-off entry stays");
+    Check(g_rt->loop.use_count() == owners, "the boot holds no loop reference");
+    ExpectEq("the boot is no longer running", Hold(StrictBoot()), "settled");
+    Pump(300);
+    Check(pending.Get(g_rt->isolate)->State() == v8::Promise::kFulfilled,
+          "the event loop settles the handed-off entry");
+    ExpectEq("its continuation ran", Run("mainHandedOff"), "1");
+  });
+
+  WithRuntime([] {
+    ExpectEq("a null hand-off predicate holds until settled",
+             Boot("/main-handoff.mjs", StrictBoot()), "settled");
+    ExpectEq("its continuation ran", Run("mainHandedOff"), "1");
+  });
+
+  WithRuntime([] {
+    ExpectEq("an import() nobody awaits holds the boot",
+             Boot("/main-import.mjs", StrictBoot()), "settled");
+    ExpectEq("until its module ran", Run("String(globalThis.slowRan)"), "1");
+  });
+
+  WithRuntime([] {
+    Run("import('http://h.test/slow.mjs')");
+    Check(loader::HasPendingGraphWork(g_rt->isolate),
+          "the import() walk is running");
+    ExpectEq("HoldBoot holds for graph walks", Hold(StrictBoot()), "settled");
+    ExpectEq("until they ran", Run("String(globalThis.slowRan)"), "1");
+  });
+
+  WithRuntime([] {
+    Run("import('http://h.test/slow.mjs')");
+    g_handOff = true;
+    ExpectEq("HoldBoot hands off", Hold(HandOffWhenAsked()),
+             "handed-off empty");
+    Run("import('http://h.test/slow.mjs?late')");
+    ExpectEq("walks running past the deadline do not fail the boot",
+             Hold(StrictBoot(0.05)), "settled");
+    Pump(400);
+  });
+
+  WithRuntime([] {
+    ExpectEq("a nested boot call", Boot("/main-reenter.mjs", StrictBoot()),
+             "settled");
+    ExpectEq("RunMainEntry throws", Run("reenterMain"),
+             "A boot call is already running on this isolate");
+    ExpectEq("HoldBoot throws", Run("reenterHold"),
+             "A boot call is already running on this isolate");
+  });
+
+  WithRuntime([] {
+    ExpectEq("a caught require of a throwing module",
+             Require("/throws.mjs", Strict()),
+             "JsError Module evaluation promise rejected: " +
+                 Key("/throws.mjs") + " — eval boom | RangeError: eval boom");
+    Pump(20);
+    Check(g_unhandled.empty(), "is not also an unhandled rejection");
+  });
+
+  WithRuntime([] {
+    v8::Isolate* isolate = g_rt->isolate;
+    v8::Local<v8::Context> context = g_rt->context.Get(isolate);
+    const auto entry = [&](const std::string& relOrUrl) {
+      return Capture(
+          [&] { return loader::RunEsModuleEntry(context, Spec(relOrUrl)); });
+    };
+    ExpectEq("a synchronous worker entry", entry("/sync.mjs").text, "empty");
+    const auto start = Clock::now();
+    ExpectEq("a worker entry past the window", entry("/tla-timer.mjs").text,
+             "promise pending");
+    const double ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    Check(ms >= 900 && ms < 1500, "waits the window, running no timer",
+          std::to_string(static_cast<int>(ms)) + " ms");
+    ExpectEq("an http worker entry", entry("http://h.test/plain.mjs").text,
+             "empty");
+  });
+}
+
 void RunMode(const Mode& mode) {
   g_mode = mode;
   LoaderConfig& config = fake_platform::MutableLoaderConfig();
@@ -888,6 +1145,7 @@ void RunMode(const Mode& mode) {
   WriteFiles();
   EvaluateCases();
   LoadCases();
+  BootCases();
 }
 
 }  // namespace

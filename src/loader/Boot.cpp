@@ -1,0 +1,157 @@
+#include "ns/loader/Boot.h"
+
+#include <cstdio>
+#include <memory>
+#include <string>
+
+#include "loader/EvaluateInternal.h"
+#include "loader/LoaderStateInternal.h"
+#include "ns/Deadline.h"
+#include "ns/JsError.h"
+#include "ns/Loop.h"
+#include "ns/Platform.h"
+#include "ns/Trace.h"
+#include "ns/loader/GraphLoad.h"
+#include "ns/loader/LoaderState.h"
+#include "ns/loader/ModuleRegistry.h"
+
+namespace nativescript::common::loader {
+
+namespace {
+
+using platform::TraceCategory;
+
+class BootScope {
+ public:
+  explicit BootScope(v8::Isolate* isolate) : state_(LoaderStateFor(isolate)) {
+    if (state_ == nullptr || state_->closing) {
+      throw JsError("The module loader is shutting down");
+    }
+    if (state_->booting) {
+      throw JsError("A boot call is already running on this isolate");
+    }
+    state_->booting = true;
+  }
+  ~BootScope() { state_->booting = false; }
+  BootScope(const BootScope&) = delete;
+  BootScope& operator=(const BootScope&) = delete;
+
+ private:
+  ModuleLoaderState* state_;
+};
+
+std::string Seconds(double seconds) {
+  char text[32];
+  std::snprintf(text, sizeof(text), "%g", seconds);
+  return text;
+}
+
+// `entry` may be empty (HoldBoot); `key` is its registry key.
+BootResult Hold(v8::Isolate* isolate, v8::Local<v8::Context> context,
+                v8::Local<v8::Promise> entry, const std::string& key,
+                const BootOptions& options) {
+  const auto state = [&entry] {
+    return entry.IsEmpty() ? v8::Promise::kFulfilled : entry->State();
+  };
+  const auto settled = [&] {
+    return state() != v8::Promise::kPending && !HasPendingGraphWork(isolate);
+  };
+  bool handedOff = false;
+  const auto done = [&] {
+    if (state() == v8::Promise::kRejected || settled()) {
+      return true;
+    }
+    handedOff = options.handOff != nullptr && options.handOff();
+    return handedOff;
+  };
+
+  const std::shared_ptr<Loop> loop = EvaluationLoop(isolate);
+  PumpResult pumped;
+  bool terminated = false;
+  {
+    v8::TryCatch tryCatch(isolate);
+    if (loop != nullptr && loop->IsOnHomeThread()) {
+      pumped = loop->PumpUntil(DeadlineAfterSeconds(options.deadlineSeconds),
+                               done, PumpMode::kPlatformWork);
+    } else {
+      pumped = done() ? PumpResult::kSettled : PumpResult::kDeadline;
+    }
+    terminated = pumped == PumpResult::kTerminated ||
+                 tryCatch.HasTerminated() || IsTerminating(isolate, loop.get());
+  }
+
+  if (terminated) {
+    if (state() == v8::Promise::kPending) {
+      RemoveModuleFromRegistry(isolate, key);
+    }
+    NS_TRACE(TraceCategory::kEsm, "[boot][terminated] %s", key.c_str());
+    throw Terminated();
+  }
+  if (state() == v8::Promise::kRejected) {
+    ThrowEvaluationRejection(isolate, context, entry, key);
+  }
+  if (settled()) {
+    NS_TRACE(TraceCategory::kEsm, "[boot][settled] %s", key.c_str());
+    return BootResult{};
+  }
+  if (handedOff) {
+    NS_TRACE(TraceCategory::kEsm, "[boot][handed-off] %s", key.c_str());
+    BootResult result;
+    result.outcome = BootOutcome::kHandedOff;
+    if (state() == v8::Promise::kPending) {
+      result.pendingEntry = entry;
+    }
+    return result;
+  }
+  if (state() == v8::Promise::kPending) {
+    NS_TRACE(TraceCategory::kEsm, "[boot][timeout] %s", key.c_str());
+    RemoveModuleFromRegistry(isolate, key);
+    throw JsError("The main entry module '" + key + "' never settled within " +
+                  Seconds(options.deadlineSeconds) + "s");
+  }
+  // Only walks nobody awaits are left; each ends on its own transport
+  // deadline and reports to its own importer.
+  NS_TRACE(TraceCategory::kEsm, "[boot][walks-outlived-hold] %s", key.c_str());
+  return BootResult{};
+}
+
+}  // namespace
+
+BootResult RunMainEntry(v8::Local<v8::Context> context,
+                        const std::string& pathOrUrl,
+                        const BootOptions& options) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  BootScope scope(isolate);
+  ModuleEvaluationOptions evaluation;
+  evaluation.policy = ModuleEvaluationPolicy::kAsync;
+  const LoadedModule loaded = LoadModuleGraph(context, pathOrUrl, evaluation);
+  // Empty when nothing is left to settle.
+  v8::Local<v8::Promise> promise;
+  (void)loaded.promise.ToLocal(&promise);
+  return Hold(isolate, context, promise, loaded.key, options);
+}
+
+BootOutcome HoldBoot(v8::Local<v8::Context> context,
+                     const BootOptions& options) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  BootScope scope(isolate);
+  return Hold(isolate, context, v8::Local<v8::Promise>(), "", options).outcome;
+}
+
+v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context> context,
+                                             const std::string& pathOrUrl) {
+  ModuleEvaluationOptions options;
+  options.policy = ModuleEvaluationPolicy::kSyncPumping;
+  if (platform::NormalizeHttpModuleUrl(pathOrUrl).empty()) {
+    options.deadlineSeconds = kLocalEntryYieldSeconds;
+    options.timeoutBehavior =
+        ModuleEvaluationOptions::TimeoutBehavior::kReturnPending;
+  } else {
+    options.deadlineSeconds = kModuleSettleSeconds;
+    options.timeoutBehavior = ModuleEvaluationOptions::TimeoutBehavior::kThrow;
+    options.pumpPlatformWork = true;
+  }
+  return LoadModuleGraph(context, pathOrUrl, options).promise;
+}
+
+}  // namespace nativescript::common::loader

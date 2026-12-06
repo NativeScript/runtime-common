@@ -114,6 +114,9 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
 // been stopped by loader::Quiesce. Any thread.
 bool HasPendingGraphWork();
 
+// The same for `isolate`'s walks only. The isolate's thread.
+bool HasPendingGraphWork(v8::Isolate* isolate);
+
 // The module registered for the http(s) URL `url` (NormalizeHttpModuleUrl
 // spelling), fetched and compiled synchronously when the walk did not
 // register it. Logs that fallback unconditionally: it blocks the thread for a
