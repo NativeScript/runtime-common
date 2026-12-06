@@ -8,13 +8,17 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
+#include <vector>
 
 #include "FakePlatform.h"
 #include "V8Host.h"
+#include "loader/LoaderStateInternal.h"
 #include "ns/JsError.h"
 #include "ns/V8Helpers.h"
 #include "ns/loader/Boot.h"
@@ -23,6 +27,37 @@
 #include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/NsModuleBinding.h"
 
+namespace {
+// Per thread: V8's background threads allocate while the isolate's runs.
+thread_local long allocations = 0;
+}  // namespace
+
+// Every unaligned form is replaced, so none pairs with the library's
+// allocator; the std::align_val_t forms stay the library's and uncounted.
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+  allocations++;
+  return std::malloc(size == 0 ? 1 : size);
+}
+void* operator new(size_t size) {
+  void* p = operator new(size, std::nothrow);
+  if (p == nullptr) {
+    throw std::bad_alloc();
+  }
+  return p;
+}
+void* operator new[](size_t size) { return operator new(size); }
+void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+  return operator new(size, std::nothrow);
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+  std::free(p);
+}
+
 using namespace nativescript::common;
 using v8host::HostRuntime;
 
@@ -30,6 +65,26 @@ namespace {
 
 bool g_verbose = false;
 HostRuntime* g_rt = nullptr;
+bool g_recordScopes = false;
+std::vector<std::string> g_scopes;
+int g_scopeDepth = 0;
+
+// Records each module-run scope as its name, one '>' per enclosing scope.
+void RecordScope(const char* name, void (*body)(void* data), void* data) {
+  g_scopes.push_back(std::string(g_scopeDepth, '>') + std::string(name));
+  g_scopeDepth++;
+  body(data);
+  g_scopeDepth--;
+}
+
+std::string Scopes() {
+  std::string joined;
+  for (const std::string& scope : g_scopes) {
+    joined += (joined.empty() ? "" : " ") + scope;
+  }
+  g_scopes.clear();
+  return joined;
+}
 
 void ExpectEq(const std::string& name, const std::string& actual,
               const std::string& expected) {
@@ -123,6 +178,7 @@ void Configure(bool thisHasExtends) {
   config.nativeLibraryScheme = "system_lib://";
   config.globalModuleRoots = {"/app/tns_modules"};
   config.commonJsThisHasExtends = thisHasExtends;
+  config.moduleRunScope = g_recordScopes ? RecordScope : nullptr;
 }
 
 void Files() {
@@ -189,6 +245,23 @@ void Files() {
   SetFile("/app/tns_modules/legacy/index.js", "module.exports = 'legacy';",
           "1");
   SetFile("/other/x.js", "module.exports = 'other';", "1");
+  SetFile("/app/bad-main.js",
+          "globalThis.badRuns = (globalThis.badRuns || 0) + 1;"
+          " throw new Error('boom');",
+          "1");
+  SetFile("/app/imports-cjs.mjs",
+          "import x from './imported.js'; export default x;", "1");
+  SetFile("/app/term-outer.js",
+          "globalThis.outerRuns = (globalThis.outerRuns || 0) + 1;"
+          " exports.x = 1; require('./term-inner');",
+          "1");
+  SetFile("/app/term-inner.js",
+          "globalThis.innerRuns = (globalThis.innerRuns || 0) + 1;"
+          " if (globalThis.innerRuns === 1) { __terminate(); for (;;) {} }",
+          "1");
+  SetFile("/virtual/sub/real.js",
+          "module.exports = [__dirname, require('./sib')];", "1");
+  SetFile("/virtual/sub/sib.js", "module.exports = 'virtual sibling';", "1");
 }
 
 void WithRuntime(bool thisHasExtends, const std::function<void()>& body) {
@@ -529,6 +602,204 @@ void TestWorkerEntry() {
            "'app/main.js'");
 }
 
+loader::ModuleLoaderState* State() {
+  return loader::LoaderStateFor(g_rt->isolate);
+}
+
+void Invalidate(const std::string& key) {
+  v8::HandleScope scope(g_rt->isolate);
+  loader::InvalidateModules(g_rt->isolate, Context(), {key});
+}
+
+void TestInvalidateImports() {
+  ExpectEq("import with a query",
+           Await("import('./a.js?v=1').then(() => globalThis.aRuns)"), "OK 1");
+  Invalidate("/app/a.js?v=1");
+  ExpectEq("invalidating it drops the require cache entry too",
+           std::to_string(State()->requireCache.count("/app/a.js")), "0");
+  ExpectEq(
+      "so another query runs the file again",
+      Await("import('./a.js?v=2')"
+            ".then(m => [m.default === require('./a'), globalThis.aRuns])"),
+      "OK [true,2]");
+  Invalidate("/app/a.js");
+  ExpectEq(
+      "invalidating the file drops every query's import",
+      Await("import('./a.js?v=2')"
+            ".then(m => [m.default === require('./a'), globalThis.aRuns])"),
+      "OK [true,3]");
+}
+
+void TestRunScopes() {
+  Scopes();
+  Run("require('./cycle-a')");
+  ExpectEq("a scope per CommonJS module", Scopes(),
+           "/app/cycle-a.js >/app/cycle-b.js");
+  Run("require('./throws')");
+  Run("require('./a')");
+  ExpectEq("a throw leaves its scope", Scopes(), "/app/throws.js /app/a.js");
+  Run("require('./cycle-a'), require('./data.json')");
+  ExpectEq("none for a cached module or JSON", Scopes(), "");
+  ExpectEq("import", Await("import('./imports-cjs.mjs').then(m => 1)"), "OK 1");
+  ExpectEq("one scope per ES module evaluation, CommonJS nested", Scopes(),
+           "/app/imports-cjs.mjs >/app/imported.js");
+  Run("require('./esm-only-named.mjs')");
+  ExpectEq("require(esm)", Scopes(), "/app/esm-only-named.mjs");
+  ExpectEq("main entry", Boot("/app/main.js"), "settled");
+  ExpectEq("the main entry's scopes", Scopes(),
+           "/app/main.js >/app/sub/main-reader.js");
+  ExpectEq("balanced", std::to_string(g_scopeDepth), "0");
+}
+
+void TestRequireFunctionBound() {
+  Run("globalThis.held = __ns.createRequire('/app/sub', true, 0.5)");
+  for (int round = 0; round < 30; round++) {
+    Run("(() => { for (let i = 1; i <= 100; i++)"
+        " __ns.createRequire('/app/sub', true, 1 + (" +
+        std::to_string(round * 100) + " + i) / 7); })()");
+    g_rt->isolate->LowMemoryNotification();
+  }
+  const size_t size = State()->requireFunctions.size();
+  ExpectEq("require functions nobody holds are pruned",
+           size < 300 ? "bounded" : std::to_string(size), "bounded");
+  ExpectEq("one that is held keeps its identity",
+           Run("__ns.createRequire('/app/sub', true, 0.5) === held"), "true");
+  ExpectEq("so does a module's",
+           Run("require('./sub/twin') === __ns.createRequire('/app/sub')"),
+           "true");
+}
+
+void TestCachedRequireCost() {
+  const std::string kCached =
+      "require('./a'), require('pkg'), require('./data.json'),"
+      " require('./esm.mjs'), require('./detected'), require('host-addon')";
+  Run(kCached);
+  const int stats = fake_platform::statCalls.load();
+  const int reads = fake_platform::readCalls.load();
+  const int addons = v8host::nativeAddonCalls.load();
+  Run(kCached);
+  ExpectEq("a cached require reads and stats nothing",
+           std::to_string(fake_platform::statCalls.load() - stats) + " " +
+               std::to_string(fake_platform::readCalls.load() - reads),
+           "0 0");
+  ExpectEq("and asks the platform only about the addon's name",
+           std::to_string(v8host::nativeAddonCalls.load() - addons), "1");
+  fake_platform::SetFile("/app/node_modules/host-addon/index.js",
+                         "module.exports = { request: 'a file' };", "1");
+  ExpectEq(
+      "an addon still comes before a file require.resolve found",
+      Run("[require.resolve('host-addon'), require('host-addon').request]"),
+      "[\"/app/node_modules/host-addon/index.js\",\"host-addon\"]");
+  auto allocationsOf = [](int times) {
+    const std::string loop = "(() => { for (let i = 0; i < " +
+                             std::to_string(times) +
+                             "; i++) require('./a'), require('pkg'); })()";
+    Run(loop);
+    const long before = allocations;
+    Run(loop);
+    return allocations - before;
+  };
+  const long extra = allocationsOf(1001) - allocationsOf(1);
+  ExpectEq("and allocates next to nothing",
+           extra < 100 ? "few" : std::to_string(extra) + " per 1000", "few");
+}
+
+void TestThrowingMain() {
+  ExpectEq("a main entry that throws", Boot("/app/bad-main.js"),
+           "JsError Error calling module function /app/bad-main.js: "
+           "Error: boom");
+  ExpectEq("stays require.main, not loaded",
+           Run("[require.main.id, require.main.filename, require.main.loaded]"),
+           "[\".\",\"/app/bad-main.js\",false]");
+  ExpectEq("and leaves the cache",
+           std::to_string(State()->requireCache.count("/app/bad-main.js")),
+           "0");
+  ExpectEq("a later entry", Entry("/app/tool.js"), "empty");
+  ExpectEq("sees it as require.main",
+           Run("[globalThis.toolSawMain, globalThis.toolId]"),
+           "[\"/app/bad-main.js\",\"/app/tool.js\"]");
+  ExpectEq("booting it again", Boot("/app/bad-main.js"),
+           "JsError Error calling module function /app/bad-main.js: "
+           "Error: boom");
+  ExpectEq("runs it again", Run("globalThis.badRuns"), "2");
+}
+
+void Terminate(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  info.GetIsolate()->TerminateExecution();
+}
+
+void TestTermination() {
+  v8::Isolate* isolate = g_rt->isolate;
+  {
+    v8::HandleScope scope(isolate);
+    v8::Local<v8::Context> context = Context();
+    context->Global()
+        ->Set(context, ToV8String(isolate, "__terminate"),
+              v8::Function::New(context, Terminate).ToLocalChecked())
+        .Check();
+  }
+  ExpectEq("termination while a module loads",
+           Run("require('./term-outer')").rfind("UNCAUGHT", 0) == 0 ? "uncaught"
+                                                                    : "caught",
+           "uncaught");
+  ExpectEq(
+      "every module it was loading leaves the cache",
+      std::to_string(State()->requireCache.count("/app/term-outer.js")) + " " +
+          std::to_string(State()->requireCache.count("/app/term-inner.js")),
+      "0 0");
+  ExpectEq("and loads again",
+           Run("[require('./term-outer').x, globalThis.outerRuns,"
+               " globalThis.innerRuns]"),
+           "[1,2,2]");
+}
+
+void TestNonLoadingAddons() {
+  ExpectEq("a native library the runtime does not load",
+           Run("require('system_lib://libz')"),
+           "THROW Error: Cannot load native addon libz: this runtime loads "
+           "none");
+  ExpectEq("an addon that fails without an exception",
+           Run("require('host-addon-silent')"),
+           "THROW Error: Failed to initialize Node-API module "
+           "'host-addon-silent'");
+}
+
+void TestOtherEntries() {
+  fake_platform::SetFile("/app/entry.mjs",
+                         "globalThis.mjsEntryRuns = (globalThis.mjsEntryRuns"
+                         " || 0) + 1; export const x = 1;",
+                         "1");
+  ExpectEq("an .mjs entry", Entry("/app/entry.mjs"), "empty");
+  ExpectEq("runs as an ES module",
+           Run("[globalThis.mjsEntryRuns, require.main]"), "[1,null]");
+  ExpectEq("a JSON entry", Entry("/app/data.json"),
+           "JsError Cannot run /app/data.json as an entry: it is not a "
+           "JavaScript module");
+  ExpectEq("a JSON main entry", Boot("/app/data.json"),
+           "JsError Cannot run /app/data.json as an entry: it is not a "
+           "JavaScript module");
+  ExpectEq("an addon entry", Entry("/app/addon.node"),
+           "JsError Cannot run /app/addon.node as an entry: it is not a "
+           "JavaScript module");
+}
+
+void TestRealDirectories() {
+  ExpectEq("a file below a virtual root that exists there",
+           Run("require('/virtual/sub/real.js')"),
+           "[\"/virtual/sub\",\"virtual sibling\"]");
+  ExpectEq("the app root alone",
+           Run("(() => { try { require('~'); return 'loaded'; }"
+               " catch (e) { return e.code; } })()"),
+           "\"MODULE_NOT_FOUND\"");
+  fake_platform::SetFile("/app.js", "module.exports = 'beside the root';", "1");
+  fake_platform::SetFile("/app/index.js", "module.exports = 'root index';",
+                         "1");
+  ExpectEq("is a directory", Run("require('~')"), "\"root index\"");
+  ExpectEq("resolve with no paths",
+           Run("require.resolve('./a', { paths: [] })"),
+           "THROW Error: Cannot find module './a' [MODULE_NOT_FOUND]");
+}
+
 void TestQuiesce() {
   Run("globalThis.lateRequire = require");
   loader::Quiesce(g_rt->isolate);
@@ -562,5 +833,16 @@ int main(int argc, char** argv) {
   WithRuntime(false, TestEsMainEntry);
   WithRuntime(false, TestWorkerEntry);
   WithRuntime(false, TestQuiesce);
+  WithRuntime(false, TestInvalidateImports);
+  WithRuntime(false, TestRequireFunctionBound);
+  WithRuntime(false, TestCachedRequireCost);
+  WithRuntime(false, TestThrowingMain);
+  WithRuntime(false, TestTermination);
+  WithRuntime(false, TestNonLoadingAddons);
+  WithRuntime(false, TestOtherEntries);
+  WithRuntime(false, TestRealDirectories);
+  g_recordScopes = true;
+  WithRuntime(false, TestRunScopes);
+  g_recordScopes = false;
   return v8host::Finish();
 }

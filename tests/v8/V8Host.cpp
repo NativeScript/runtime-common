@@ -24,6 +24,7 @@ namespace v8host {
 
 std::atomic<int> failures{0};
 std::atomic<bool> mainContextEmpty{false};
+std::atomic<int> nativeAddonCalls{0};
 std::atomic<int> loopDestroyedOffThread{0};
 std::atomic<int> tasksDroppedOffThread{0};
 
@@ -316,10 +317,16 @@ std::shared_ptr<Loop> LoopFor(v8::Isolate* isolate) {
 
 // A Node-API name "host-addon", and any path with a ".node" extension: an
 // addon whose exports record the request and the module object it got.
+// "host-addon-fails" and "fails.node" throw; "host-addon-silent" fails
+// without an exception.
 std::optional<v8::MaybeLocal<v8::Value>> RequireNativeAddon(
     v8::Local<v8::Context> context, const std::string& request,
     v8::Local<v8::Object> module) {
+  v8host::nativeAddonCalls++;
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  if (request == "host-addon-silent") {
+    return v8::MaybeLocal<v8::Value>();
+  }
   const bool named = request == "host-addon" || request == "host-addon-fails";
   const bool path = request.size() > 5 &&
                     request.compare(request.size() - 5, 5, ".node") == 0;

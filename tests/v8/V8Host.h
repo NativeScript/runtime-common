@@ -111,6 +111,8 @@ void DestroyRuntime(std::unique_ptr<HostRuntime> rt);
 
 // platform::MainContext returns empty while this is set.
 extern std::atomic<bool> mainContextEmpty;
+// Calls of platform::RequireNativeAddon.
+extern std::atomic<int> nativeAddonCalls;
 // Loops destroyed, and tasks dropped by a stopped loop, off their home thread.
 extern std::atomic<int> loopDestroyedOffThread;
 extern std::atomic<int> tasksDroppedOffThread;
