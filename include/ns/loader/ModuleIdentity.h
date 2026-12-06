@@ -117,6 +117,12 @@ std::optional<std::string> OriginToPath(std::string_view origin,
 std::optional<std::string> FileUrlToPath(std::string_view url,
                                          const LoaderConfig& config);
 
+// The canonical path that the decoded, absolute path of a file: URL names, as
+// FileUrlToPath maps it: under appRoot for a path below appRootOrigin's or one
+// of virtualFileRoots, CanonicalFilePath otherwise.
+std::string FileUrlPathToPath(std::string_view path,
+                              const LoaderConfig& config);
+
 }  // namespace nativescript::common::loader
 
 #endif  // NATIVESCRIPT_COMMON_LOADER_MODULE_IDENTITY_H_

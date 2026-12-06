@@ -117,7 +117,7 @@ void Configure(bool thisHasExtends) {
   LoaderConfig& config = fake_platform::MutableLoaderConfig();
   config = LoaderConfig();
   config.appRoot = "/app";
-  config.virtualFileRoots = {"/app"};
+  config.virtualFileRoots = {"/app", "/virtual"};
   config.appRootAliases = {{"/alias/app", "/app"}};
   config.nativeAddonExtensions = {".node"};
   config.nativeLibraryScheme = "system_lib://";
@@ -177,6 +177,10 @@ void Files() {
           " globalThis.mainSeenFromOther = require('./sub/main-reader');",
           "1");
   SetFile("/app/sub/main-reader.js", "module.exports = require.main.id;", "1");
+  SetFile("/app/tool.js",
+          "globalThis.toolRuns = (globalThis.toolRuns || 0) + 1;"
+          " globalThis.toolSawMain = require.main.id;",
+          "1");
   SetFile("/app/esm-main.js", "globalThis.esmMainRan = 1; export const x = 1;",
           "1");
   SetFile("/app/node_modules/pkg/index.js", "module.exports = 'pkg';", "1");
@@ -404,6 +408,9 @@ void TestCreateRequire() {
       "createRequire through an alias",
       Run("__ns.createRequire('/alias/app/sub') === require('./sub/twin')"),
       "true");
+  ExpectEq("createRequire through a virtual root",
+           Run("__ns.createRequire('/virtual/sub') === require('./sub/twin')"),
+           "true");
   ExpectEq(
       "a pumping require is another function",
       Run("__ns.createRequire('/app/sub', true) !== require('./sub/twin')"),
@@ -450,6 +457,40 @@ void TestMain() {
            Run("[globalThis.mainIsMain, globalThis.mainSeenFromOther,"
                " require.main.id]"),
            "[true,\"/app/main.js\",\"/app/main.js\"]");
+}
+
+std::string Entry(const std::string& path) {
+  v8::HandleScope scope(g_rt->isolate);
+  try {
+    return loader::RunCommonJsEntry(Context(), path).IsEmpty() ? "empty"
+                                                               : "promise";
+  } catch (const JsError& error) {
+    return "JsError " + error.message();
+  }
+}
+
+void TestLaterEntries() {
+  ExpectEq("main entry", Boot("/app/main.js"), "settled");
+  ExpectEq("a later entry", Entry("/app/tool.js"), "empty");
+  ExpectEq("keeps the first require.main",
+           Run("[globalThis.toolRuns, globalThis.toolSawMain,"
+               " require.main.id]"),
+           "[1,\"/app/main.js\",\"/app/main.js\"]");
+  ExpectEq("the same entry again", Entry("/app/tool.js"), "empty");
+  ExpectEq("runs once", Run("globalThis.toolRuns"), "1");
+  ExpectEq("a required module", Run("require('./a'), globalThis.aRuns"), "1");
+  ExpectEq("as an entry", Entry("/app/a.js"), "empty");
+  ExpectEq("is not run again", Run("globalThis.aRuns"), "1");
+}
+
+void TestEntryBeforeMain() {
+  ExpectEq("an entry before the main one", Entry("/app/tool.js"), "empty");
+  ExpectEq("is require.main meanwhile", Run("globalThis.toolSawMain"),
+           "\"/app/tool.js\"");
+  ExpectEq("a required module", Run("require('./a'), globalThis.aRuns"), "1");
+  ExpectEq("as the main entry", Boot("/app/a.js"), "settled");
+  ExpectEq("becomes require.main without running again",
+           Run("[require.main.id, globalThis.aRuns]"), "[\"/app/a.js\",1]");
 }
 
 void TestEsMainEntry() {
@@ -518,6 +559,8 @@ int main(int argc, char** argv) {
   });
   WithRuntime(true, [] { TestThis(true); });
   WithRuntime(false, TestMain);
+  WithRuntime(false, TestLaterEntries);
+  WithRuntime(false, TestEntryBeforeMain);
   WithRuntime(false, TestEsMainEntry);
   WithRuntime(false, TestWorkerEntry);
   WithRuntime(false, TestQuiesce);

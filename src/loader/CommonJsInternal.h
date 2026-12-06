@@ -16,10 +16,13 @@ v8::Local<v8::Value> RequireJsonFile(v8::Local<v8::Context> context,
                                      const std::string& path,
                                      const std::string& label);
 
-// Runs the file at canonical `path` as require.main, under
-// Require(kSyncStrict). False, with nothing run, for a .js file with ES
+// Runs the file at canonical `path` as require() does, under
+// Require(kSyncStrict): nothing when the require cache already holds it. Its
+// module object becomes require.main when `mainEntry` (the app's entry) or
+// when no entry has yet. False, with nothing run, for a .js file with ES
 // module syntax, which the caller runs as an ES module entry.
-bool RunCommonJsMain(v8::Local<v8::Context> context, const std::string& path);
+bool RunCommonJsEntryFile(v8::Local<v8::Context> context,
+                          const std::string& path, bool mainEntry);
 
 }  // namespace nativescript::common::loader
 

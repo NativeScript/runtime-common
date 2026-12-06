@@ -142,7 +142,7 @@ std::string AbsoluteDir(std::string_view dir, const LoaderConfig& config) {
                       std::string(dir) + "'",
                   JsErrorType::kTypeError);
   }
-  std::string canonical = CanonicalFilePath(dir, config);
+  std::string canonical = FileUrlPathToPath(dir, config);
   return canonical.empty() ? "/" : canonical;
 }
 
@@ -846,11 +846,22 @@ v8::Local<v8::Value> RequireJsonFile(v8::Local<v8::Context> context,
   return scope.Escape(value);
 }
 
-bool RunCommonJsMain(v8::Local<v8::Context> context, const std::string& path) {
+bool RunCommonJsEntryFile(v8::Local<v8::Context> context,
+                          const std::string& path, bool mainEntry) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  ModuleLoaderState& state = OpenState(isolate);
+  const bool main = mainEntry || state.mainModule.IsEmpty();
+  auto cached = state.requireCache.find(path);
+  if (cached != state.requireCache.end()) {
+    if (main) {
+      state.mainModule.Reset(isolate, cached->second.Get(isolate));
+    }
+    return true;
+  }
   return LoadCommonJs(context, path,
                       ModuleEvaluationOptions::Require(
                           ModuleEvaluationPolicy::kSyncStrict),
-                      true, true)
+                      true, main)
       .has_value();
 }
 

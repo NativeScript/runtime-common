@@ -44,8 +44,8 @@ struct BootResult {
 // this isolate has ended (an import() nobody awaited included), or until
 // options.handOff. An ES module entry (IsEsModuleEntry, or a .js file with
 // ES module syntax) is loaded, linked and evaluated; any other file runs as
-// RunCommonJsEntry runs it, synchronously, and the hold waits for the graph
-// walks alone.
+// RunCommonJsEntry runs it, synchronously, and becomes require.main; the
+// hold waits for the graph walks alone.
 //
 // options.deadlineSeconds covers the load (an http(s) graph walk included)
 // and the hold together. The entry's promise is marked handled before the
@@ -75,10 +75,11 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
                         const BootOptions& options);
 
 // A worker's or a tool's CommonJS entry: the file at absolute `path` runs
-// now, as require() runs a module (ns/loader/CommonJs.h), and becomes
-// require.main. A .js file with ES module syntax runs as RunEsModuleEntry
-// runs it and returns what that returns; otherwise empty. Throws what
-// require() throws, the entry's own throw included.
+// now, as require() runs a module (ns/loader/CommonJs.h), unless the require
+// cache already holds it; it becomes require.main when no entry has (the
+// main entry, RunMainEntry, always does). A .js file with ES module syntax runs
+// as RunEsModuleEntry runs it and returns what that returns; otherwise empty.
+// Throws what require() throws, the entry's own throw included.
 v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context> context,
                                              const std::string& path);
 

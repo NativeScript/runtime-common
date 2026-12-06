@@ -154,7 +154,8 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
   BootScope scope(isolate);
   const Deadline deadline = DeadlineAfterSeconds(options.deadlineSeconds);
   if (!IsEsModuleEntry(pathOrUrl) &&
-      RunCommonJsMain(context, CommonJsEntryPath(isolate, pathOrUrl))) {
+      RunCommonJsEntryFile(context, CommonJsEntryPath(isolate, pathOrUrl),
+                           true)) {
     return Hold(isolate, context, v8::Local<v8::Module>(),
                 v8::Local<v8::Promise>(), "", false, options, deadline);
   }
@@ -171,8 +172,8 @@ BootResult RunMainEntry(v8::Local<v8::Context> context,
 
 v8::MaybeLocal<v8::Promise> RunCommonJsEntry(v8::Local<v8::Context> context,
                                              const std::string& path) {
-  if (RunCommonJsMain(context,
-                      CommonJsEntryPath(v8::Isolate::GetCurrent(), path))) {
+  if (RunCommonJsEntryFile(
+          context, CommonJsEntryPath(v8::Isolate::GetCurrent(), path), false)) {
     return v8::MaybeLocal<v8::Promise>();
   }
   return RunEsModuleEntry(context, path);

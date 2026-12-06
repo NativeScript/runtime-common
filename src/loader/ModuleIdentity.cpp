@@ -584,21 +584,26 @@ std::optional<std::string> FileUrlToPath(std::string_view url,
   if (app) {
     return UnderAppRoot(*path, config);
   }
+  return FileUrlPathToPath(*path, config);
+}
+
+std::string FileUrlPathToPath(std::string_view path,
+                              const LoaderConfig& config) {
   if (StartsWith(config.appRootOrigin, kFileScheme)) {
     const std::optional<std::string_view> rest = Below(
-        *path,
+        path,
         std::string_view(config.appRootOrigin).substr(kFileScheme.size()));
     if (rest) {
       return UnderAppRoot(*rest, config);
     }
   }
   for (const std::string& root : config.virtualFileRoots) {
-    const std::optional<std::string_view> rest = Below(*path, root);
+    const std::optional<std::string_view> rest = Below(path, root);
     if (rest) {
       return UnderAppRoot(*rest, config);
     }
   }
-  return CanonicalFilePath(*path, config);
+  return CanonicalFilePath(path, config);
 }
 
 }  // namespace nativescript::common::loader

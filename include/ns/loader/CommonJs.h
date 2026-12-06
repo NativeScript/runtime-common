@@ -58,8 +58,10 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 // `options`: one per (dir, options) per isolate, so `module.require ===
 // require` within a module and two modules in one directory share it. A
 // native function: `name` "require", `length` 1, not a constructor. `dir`
-// is absolute and is keyed as CanonicalFilePath spells it; a relative one
-// throws a TypeError.
+// is absolute and is keyed as FileUrlPathToPath spells it, since ns:module's
+// createRequire hands over a file: URL's path: a directory below
+// LoaderConfig::virtualFileRoots is under appRoot. A relative one throws a
+// TypeError.
 //
 // Calling it with `id`:
 // - a non-string `id` throws Node's TypeError ('The "id" argument must be
@@ -95,8 +97,9 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 //   starting with "./", "../" or equal to "." or ".."; [appRoot] for an
 //   app-root (~) one; RequireLookupPaths(dir) otherwise, as Node's
 //   _resolveLookupPaths;
-// - `main`: the module object of the CommonJS entry (RunMainEntry,
-//   RunCommonJsEntry), undefined before one ran or for an ES module entry.
+// - `main`: the module object of the CommonJS main entry (RunMainEntry), or
+//   until it runs, of the first RunCommonJsEntry; undefined before one ran or
+//   for an ES module entry.
 //
 // A module object has `id` (read-only, non-configurable), `path` (its
 // directory), `exports`, `filename`, `loaded` (true once its code returned),
