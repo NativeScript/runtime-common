@@ -1,16 +1,13 @@
 # A shared module-loader core for the iOS and Android runtimes
 
-Status: proposal, 2026-12-04, updated 2026-12-05. Step 1 of §9 (this
-repository and its build wiring) is done, step 4 (the app-file seam and the
-code cache) is built in `ns/AppFiles.h` and `ns/loader/`, and step 5 (the
-HTTP policy core) is built in `ns/http/`. Step 6 (the ESM core) is planned
-as six units with its questions decided; unit 6.1, module identity, is built in
-`ns/loader/ModuleIdentity.h`, and unit 6.2, loader state and the registry, in
-`ns/loader/LoaderState.h` and `ns/loader/ModuleRegistry.h`; 6.3, the
-resolver, in `ns/loader/Resolver.h`; 6.4, the graph walk, in
-`ns/loader/GraphLoad.h`. F3 (a submodule repository), F7 (the
-`nativescript::common` namespace) and D1–D10 are decided; the rest of §7 is
-open. iOS #622 has since merged (052675a1); its Android port is
+Status: proposal, 2026-12-04, updated 2026-12-06. Steps 1–6 of §9 are built
+and adopted by both runtimes' draft PRs: the build wiring, the foundation
+headers, the loop interface, the app-file seam and code cache
+(`ns/AppFiles.h`, `ns/loader/`), the HTTP policy core (`ns/http/`) and the
+ESM core (`ns/loader/`). Step 7, the evaluation layer and main-entry boot, is
+built in `ns/loader/Evaluate.h` and `ns/loader/Boot.h`. Step 8, the CommonJS
+core, has its questions decided. F3 (a submodule repository), F7 (the
+`nativescript::common` namespace), D1–D10, A1–A10 and C1–C5 are decided. iOS #622 has since merged (052675a1); its Android port is
 NativeScript/android #2177.
 
 Baseline: NativeScript/ios `origin/main` 73c99f9f, NativeScript/android
@@ -159,8 +156,8 @@ Already identical in substance:
  │   esm/   registry, identity, import maps, resolver, graph     │
  │          walk, dynamic import, import.meta, ns:module binding │
  │   cjs/   resolver (node_modules walk), wrapper, require cache │
- │   eval/  EvaluateModuleGraph, settle policies, entry probes,  │
- │          boot backstop loop                                   │
+ │   eval/  EvaluateModuleGraph, settle policies, main-entry     │
+ │          boot (a pumping require of the entry)                │
  │   cache/ code-cache format, naming, freshness, deferred       │
  │          creation queue (#622 shape)                          │
  │   http/  gate, canonicalization, classification, retry and    │
@@ -404,12 +401,12 @@ Built: `ns/Loop.h` (`Loop`, `PumpMode`, `PumpResult`, `platform::LoopFor`) and
   per "Performance before neutrality" above. Comparing two runtimes for
   identity across threads still uses an id, because V8 reuses isolate
   addresses; that is a comparison, not a per-call lookup.
-- **The iOS boot backstop has a special case:** each slice also runs
-  `Tasks::Drain()`, where `UIApplicationMain` may take over and never return
-  (`NativeScript.mm:175-176`). The graph walk never does this. So the core owns
-  the backstop loop (poll entry → pump slice → evict or throw), and the
-  platform supplies a per-slice hook (§5). Invariant: the core holds no RAII
-  state across that hook, because it may never come back.
+- **iOS boot hands off to `UIApplicationMain`,** which never returns. A JS
+  call to it only queues a task that `Tasks::Drain()` runs once the boot call
+  has returned, outside the Locker. The core's boot call takes a hand-off
+  predicate instead of a per-slice hook (step 7): it stops pumping when the
+  predicate says the task is queued, so the core holds nothing when
+  `UIApplicationMain` takes over.
 - **The mode can change between slices.** The Android #622 port's outer loop
   switches modes as pending HTTP fetches come and go (diff ~1437-1448). A
   fixed mode per `PumpUntil` call is enough.
@@ -543,16 +540,40 @@ iOS adopts `IsolateState` only after that lands.
 ```cpp
 namespace nativescript::common::loader {
 
-// Boot / per isolate
-void InstallHostCallbacks(v8::Isolate*);   // resolve, import(), import.meta, ns:module binding
-void RunEntry(v8::Isolate*, v8::Local<v8::Context>, const std::string& path,
-              EntryKind /* main | worker */);            // throws JsError on failure
-EntryEvaluationState PollEntry(v8::Isolate*, const std::string& path, std::string* reason);
-bool HasPendingGraphWork();   // a walk started and not completed or killed
-// The boot backstop loop. `platformSlice` runs once per slice and may never
-// return (iOS UIApplicationMain); throws JsError on a failed or timed-out entry.
-void RunBootBackstop(v8::Isolate*, const std::string& entryPath,
-                     const std::function<void()>& platformSlice);
+// Per isolate
+void InstallHostCallbacks(v8::Isolate*);   // resolve, import(), import.meta
+
+// Boot (ns/loader/Boot.h). Each throws JsError or Terminated and never
+// asserts; whether that is fatal is the runtime's call.
+struct BootOptions {
+  std::function<bool()> handOff;   // asked before each slice; null = strict
+  double deadlineSeconds = kModuleSettleSeconds;   // 60
+};
+enum class BootOutcome { kSettled, kHandedOff };
+struct BootResult { BootOutcome outcome; v8::Local<v8::Promise> pendingEntry; };
+// The app's ES module main entry: load, evaluate, then pump kPlatformWork
+// until it settled and this isolate's graph walks ended, or handOff().
+BootResult RunMainEntry(v8::Local<v8::Context>, const std::string& pathOrUrl,
+                        const BootOptions&);
+// The same hold after a CommonJS main entry the runtime ran (until step 8).
+BootOutcome HoldBoot(v8::Local<v8::Context>, const BootOptions&);
+// Worker and tooling entries: a local one returns its pending promise at
+// once; an http(s) one is waited for (60 s) and throws.
+v8::MaybeLocal<v8::Promise> RunEsModuleEntry(v8::Local<v8::Context>,
+                                             const std::string& pathOrUrl);
+bool IsEsModuleEntry(std::string_view pathOrUrl);   // .mjs or http(s)
+bool HasPendingGraphWork(v8::Isolate*);   // this isolate's walks
+
+// Evaluation (ns/loader/Evaluate.h, ns/loader/EvaluationPolicy.h)
+v8::MaybeLocal<v8::Promise> EvaluateModuleGraph(
+    v8::Local<v8::Context>, v8::Local<v8::Module>, const std::string& key,
+    const ModuleEvaluationOptions&);
+v8::Local<v8::Object> LoadEsModule(v8::Local<v8::Context>,
+                                   const std::string& pathOrUrl,
+                                   const ModuleEvaluationOptions&);
+v8::Local<v8::Value> RequireEsModule(v8::Local<v8::Context>,
+                                     const std::string& path,
+                                     const ModuleEvaluationOptions&);
 
 // Teardown (isolate alive, locked, before the loop shuts down)
 void Quiesce(v8::Isolate*);
@@ -717,9 +738,10 @@ the #383/#444 ↔ android#1965/#2021 work):
   its promise is still pending.
 - The three settle policies, with static `createPumpingRequire` defaults and no
   boot-aware defaults.
-- A local (non-HTTP) TLA settle window that stays short (1 s). The core's
-  `PumpUntil` modes must not unify it with the 60 s deadline;
-  `EventLoopTests` pins this.
+- No local (non-HTTP) entry waits in place for its top-level await: the main
+  entry boots as a pumping require, and a worker or tool entry returns its
+  pending promise to its own event loop (decided 2026-12-06; this replaced the
+  1 s local window).
 - Failures throw the same way in every build.
 - Loader vocabulary is per isolate and copied to workers.
 - Import maps are validated in full before they are swapped in.
@@ -802,7 +824,7 @@ plugins and tools that parse stack traces handle `app:///`, the default flips
 | C2 | `LoadESModule` after a terminated pump | iOS throws "interrupted by isolate termination"; Android returns the namespace | Same rule: "the termination path always throws". Android regressed |
 | C3 | Deadline clock | iOS wall clock; Android `steady_clock` | `steady_clock` |
 | C4 | File `import()` pumping | #622: async; Android main: sync pump | #622 |
-| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | **Decided 2026-12-05:** Android |
+| C5 | Boot backstop: rejection on the first poll | Android fatal; iOS not | **Decided 2026-12-05:** Android. Step 7 replaced the backstop: boot is a pumping require of the main entry that throws on any rejection, and each runtime makes that fatal |
 
 ### D. HTTP (report C §3 D1–D10): decided 2026-12-05
 
@@ -2554,8 +2576,323 @@ These are cheap and catch most port-style regressions without a device.
        facade's texts and its throw after `loader::Quiesce`.
 
 
-7. **Evaluation layer:** `EvaluateModuleGraph`, entry probes, boot backstop
-   loop (C1, C2, C5).
+7. **Evaluation layer:** `EvaluateModuleGraph`, `LoadESModule` and the
+   main-entry boot (C1, C2, C5). Planned as units 7.1–7.4; the boot model
+   below, decided 2026-12-06, replaced 7.3 and 7.4 (the boot backstop). Built
+   (see "Built: 7").
+
+   **Decided 2026-12-06.**
+   - **Boot is a pumping require of the main entry:** one call that returns
+     only after everything the entry loads has settled, or throws. The core
+     throws `JsError` (a rejection at any poll, the deadline, a load, link
+     or evaluate failure) or `Terminated` (termination outranks settlement,
+     C1/C2), or returns `kSettled` or `kHandedOff` with the pending entry
+     promise. It never asserts, aborts or logs a fatal error: C5 (a boot
+     rejection is fatal) and Q2 (termination at boot is fatal on Android
+     too) live in each runtime's catch at its boot call.
+   - The hold pumps `PumpMode::kPlatformWork`, so timers run, for up to
+     `kModuleSettleSeconds` (60 s), and settles when the entry's evaluation
+     is no longer pending and this isolate has no graph walk running (Q11):
+     an `import()` nobody awaited must not be dropped when iOS's `main()`
+     falls through to `UIApplicationMain`.
+   - **Hand-off:** a runtime-supplied predicate, asked before each slice.
+     Null is strict. Android passes null. iOS passes "the
+     `UIApplicationMain` task is queued" (`!Tasks::Empty()`); that is a
+     runtime choice, and strict is the alternative, a one-line change at the
+     iOS call. After a hand-off the runtime attaches a rejection handler to
+     the returned promise; it runs as a microtask under the UI run loop, so
+     it routes to the runtime's uncaught-error path and never throws C++
+     through V8.
+   - Main entry only: Android's later `runModule` calls
+     (`@JavaScriptImplementation` classes, `inspector_modules`) lose the
+     boot hold (B5, Q10). A CommonJS main entry stays in the runtime until
+     step 8 and gets the same hold through `HoldBoot`.
+   - The 1 s local window (`kLocalEntryYieldSeconds`) is gone, for every
+     entry. A local worker or tooling entry is not pumped in place: the
+     walk runs as before, then the evaluation promise comes back at once
+     and the worker's own loop settles it, the worker enabling its message
+     queue and reporting a rejection from that promise's handlers. An
+     http(s) entry keeps its in-pump settle with the 60 s deadline: the dev
+     client needs its failure synchronously.
+   - A nested boot call throws `JsError`.
+   - Q3 a rejection that becomes a throw is marked handled; Q4 iOS's
+     Debug-only error modal leaves evaluation; Q5 a file root is keyed by
+     `CanonicalFilePath`; Q6 a link failure evicts the root; Q7 "The module
+     loader is shutting down"; Q8 a pumping require waits for a module whose
+     top-level await is still running; Q9 Node's `ERR_REQUIRE_CYCLE_MODULE`,
+     as its own change; Q12 never pump off the loop's home thread; Q13
+     CommonJS entries stay in the runtimes until step 8; Q14 deadlines keep
+     counting while a debugger holds the isolate paused; Q15 one timeout
+     text, the core's; Q16 time limits are core constants.
+
+   **Built: 7.**
+   - **Core API:**
+     - `ns/loader/EvaluationPolicy.h` (V8-free): `ModuleEvaluationPolicy`
+       (`kSyncStrict` 0, `kSyncPumping` 1, `kAsync` 2, the integers the
+       require factory's JS passes), `ModuleEvaluationOptions` (`policy`,
+       `deadlineSeconds`, `timeoutBehavior`, `pumpPlatformWork`) with
+       `Require(policy)`, `kModuleSettleSeconds` (60) and
+       `IsEsModuleEntry`.
+     - `ns/loader/Evaluate.h`: `EvaluateModuleGraph(context, module, key,
+       options)`, `LoadEsModule(context, pathOrUrl, options)` and
+       `RequireEsModule(context, path, options)`, which shapes the result
+       as Node's require(esm) does: the `'module.exports'` export, else the
+       namespace when it has no default or exports `__esModule`, else the
+       facade's namespace.
+     - `ns/loader/Boot.h`: `RunMainEntry`, `HoldBoot`, `RunEsModuleEntry`,
+       `BootOptions`, `BootOutcome`, `BootResult`.
+     - `ns/loader/GraphLoad.h`: `HasPendingGraphWork(isolate)`, this
+       isolate's walks only. The global overload stays for the runtimes'
+       backstops until they adopt.
+     - No up-call. The hand-off predicate is a parameter, evaluated during
+       the pump; iOS's `Tasks::Drain()` runs after `RunMainEntry` returns,
+       outside the Locker.
+   - **Texts** (each header lists its own):
+     - the strict refusal, the microtask refusal and "Top-level await timed
+       out for ES module <key>", as Android spells them today;
+     - "Module evaluation promise rejected: <key> — <message>", thrown as
+       the reason itself (`JsError::FromValue`);
+     - "Cannot evaluate/compile/instantiate module <key>", "Cannot load ES
+       module <key>" (an http root, with the loader's reason), "Cannot find
+       module <key>";
+     - "The module loader is shutting down";
+     - "Cannot require() ES Module <key> in a cycle." with code
+       `ERR_REQUIRE_CYCLE_MODULE`;
+     - "The main entry module '<key>' never settled within 60s", and
+       "The main entry module '<key>' is still evaluating, and a boot off
+       the event loop's home thread cannot wait for it";
+     - "A boot call is already running on this isolate".
+   - **Behaviour as built:**
+     - Pumping happens on the loop's home thread only. Elsewhere a wait
+       ends at once, as a deadline that has passed (Q12).
+     - `EvaluateModuleGraph` never calls `Evaluate()` on a module that is
+       evaluating (V8 CHECK-fails on it): it returns empty, and a load
+       throws `ERR_REQUIRE_CYCLE_MODULE` instead (Q9).
+     - A registered root is reused by status: errored is evicted and loaded
+       again; instantiated or uninstantiated is linked and evaluated; an
+       evaluated graph whose top-level await is still running is refused
+       under `kSyncStrict`, waited for under `kSyncPumping` (Q8) and
+       returned under `kAsync`. The Q8 wait holds no
+       `SyncModuleLoadScope`: the walk it waits on (an `import()` inside the
+       awaited module) must keep running. From a microtask, a pumping load
+       is refused only while that evaluation is pending or before it starts;
+       a settled one returns its namespace.
+     - A call owns the evaluation it started (the module was instantiated
+       when it called `Evaluate()`). Only the owner evicts on a failed
+       `Evaluate()`, a termination or a deadline (`kThrow`, the boot), and
+       only while the key still maps to that module instance; an evaluation
+       started by an `import()` stays registered for the next caller. A
+       rejection evicts the instance whoever started it, so the next load
+       evaluates it again.
+     - Termination is checked before and after `Evaluate()` under every
+       policy, pumped or not, and before a rejection is thrown.
+     - A promise whose rejection the core turns into a throw is marked
+       handled before any pump (`kThrow`, the boot hold, an http entry), so
+       a late rejection is never also an unhandled one. `kReturnPending`
+       leaves it unmarked: the caller gets it back.
+     - One deadline covers an http(s) graph walk and the settle, for a
+       pumping load and for the boot.
+     - `loader::Quiesce` ends any wait: a pumping load or the boot hold
+       with the entry pending throws "The module loader is shutting down";
+       the hold over walks only returns `kSettled`.
+     - `RequireEsModule` of a module still evaluating (`kAsync`, or past a
+       `kReturnPending` deadline) returns its namespace unshaped: reading
+       the default export would throw a TDZ `ReferenceError`.
+     - The boot's ladder after the pump: termination (evict if still
+       pending), then a rejection (also when the hand-off is true), then
+       settled, then handed off (the promise if still pending), then, with
+       the entry pending, `loader::Quiesce` ("The module loader is shutting
+       down"), a boot off the home thread (its own text, no eviction), and
+       the deadline (evict, throw). The boot evicts on termination or the
+       deadline only an evaluation it started. A deadline that passes with only walks
+       running returns `kSettled`: each walk ends on its own transport
+       deadline and reports to its own importer.
+     - `RunMainEntry` keeps the evaluation promise `Evaluate()` returned, so
+       a late rejection is observed (B1); a caught `require()` of a
+       throwing module is not also an unhandled rejection (B2); an http
+       failure carries the loader's reason (B3).
+     - `RunEsModuleEntry`: a local entry is evaluated without a pump. Empty
+       when it fulfilled, the pending promise (unhandled, for the caller to
+       report) while its top-level await runs, a throw (marked handled,
+       evicted) when it rejected inside the call: a body that threw before
+       its first await, or a top-level await that resumed through
+       microtasks alone. An http(s) entry pumps platform work, with one
+       60 s deadline for the fetch and the settle, and throws at the
+       deadline, as today.
+     - Known, as the code being replaced behaves:
+       - Indirect cycles: a nested load whose graph imports a module still
+         evaluating up the stack, without its root being that module,
+         evaluates and sees that module's bindings in their TDZ. Only a
+         root evaluating up the stack throws `ERR_REQUIRE_CYCLE_MODULE`.
+       - A registered, uninstantiated file root with an http(s) import is
+         linked without a walk: each http edge falls back to the blocking
+         synchronous fetch and logs "module graph walk missed".
+       - A failing http(s) root is fetched twice, by the walk and then by
+         the blocking fallback, which logs "module graph walk missed" for
+         an ordinary 404.
+   - **JS-visible changes, both:**
+     - A boot rejection is fatal on both, at any poll; the boot deadline is
+       60 s instead of 120 s; timers run while the main entry boots.
+     - A pumping `require()` of a module whose top-level await is still
+       running waits for it instead of returning a namespace in its TDZ.
+     - A `require()` of a module still evaluating up the stack throws
+       `ERR_REQUIRE_CYCLE_MODULE` instead of returning a partial namespace.
+     - After `loader::Quiesce` every load throws "The module loader is
+       shutting down", replacing the four "empty namespace" texts.
+     - A local worker entry whose top-level await waits on a task (a timer,
+       I/O, a message) always returns before it settles, so messages wait
+       for it in the queue and its rejection reaches the parent through the
+       entry promise's handler, where one that settled within 1 s did both
+       inside the entry call. One that resumes through microtasks alone
+       still settles inside the entry call. iOS
+       EventLoopTests "runs an ES module worker entry whose top-level await
+       parks past the yield window" and the "outlived the settle window"
+       spec must still pass on adoption; their names may need rewording.
+     - A local worker entry whose top-level await rejects within 1 s after
+       waiting on a task took the synchronous error route and now takes the one a later rejection
+       already takes. iOS: the worker's own `onerror` runs first and the
+       worker keeps running, where before the parent got the error with
+       its line and the worker was terminated. Android: the worker's
+       `onerror` gets "Unhandled promise rejection: <detail>" instead of
+       the error. A body that throws before its first await, or a
+       rejection reached through microtasks alone, keeps the synchronous
+       route. No test pins the task-waiting case.
+   - **JS-visible changes, iOS:** a late main-entry rejection is fatal (it
+     was missed, B1); a failing http entry reports the loader's reason
+     inside "Cannot load ES module" (B3); an ES main entry has no 1 s window
+     before `UIApplicationMain`, it hands off as soon as `UIApplicationMain`
+     is queued.
+   - **JS-visible changes, Android:** a link failure evicts the root, so the
+     next `require()` recompiles it (Q6); a path containing `?` is one file
+     (Q5); termination at boot is fatal (Q2); `@JavaScriptImplementation`
+     and `inspector_modules` loads no longer get the boot hold (B5).
+   - **Verification:** `tests/EvaluationPolicyTest.cpp` (host: the
+     `Require()` factory, the policy integers, `IsEsModuleEntry`) and
+     `tests/v8/EvaluateTest.cpp` under the default, iOS and Android
+     configurations: every refusal, rejection shape, timeout and
+     termination order of `EvaluateModuleGraph`; file and http roots,
+     registry hits in each status, Q5–Q9, the three export shapes and the
+     unregistered-facade throw; boot settle, rejection at the first poll
+     and later, rejection over hand-off, deadline, termination over
+     settlement and before boot, hand-off with the loop reference count
+     back where it was, null predicate is strict, the graph-walk hold for
+     an un-awaited `import()` (both entry kinds) and its deadline, nested
+     boot calls, B2, and worker entries (pending at once, a synchronous
+     throw, http). Ownership: a Q8 wait on an `import()`-started evaluation
+     whose own walk must finish, no eviction of it at a deadline or
+     termination, eviction by instance, a settled async graph loaded from a
+     microtask, termination where nothing pumps (every policy, worker
+     entries, a registered root), no TDZ throw from `RequireEsModule` of a
+     pending module, no unhandled-rejection event for a pumped or boot
+     late rejection, one deadline over walk and settle, a non-root
+     dependency's top-level await, `ERR_REQUIRE_CYCLE_MODULE` under
+     `kSyncStrict`. Boot edges: off the home thread, after `Quiesce`,
+     termination with the entry pending, an http main entry and its 404,
+     `Quiesce` inside the hold and inside a pumping load. Lanes: host ASan+UBSan (fake and
+     ada), V8-linked ASan and plain, TSan on `CodeCacheTest`,
+     `ModuleImportTest`, `LoaderHostTest` and `EvaluateTest`, clang-format
+     22.1.8; syntax-checked against iOS's and NDK 27's headers.
+   - **Adoption, iOS** (paths under `NativeScript/`, lines at both
+     runtimes' `feat/runtime-common`, iOS `12cd4fe0`):
+     - Add `Boot.cpp`, `Evaluate.cpp` and `EvaluationPolicy.cpp` to the
+       RuntimeCommon target.
+     - `runtime/Tasks.h`/`.cpp`: add `static bool Empty()`.
+     - `runtime/Runtime.mm` `RunMainScript` (461-482): resolve the main
+       entry; an ES entry (`loader::IsEsModuleEntry`) calls
+       `loader::RunMainEntry(context, entry, {handOff = [] { return
+       !tns::Tasks::Empty(); }})`; a CommonJS one runs today's `require`,
+       then `loader::HoldBoot` with the same options. On `kHandedOff` with
+       a pending entry, attach the rejection handler (above). `JsError` and
+       `Terminated` stay fatal there. Delete `PollMainEntryEvaluation`
+       (491-508), `EvictMainEntry` (510-525) and their declarations
+       (`Runtime.h:83-87, 96-99`).
+     - `NativeScript.mm` `runMainApplication` (132-237): delete the backstop
+       (152-236: the first poll, the `for (;;)` loop at 170-211, the fatal
+       assembly at 219-235); keep `RunMainScript`, then `Tasks::Drain()`.
+     - `runtime/ModuleInternal.h`: delete `kModuleEvaluateDeadlineSeconds`,
+       `ModuleEvaluationPolicy`, `ModuleEvaluationOptions`,
+       `EvaluateModuleGraph` and `EntryEvaluationState` (9-52),
+       `CompileFileEsModule` (91-93), `PendingEntryEvaluation` (100-101),
+       `PollEntryEvaluation` (107-109) and `LoadESModule` (131-133); use
+       the core's types.
+     - `runtime/ModuleInternal.mm`: delete `BootEntryEvaluationOptions`
+       (54-70), `CanonicalizeModulePath` (93-100), `NamespaceHasOwn`,
+       `RegisteredModuleForPath` and `RequireExportsForNamespace`
+       (699-759), `CompileFileEsModule` (999-1006), the entry probes
+       (1011-1065), `LogEsmPhase` and the throw helpers (1068-1189),
+       `EvaluateModuleGraph` (1191-1372),
+       `ThrowIfLoadInterruptedByTermination` and `LoadESModule`
+       (1377-1598), and `IsModuleLoaderClosed` (104-106) if nothing else
+       uses it. `IsESModule` (38-41) becomes `loader::IsEsModuleEntry`.
+       `LoadModule`'s ES branch (809) calls `loader::RequireEsModule`;
+       `LoadScript` (934) calls `loader::LoadEsModule`.
+       `RequireEvaluationOptions` (78-87) builds the core's options
+       (`pumpRunLoop` becomes `pumpPlatformWork` at 68, 84, 348, 377, 544;
+       the JS argument keeps its name). `RunModule`'s ES branch (222-263)
+       serves workers and tooling through `loader::RunEsModuleEntry`.
+     - `Worker.mm` (570-628): use the promise `RunEsModuleEntry` returned
+       instead of the `PendingEntryEvaluation` re-probe (576); the handlers
+       stay.
+     - `inspector/JsV8InspectorClient.mm` (1560): `inspector_modules.mjs`
+       through `RunEsModuleEntry`; its catches (1561-1568) already cover
+       `JsError` and `Terminated`.
+   - **Adoption, Android** (paths under `test-app/runtime/src/main/`, lines
+     at `80193feec`):
+     - Nothing to list in the build.
+     - `java/com/tns/Runtime.java` `run()` (922-930): call a new main-only
+       JNI method. Its C++ side calls `loader::RunMainEntry(context, path,
+       {})` (null hand-off: strict) for an ES entry, or today's `Load`
+       then `loader::HoldBoot(context, {})` for a CommonJS one, and makes
+       `JsError` and `Terminated` fatal (C5, Q2): `runModule`'s ladder in
+       `cpp/com_tns_Runtime.cpp` (222-258) swallows `Terminated` (247-248).
+     - `cpp/Runtime.cpp`: delete `HoldBootBackstop` (342-419) and its calls
+       in `RunModule` (429, 435). `runModule` keeps serving
+       `@JavaScriptImplementation` (`Runtime.java:1077`) and
+       `inspector_modules` without a hold.
+     - `cpp/ModuleInternal.h`: delete 20-68 (the deadline constant, policy,
+       entry state, options and `EvaluateModuleGraph`), `IsESModule` (96),
+       `LoadESModule` (112-113), `CompileFileEsModule` (142-143),
+       `PendingEntryEvaluation` (154-155) and `PollEntryEvaluation`
+       (164-166).
+     - `cpp/ModuleInternal.cpp`: delete `RejectionDetail` and
+       `PromiseRejectionMessage` (51-115), `BootEntryEvaluationOptions`
+       (229-241), `NamespaceHasOwn`, `RegisteredModuleForPath` and
+       `RequireExportsForNamespace` (798-856), `CompileFileEsModule`
+       (1085-1091), `LogEsmPhase`, `DescribeModuleStatus`,
+       `ClassifyV8Failure` and the anonymous namespace (1094-1233),
+       `EvaluateModuleGraph` (1235-1368), the entry probes (1373-1436) and
+       `LoadESModule` (1443-1617). `LoadModule`'s ES branch (884, 898-900)
+       calls `loader::RequireEsModule`; `RequireEvaluationOptions`
+       (247-258) builds the core's options (`pumpRunLoop` at 236, 253,
+       270, 298, 358, 595). `Load`'s ES branch (633-649) serves the worker
+       through `loader::RunEsModuleEntry`. `inspector_modules` is loaded by
+       bare name through `require()`, not as an entry. A
+       `@JavaScriptImplementation` `.mjs` (`Runtime.java:1077`) must define
+       its class before `createJSInstance` goes on, so it loads through
+       `loader::LoadEsModule` with `Require(kSyncPumping)`, which pumps V8
+       tasks only: one whose top-level await waits on a timer is
+       unsupported, and throws the timeout after 60 s.
+     - `cpp/WorkerWrapper.cpp` (641-690): use the promise
+       `RunEsModuleEntry` returned instead of the re-probe (642); the
+       handlers stay.
+     - `cpp/JsV8InspectorClient.cpp` `init()` (1218-1246): catch `JsError`
+       and `Terminated` around `registerModules()`; it catches only
+       `NativeScriptException` (1242-1245).
+   - **Specs to add on adoption** (shared tests, both runtimes): one module
+     instance for `import()` then `require()` of the same `.mjs`, and the
+     reverse, which gates Q5; a `createPumpingRequire` of a module whose
+     top-level await is still running gets its settled exports (Q8); a
+     `require()` cycle through a static import throws
+     `ERR_REQUIRE_CYCLE_MODULE` (Q9). Comments that describe the entry
+     pump go stale: Android `esmEntryTimerWorker.mjs` (its timer now fires
+     in the worker's loop), `esmEntryNeverSettlesWorker.mjs` and the
+     terminate spec in `testWorkerEsmEntry.js`, iOS
+     `workerTerminate/parkedEntryWorker.mjs` and the "any point of its
+     startup" spec in `WorkerTerminateTests.js`; their expectations hold.
+   - **Left for step 8:** the CommonJS main entry moves into
+     `RunMainEntry`, and `HoldBoot` loses its last caller; `require()`'s
+     resolver, cache and wrapper; the `createRequire` binding and
+     `require-factory.js`'s policy plumbing (`Transitional.h`).
 8. **CJS core:** the resolver (A4–A7), the require cache and wrapper.
    `Module.java` becomes JNI wrappers. iOS turns on `walkNodeModules`, and the
    shared-test `xit`s must pass.

@@ -23,6 +23,7 @@
 #include "ns/V8Flags.h"
 #include "ns/V8Helpers.h"
 #include "ns/loader/CodeCacheQueue.h"
+#include "ns/loader/EvaluationPolicy.h"
 #include "ns/loader/FileCompile.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
@@ -63,7 +64,6 @@ constexpr size_t kOffThreadCompileThresholdBytes = 32 * 1024;
 // this size: deserializing costs about 1 to 2.5 ms per MB there, so below it
 // the hop costs the walk more latency than the isolate's thread saves.
 constexpr size_t kOffThreadCacheConsumeThresholdBytes = 256 * 1024;
-constexpr double kDefaultPumpedTimeoutSeconds = 60.0;
 // How long Quiesce waits for background compiles once the loop that would
 // serve their GC requests has stopped.
 constexpr std::chrono::seconds kUnservedDrainLimit{10};
@@ -1189,7 +1189,7 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
                               const ModuleGraphRoot& root,
                               double timeoutSeconds) {
   if (timeoutSeconds <= 0.0) {
-    timeoutSeconds = kDefaultPumpedTimeoutSeconds;
+    timeoutSeconds = kModuleSettleSeconds;
   }
   // One deadline for the wait and for every fetch the walk issues, taken
   // before the walk starts: local modules compile inline inside it.
@@ -1270,6 +1270,20 @@ bool RunModuleGraphLoadPumped(v8::Isolate* isolate,
 
 bool HasPendingGraphWork() {
   return g_walksRunning.load(std::memory_order_acquire) > 0;
+}
+
+bool HasPendingGraphWork(v8::Isolate* isolate) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr) {
+    return false;
+  }
+  for (const std::weak_ptr<AsyncGraphLoad>& weak : state->graph.loads) {
+    const std::shared_ptr<AsyncGraphLoad> load = weak.lock();
+    if (load != nullptr && load->running) {
+      return true;
+    }
+  }
+  return false;
 }
 
 v8::MaybeLocal<v8::Module> LoadHttpModuleForUrl(v8::Isolate* isolate,

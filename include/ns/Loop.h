@@ -68,7 +68,7 @@ class Loop {
   // A failure inside a task the pump runs is handled by the loop and never
   // reaches the caller; the caller learns only the result and its own state.
   // A pump never runs a hook that may not return (such as iOS's
-  // UIApplicationMain): the boot backstop alternates short pumps with it.
+  // UIApplicationMain): a boot hands off to it instead (ns/loader/Boot.h).
   virtual PumpResult PumpUntil(
       const Deadline& deadline, const std::function<bool()>& settled,
       PumpMode mode, const std::function<void(int waitMs)>& idle = nullptr) = 0;
