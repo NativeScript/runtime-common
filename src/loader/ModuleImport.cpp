@@ -995,6 +995,18 @@ void ImportFile(v8::Isolate* isolate, v8::Local<v8::Context> context,
                 ModuleLoaderState& state, ModuleResolution resolution,
                 v8::Local<v8::Promise::Resolver> resolver,
                 std::string normalizedSpec) {
+  // A registered module past linking (and not errored) is where the walk
+  // would stop at once, completing inside StartModuleGraphLoad: settle as
+  // its completion would, without a walk.
+  v8::Local<v8::Module> registered =
+      FindRegisteredModule(isolate, resolution.key);
+  if (!registered.IsEmpty() &&
+      registered->GetStatus() != v8::Module::kUninstantiated &&
+      registered->GetStatus() != v8::Module::kErrored) {
+    v8::TryCatch tc(isolate);
+    SettleFileImport(isolate, context, resolution, resolver, normalizedSpec);
+    return;
+  }
   const uint64_t importId = state.imports.nextFileImportId++;
   state.imports.fileImports[importId].Reset(isolate, resolver);
   // Built before the completion takes `resolution`.
