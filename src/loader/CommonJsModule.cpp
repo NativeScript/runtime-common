@@ -39,12 +39,17 @@ v8::MaybeLocal<v8::Value> CommonJsModuleEvaluationSteps(
   } catch (const std::exception& error) {
     JsError(std::string("C++ exception: ") + error.what()).ThrowToV8(isolate);
     return v8::MaybeLocal<v8::Value>();
-  }
-  if (module
-          ->SetSyntheticModuleExport(isolate, ToV8String(isolate, "default"),
-                                     exports)
-          .IsNothing()) {
+  } catch (...) {
+    JsError("C++ exception").ThrowToV8(isolate);
     return v8::MaybeLocal<v8::Value>();
+  }
+  for (const char* name : {"default", "module.exports"}) {
+    if (module
+            ->SetSyntheticModuleExport(isolate, ToV8String(isolate, name),
+                                       exports)
+            .IsNothing()) {
+      return v8::MaybeLocal<v8::Value>();
+    }
   }
   v8::Local<v8::Promise::Resolver> done;
   if (!v8::Promise::Resolver::New(context).ToLocal(&done) ||
@@ -58,8 +63,8 @@ v8::MaybeLocal<v8::Value> CommonJsModuleEvaluationSteps(
 
 v8::Local<v8::Module> CreateCommonJsModule(v8::Isolate* isolate,
                                            v8::Local<v8::String> url) {
-  const std::array<v8::Local<v8::String>, 1> exportNames{
-      ToV8String(isolate, "default")};
+  const std::array<v8::Local<v8::String>, 2> exportNames{
+      ToV8String(isolate, "default"), ToV8String(isolate, "module.exports")};
   return v8::Module::CreateSyntheticModule(
       isolate, url,
       v8::MemorySpan<const v8::Local<v8::String>>(exportNames.data(),

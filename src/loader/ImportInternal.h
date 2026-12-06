@@ -54,6 +54,7 @@ struct ParkedImport {
   v8::Global<v8::Module> module;
   v8::Global<v8::Promise::Resolver> resolver;
   std::string normalizedSpec;
+  bool json = false;
 };
 
 struct ImportState {
@@ -89,8 +90,9 @@ v8::MaybeLocal<v8::Module> CreateJsonModule(
     const std::string& key, const std::string& url, std::string filePath);
 
 // The import of a CommonJS file, named `url`: a synthetic module whose
-// `default` export is platform::RequireFileForImport of the file the
-// registry records for it, read when it evaluates. Register it before it
+// `default` and `module.exports` exports, as in Node, are
+// platform::RequireFileForImport of the file the registry records for it,
+// read when it evaluates. Register it before it
 // evaluates. Isolate thread.
 v8::Local<v8::Module> CreateCommonJsModule(v8::Isolate* isolate,
                                            v8::Local<v8::String> url);

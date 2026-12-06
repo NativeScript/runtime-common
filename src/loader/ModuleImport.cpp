@@ -749,10 +749,11 @@ std::string ReferrerKeyFromOrigin(v8::Isolate* isolate,
 
 // Links and evaluates `module` for an import() and settles `resolver` with
 // its namespace once its evaluation, top-level await included, has finished,
-// or with why it failed. Its evaluation must not be on the stack.
+// or with why it failed. `json` is whether it is a JSON module. Its
+// evaluation must not be on the stack.
 void LinkAndEvaluateForImport(v8::Isolate* isolate,
                               v8::Local<v8::Context> context,
-                              v8::Local<v8::Module> module,
+                              v8::Local<v8::Module> module, bool json,
                               v8::Local<v8::Promise::Resolver> resolver,
                               const std::string& normalizedSpec) {
   v8::HandleScope handleScope(isolate);
@@ -785,7 +786,7 @@ void LinkAndEvaluateForImport(v8::Isolate* isolate,
                normalizedSpec.c_str());
       // A synthetic module's steps throw rather than reject: what a CommonJS
       // file throws is what its import() rejects with.
-      const bool thrownByModule = module->IsSyntheticModule() &&
+      const bool thrownByModule = module->IsSyntheticModule() && !json &&
                                   evaluateTc.HasCaught() &&
                                   !evaluateTc.HasTerminated();
       resolver
@@ -889,7 +890,7 @@ void SettleParkedImports(v8::Isolate* isolate) {
     }
     v8::Local<v8::Context> context = entry.context.Get(isolate);
     v8::Context::Scope contextScope(context);
-    LinkAndEvaluateForImport(isolate, context, module,
+    LinkAndEvaluateForImport(isolate, context, module, entry.json,
                              entry.resolver.Get(isolate), entry.normalizedSpec);
   }
   if (evaluating.empty()) {
@@ -923,7 +924,7 @@ void SettleParkedImportsMicrotask(
 // task under a nested checkpoint) and then settles as an import of a module
 // whose evaluation has started does.
 void ParkImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
-                ImportState& imports, v8::Local<v8::Module> module,
+                ImportState& imports, v8::Local<v8::Module> module, bool json,
                 v8::Local<v8::Promise::Resolver> resolver,
                 const std::string& normalizedSpec) {
   ParkedImport entry;
@@ -931,6 +932,7 @@ void ParkImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
   entry.module.Reset(isolate, module);
   entry.resolver.Reset(isolate, resolver);
   entry.normalizedSpec = normalizedSpec;
+  entry.json = json;
   imports.parkedImports.push_back(std::move(entry));
   if (imports.parkedMicrotaskQueued) {
     return;
@@ -972,14 +974,15 @@ void SettleFileImport(v8::Isolate* isolate, v8::Local<v8::Context> context,
       return;
     }
 
+    const bool json = IsJsonResolution(resolution, module);
     if (IsEvaluationInProgress(module->GetStatus())) {
       if (ModuleLoaderState* state = OpenStateFor(isolate)) {
-        ParkImport(isolate, context, state->imports, module, resolver,
+        ParkImport(isolate, context, state->imports, module, json, resolver,
                    normalizedSpec);
       }
       return;
     }
-    LinkAndEvaluateForImport(isolate, context, module, resolver,
+    LinkAndEvaluateForImport(isolate, context, module, json, resolver,
                              normalizedSpec);
   } catch (const JsError& error) {
     RejectWithJsError(isolate, context, resolver, error);
@@ -1156,7 +1159,8 @@ void ImportHttp(v8::Isolate* isolate, v8::Local<v8::Context> context,
     } else if (IsEvaluationInProgress(status)) {
       // Otherwise a static import is evaluating it.
       if (!QueueWaiterIfInFlight(isolate, imports, key, existing, resolver)) {
-        ParkImport(isolate, context, imports, existing, resolver, requestUrl);
+        ParkImport(isolate, context, imports, existing,
+                   existing->IsSyntheticModule(), resolver, requestUrl);
       }
       return;
     } else if (status != v8::Module::kEvaluated) {

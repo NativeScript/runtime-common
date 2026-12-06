@@ -572,9 +572,10 @@ void CommonJsCases() {
          "import('./cjs/plain.js').then(m => [m.default === __requireFile('" +
              g_mode.root + "/cjs/plain.js'), globalThis.cjsRuns])",
          "OK [true,1]");
-  Expect("CommonJS .js exports only default",
-         "import('./cjs/exports.js').then(m => [Object.keys(m), m.default])",
-         "OK [[\"default\"],{\"a\":1,\"b\":2}]");
+  Expect("CommonJS .js exports default and module.exports",
+         "import('./cjs/exports.js').then(m => [Object.keys(m), m.default,"
+         " m['module.exports'] === m.default])",
+         "OK [[\"default\",\"module.exports\"],{\"a\":1,\"b\":2},true]");
   Expect("CommonJS .js static default import",
          "import('./cjs/static-default.mjs').then(m => m.default)", "OK 2");
   Expect("CommonJS .js has no named exports", "import('./cjs/named.mjs')",

@@ -47,10 +47,11 @@ v8::MaybeLocal<v8::Script> CompileFileClassicScript(
 //   function first, and is an ES module when that fails on an import or
 //   export statement or import.meta, or on top-level await or a redeclared
 //   CommonJS name and it then compiles as a module. A CommonJS file becomes a
-//   synthetic module whose `default` export is platform::RequireFileForImport
-//   of the file, read when it evaluates; its syntax errors surface there. The
-//   format is remembered for the file's Stat, in the isolate and in the
-//   kEsModule code cache file, so a file is detected once.
+//   synthetic module whose `default` and `module.exports` exports are
+//   platform::RequireFileForImport of the file, read when it evaluates; its
+//   syntax errors surface there. The format is remembered for the file's
+//   Stat: in the isolate, and across isolates and boots in the kEsModule code
+//   cache file while the code cache is on.
 // - anything else: an ES module, wrapped in platform::FileModuleSourceWrap.
 // Fails as CompileFileEsModule does. Isolate thread, under the Locker, inside
 // a HandleScope.
