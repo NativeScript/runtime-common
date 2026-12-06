@@ -146,6 +146,8 @@ void PutU32At(std::string& bytes, size_t offset, uint32_t value) {
   }
 }
 
+void TestVersion() { Check(kCodeCacheFormatVersion == 3, "version: 3"); }
+
 void TestNaming() {
   Check(CodeCacheKey("/root/app/a/b.mjs", "/root/app") == "a/b.mjs",
         "key: app files are relative to the app root");
@@ -164,9 +166,18 @@ void TestNaming() {
   Check(CodeCacheFileName("a", CodeCacheKind::kClassicScript) ==
             "af63dc4c8601ec8c.cache",
         "name: FNV-1a of 'a', classic suffix");
+  Check(CodeCacheFileName("a", CodeCacheKind::kCommonJsFunction) ==
+            "af63dc4c8601ec8c.fcache",
+        "name: FNV-1a of 'a', CommonJS function suffix");
   Check(CodeCacheFileName("x.js", CodeCacheKind::kEsModule) !=
-            CodeCacheFileName("x.js", CodeCacheKind::kClassicScript),
+                CodeCacheFileName("x.js", CodeCacheKind::kClassicScript) &&
+            CodeCacheFileName("x.js", CodeCacheKind::kCommonJsFunction) !=
+                CodeCacheFileName("x.js", CodeCacheKind::kClassicScript) &&
+            CodeCacheFileName("x.js", CodeCacheKind::kCommonJsFunction) !=
+                CodeCacheFileName("x.js", CodeCacheKind::kEsModule),
         "name: the kinds get different files");
+  Check(CodeCacheFileName("x.js", static_cast<CodeCacheKind>(4)).empty(),
+        "name: none for an unknown kind");
   Check(CodeCacheFileName("a/b-c.js", CodeCacheKind::kClassicScript) !=
             CodeCacheFileName("a-b/c.js", CodeCacheKind::kClassicScript),
         "name: no flattening collision");
@@ -193,6 +204,18 @@ void TestEntryFor() {
                            FileInfo{false, 0, "t1"},
                            fake_platform::MutableLoaderConfig()),
         "entry: off for a non-file");
+  Check(!CodeCacheEntryFor("/root/app/a.js", static_cast<CodeCacheKind>(4),
+                           info, fake_platform::MutableLoaderConfig()),
+        "entry: off for an unknown kind");
+  std::optional<CodeCacheEntry> function =
+      CodeCacheEntryFor("/root/app/a.js", CodeCacheKind::kCommonJsFunction,
+                        info, fake_platform::MutableLoaderConfig());
+  Check(function && function->kind == CodeCacheKind::kCommonJsFunction &&
+            function->format == ModuleFormat::kNone &&
+            function->file ==
+                tempRoot + "/cache/" +
+                    CodeCacheFileName("a.js", CodeCacheKind::kCommonJsFunction),
+        "entry: a CommonJS function");
   std::optional<CodeCacheEntry> entry =
       CodeCacheEntryFor("/root/app/a.mjs", CodeCacheKind::kEsModule, info,
                         fake_platform::MutableLoaderConfig());
@@ -230,6 +253,16 @@ void TestRoundTrip() {
   Check(!WriteCodeCache(entry, kPayload.data(), 0),
         "round trip: an empty payload is not written");
   Check(!WriteCodeCache(entry, nullptr, 4), "round trip: no payload");
+
+  const CodeCacheEntry function = EntryFor(
+      "/root/app/f.js", CodeCacheKind::kCommonJsFunction, Info(42, "100.5"));
+  Check(Write(function), "round trip: write a CommonJS function cache");
+  Check(HasFreshCodeCache(function) && LoadsPayload(function),
+        "round trip: the CommonJS function payload comes back");
+  Check(ReadAll(function.file) == ValidFile(function),
+        "round trip: the CommonJS function layout on disk");
+  Check(FreshModuleFormat(function) == ModuleFormat::kNone,
+        "round trip: a CommonJS function cache has no format");
 }
 
 void TestStaleness() {
@@ -262,6 +295,24 @@ void TestStaleness() {
   CodeCacheEntry otherKind = entry;
   otherKind.kind = CodeCacheKind::kEsModule;
   Check(!HasFreshCodeCache(otherKind), "stale: the other kind");
+
+  // Each kind has a file of its own; the header's kind guards a file found
+  // under another kind's name.
+  for (CodeCacheKind kind :
+       {CodeCacheKind::kEsModule, CodeCacheKind::kCommonJsFunction}) {
+    CodeCacheEntry other = entry;
+    other.kind = kind;
+    other.format = kind == CodeCacheKind::kEsModule ? ModuleFormat::kEsModule
+                                                    : ModuleFormat::kNone;
+    Check(!HasFreshCodeCache(other) && !LoadCodeCache(other) &&
+              !FreshModuleFormat(other),
+          "stale: a classic script cache read as another kind");
+  }
+  const CodeCacheEntry function = EntryFor(
+      "/root/app/s.js", CodeCacheKind::kCommonJsFunction, Info(7, "t1"));
+  WriteAll(function.file, ReadAll(entry.file));
+  Check(!HasFreshCodeCache(function) && !LoadCodeCache(function),
+        "stale: a classic script cache under the function's name");
 
   Check(HasFreshCodeCache(entry) && LoadsPayload(entry),
         "stale: the original still matches");
@@ -301,6 +352,23 @@ void TestModuleFormat() {
   Check(Write(script), "format: write a classic script cache");
   Check(HasFreshCodeCache(script) && LoadsPayload(script),
         "format: a classic script cache has no format");
+
+  const CodeCacheEntry function = EntryFor(
+      "/root/app/f.js", CodeCacheKind::kCommonJsFunction, Info(5, "t1"));
+  for (ModuleFormat format :
+       {ModuleFormat::kCommonJs, ModuleFormat::kEsModule}) {
+    for (const CodeCacheEntry* base : {&script, &function}) {
+      CodeCacheEntry wrong = *base;
+      wrong.format = format;
+      const bool marker = format == ModuleFormat::kCommonJs;
+      Check(!WriteCodeCache(wrong, marker ? nullptr : kPayload.data(),
+                            marker ? 0 : kPayload.size()),
+            "format: only an ES module cache records a module format");
+    }
+  }
+  CodeCacheEntry unknown = esm;
+  unknown.kind = static_cast<CodeCacheKind>(4);
+  Check(!Write(unknown), "format: an unknown kind is not written");
 }
 
 void TestCorruption() {
@@ -331,6 +399,11 @@ void TestCorruption() {
     std::string bytes = valid;
     PutU32At(bytes, 4, kCodeCacheFormatVersion + 1);
     cases.push_back({"corrupt: format version", bytes});
+  }
+  {
+    std::string bytes = valid;
+    PutU32At(bytes, 4, 2);
+    cases.push_back({"corrupt: format version 2", bytes});
   }
   {
     std::string bytes = valid;
@@ -488,6 +561,7 @@ void TestWriter() {
 
 int main() {
   tempRoot = MakeTempDir();
+  TestVersion();
   TestNaming();
   TestEntryFor();
   TestRoundTrip();

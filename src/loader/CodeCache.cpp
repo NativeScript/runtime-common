@@ -119,6 +119,19 @@ bool MakeDirectories(const std::string& dir) {
   return (mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST) && IsDirectory(dir);
 }
 
+// Whether a file of `kind` may record `format`. False for an unknown kind.
+bool FormatFits(CodeCacheKind kind, uint32_t format) {
+  switch (kind) {
+    case CodeCacheKind::kEsModule:
+      return format == static_cast<uint32_t>(ModuleFormat::kEsModule) ||
+             format == static_cast<uint32_t>(ModuleFormat::kCommonJs);
+    case CodeCacheKind::kClassicScript:
+    case CodeCacheKind::kCommonJsFunction:
+      return format == static_cast<uint32_t>(ModuleFormat::kNone);
+  }
+  return false;
+}
+
 // The open cache file positioned at its payload, or -1 when it is not a cache
 // for exactly `entry`, in `entry.format` unless `anyFormat`. `format` is the
 // one it records. Every length is checked against the expected values and
@@ -148,12 +161,8 @@ int OpenValidated(const CodeCacheEntry& entry, bool anyFormat,
   if (valid) {
     const bool marker =
         header.format == static_cast<uint32_t>(ModuleFormat::kCommonJs);
-    const bool known =
-        entry.kind == CodeCacheKind::kEsModule
-            ? marker || header.format ==
-                            static_cast<uint32_t>(ModuleFormat::kEsModule)
-            : header.format == static_cast<uint32_t>(ModuleFormat::kNone);
-    valid = known && (header.payloadLength == 0) == marker &&
+    valid = FormatFits(entry.kind, header.format) &&
+            (header.payloadLength == 0) == marker &&
             (anyFormat || header.format == static_cast<uint32_t>(entry.format));
   }
   if (valid) {
@@ -283,8 +292,15 @@ std::string CodeCacheFileName(std::string_view key, CodeCacheKind kind) {
   char hex[17];
   std::snprintf(hex, sizeof(hex), "%016llx",
                 static_cast<unsigned long long>(Fnv1a64(key)));
-  return std::string(hex) +
-         (kind == CodeCacheKind::kEsModule ? ".mcache" : ".cache");
+  switch (kind) {
+    case CodeCacheKind::kClassicScript:
+      return std::string(hex) + ".cache";
+    case CodeCacheKind::kEsModule:
+      return std::string(hex) + ".mcache";
+    case CodeCacheKind::kCommonJsFunction:
+      return std::string(hex) + ".fcache";
+  }
+  return std::string();
 }
 
 std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
@@ -297,7 +313,11 @@ std::optional<CodeCacheEntry> CodeCacheEntryFor(std::string_view logicalPath,
   }
   CodeCacheEntry entry;
   entry.key = CodeCacheKey(logicalPath, config.appRoot);
-  entry.file = config.codeCacheDir + "/" + CodeCacheFileName(entry.key, kind);
+  const std::string name = CodeCacheFileName(entry.key, kind);
+  if (name.empty()) {
+    return std::nullopt;
+  }
+  entry.file = config.codeCacheDir + "/" + name;
   entry.sourcePath = std::string(logicalPath);
   entry.kind = kind;
   entry.format = kind == CodeCacheKind::kEsModule ? ModuleFormat::kEsModule
@@ -352,8 +372,9 @@ std::optional<CodeCacheBytes> LoadCodeCache(const CodeCacheEntry& entry) {
 bool WriteCodeCache(const CodeCacheEntry& entry, const uint8_t* payload,
                     size_t length) {
   const bool marker = entry.format == ModuleFormat::kCommonJs;
-  if (marker ? payload != nullptr || length != 0
-             : payload == nullptr || length == 0 || length > INT_MAX) {
+  if (!FormatFits(entry.kind, static_cast<uint32_t>(entry.format)) ||
+      (marker ? payload != nullptr || length != 0
+              : payload == nullptr || length == 0 || length > INT_MAX)) {
     return false;
   }
   const std::string header = EncodeCodeCacheHeader(entry, length);
