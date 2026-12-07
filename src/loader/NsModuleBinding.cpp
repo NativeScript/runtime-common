@@ -451,17 +451,14 @@ void CreateRequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   info.GetReturnValue().Set(RequireFunctionFor(context, dir, options));
 }
 
-void AppUrlToPathCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+void FileUrlToPathCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   if (info.Length() < 1 || !info[0]->IsString()) {
-    throw JsError("appUrlToPath expects a URL string", JsErrorType::kTypeError);
-  }
-  const std::string url = ToString(isolate, info[0]);
-  if (url.rfind("app:", 0) != 0) {
-    return;
+    throw JsError("fileUrlToPath expects a URL string",
+                  JsErrorType::kTypeError);
   }
   const std::optional<std::string> path =
-      FileUrlToPath(url, LoaderConfigFor(isolate));
+      FileUrlToPath(ToString(isolate, info[0]), LoaderConfigFor(isolate));
   if (path) {
     info.GetReturnValue().Set(ToV8String(isolate, *path));
   }
@@ -520,8 +517,8 @@ bool BuildNsModuleBinding(v8::Local<v8::Context> context,
 
 bool BuildNsUrlBinding(v8::Local<v8::Context> context,
                        v8::Local<v8::Object> binding) {
-  return Install(context, binding, "appUrlToPath",
-                 GuardedCallback<AppUrlToPathCallback>);
+  return Install(context, binding, "fileUrlToPath",
+                 GuardedCallback<FileUrlToPathCallback>);
 }
 
 }  // namespace nativescript::common::loader

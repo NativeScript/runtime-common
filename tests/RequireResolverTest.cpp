@@ -397,6 +397,14 @@ void TestAppRootAndAbsolute() {
   ExpectRequire("app:lib/plain.js", kRoot,
                 "unresolved: Cannot find module 'app:lib/plain.js' "
                 "[MODULE_NOT_FOUND]");
+  // file: URLs too, through the virtual roots and aliases.
+  ExpectRequire("file:///app/lib/plain", "/opt", "file /data/app/lib/plain.js");
+  ExpectRequire("file:///data/alias/app/lib/plain.js#x", "/opt",
+                "file /data/app/lib/plain.js");
+  ExpectRequire("FILE:///data/app/sub/", kRoot, "file /data/app/sub/index.js");
+  ExpectRequire("file://host/data/app/a.js", kRoot,
+                "unresolved: Cannot find module 'file://host/data/app/a.js' "
+                "[MODULE_NOT_FOUND]");
   // A device path, aliases moved onto appRoot's spelling (B1).
   ExpectRequire("/data/app/a", "/opt", "file /data/app/a.js");
   ExpectRequire("/data/alias/app/a", "/opt", "file /data/app/a.js");
@@ -650,7 +658,8 @@ void TestAgreesWithImport() {
        {"../lib/util.mjs", "../lib/plain.js", "./../lib/data.json",
         "~/lib/util.mjs", "/data/alias/app/lib/util.mjs",
         "/data/app/./lib/../lib/plain.js", "../a.js", "./deeper/x.js",
-        "./deeper/../../a.js", "app:///lib/util.mjs"}) {
+        "./deeper/../../a.js", "app:///lib/util.mjs",
+        "file:///data/app/lib/util.mjs"}) {
     PackageJsonCache packages;
     const RequireResolution required =
         ResolveRequire(specifier, "/data/app/sub", config, packages);

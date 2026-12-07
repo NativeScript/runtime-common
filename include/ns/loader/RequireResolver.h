@@ -55,8 +55,9 @@ struct RequireResolution {
 // - "./", "../", "." and "..": against fromDir.
 // - "~/", "~x" or "~": below appRoot, a ".." never climbing above it.
 // - "/": a device path.
-// - "app:": the path FileUrlToPath gives, a directory only when the URL's
-//   path ends in '/'; unresolved, with nothing tried, when it gives none.
+// - A file: or app: URL: the path FileUrlToPath gives, a directory only when
+//   the URL's path ends in '/'; unresolved, with nothing tried, when it gives
+//   none.
 // - Anything else is a package name, looked up in each
 //   RequireLookupPaths(fromDir) directory that platform::Stat reports as a
 //   directory, in turn (one Stat each).
@@ -113,8 +114,8 @@ RequireResolution ResolveMainEntry(const LoaderConfig& config,
 // it, the result is fromDir's. A kInvalidPackage from fromDir is not retried.
 // Any other name is read as an absolute URL:
 // - http: and https: are kUrl, verbatim;
-// - file: and app: resolve the path FileUrlToPath gives as an absolute name,
-//   and are unresolved when it gives none; the specifier stays the URL, as
+// - file: and app: resolve as ResolveRequire resolves them; the specifier
+//   stays the URL, as
 //   Node does for a file: URL object (this also takes the URL as a string,
 //   since the runtimes stringify the URL objects they are given);
 // - any other scheme, data: and blob: included, is kInvalidEntryUrl.

@@ -37,11 +37,11 @@ namespace nativescript::common::loader {
 bool BuildNsModuleBinding(v8::Local<v8::Context> context,
                           v8::Local<v8::Object> binding, bool diagnostics);
 
-// Adds to `binding` appUrlToPath(url): the real path FileUrlToPath gives for
-// an app: URL string, or undefined for one that names none (a host other
-// than localhost, an opaque path, an encoded '/') and for any other scheme.
-// A non-string throws a TypeError. Same failure contract as
-// BuildNsModuleBinding.
+// Adds to `binding` fileUrlToPath(url): the path FileUrlToPath gives for a
+// file: or app: URL string, so a URL the runtime spells for an app file
+// (app:, appRootOrigin, a virtual root) gives the file's real path; undefined
+// where it gives none. A non-string throws a TypeError. Same failure
+// contract as BuildNsModuleBinding.
 bool BuildNsUrlBinding(v8::Local<v8::Context> context,
                        v8::Local<v8::Object> binding);
 

@@ -242,7 +242,7 @@ RequireResolution ResolveRequire(std::string_view specifier,
                directoryOnly || specifier == "~");
   } else if (specifier[0] == '/') {
     lookup.Try(CanonicalFilePath(specifier, config), directoryOnly);
-  } else if (StartsWith(specifier, "app:")) {
+  } else if (IsFileOrAppUrl(specifier)) {
     const std::optional<platform::UrlParts> url =
         platform::ParseUrl(specifier, std::string_view());
     const std::optional<std::string> path = FileUrlToPath(specifier, config);

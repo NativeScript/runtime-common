@@ -3155,10 +3155,12 @@ These are cheap and catch most port-style regressions without a device.
        `localhost` names nothing (Q3): `app://images/x.png` is not
        `app:///images/x.png`.
        - `import`, `import()` and worker entries took `app:` already.
-       - `require('app:///x')` and `require.resolve` resolve the path
-         `FileUrlToPath` gives, as an absolute name, a directory only
-         when the URL's path ends in `/`; `require.resolve.paths` gives
-         `[appRoot]`. Node's `require` takes no URLs; `app:` is ours.
+       - `require` and `require.resolve` take a `file:` or `app:` URL,
+         resolving the path `FileUrlToPath` gives as an absolute name, a
+         directory only when the URL's path ends in `/`. So a runtime's
+         own spelling (iOS's legacy `file:///app/…`) works too.
+         `require.resolve.paths` gives `[appRoot]` for `app:`. Node's
+         `require` takes no URLs.
        - `createRequire(url)`: `ns-module.js` hands an `app:` URL
          (string or URL object) to the native mint as is; the mint maps
          it with `FileUrlToPath` and takes its directory, or the path
@@ -3166,11 +3168,15 @@ These are cheap and catch most port-style regressions without a device.
          root). `file:` URLs keep their JS handling, which reads a
          string's `#` as part of the path, as legacy origins spell it.
        - `fileURLToPath` (`ns:url`, re-exported by `node:url`) takes an
-         `app:` URL and returns the real path through the binding's
-         `appUrlToPath` (`BuildNsUrlBinding`), in both origin modes, so
-         it works with file APIs. A trailing `/` is kept, as for `file:`.
-         Node throws for any scheme but `file:`, so no Node code depends
-         on the difference. `file:` stays all JS.
+         `app:` URL too, and maps both schemes through the binding's
+         `fileUrlToPath` (`BuildNsUrlBinding`, i.e. `FileUrlToPath`). So
+         `app:` URLs, appRootOrigin and the virtual roots give the real
+         path, `fileURLToPath(import.meta.url)` included, in both origin
+         modes, and every result is canonical as `require.resolve`'s is.
+         A trailing `/` is kept. Differences from Node: `app:` (Node
+         throws), the virtual roots, and the alias spellings; a `file:`
+         URL `FileUrlToPath` refuses (an encoded `\` or NUL) decodes as
+         Node does.
        - `import.meta.resolve` is not added for this: it returns URLs,
          and bundlers rewrite `import.meta` in the CommonJS most apps
          ship.

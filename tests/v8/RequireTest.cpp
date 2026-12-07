@@ -488,17 +488,26 @@ void TestResolve() {
            Run("require('app://sub/twin')"),
            "THROW Error: Cannot find module 'app://sub/twin' "
            "[MODULE_NOT_FOUND]");
-  ExpectEq("appUrlToPath",
-           Run("[__nsUrl.appUrlToPath('app:///sub/a%20b.js?x#y'),"
-               " __nsUrl.appUrlToPath('app://localhost/sub/'),"
-               " __nsUrl.appUrlToPath('app:///'),"
-               " __nsUrl.appUrlToPath('app://h/x'),"
-               " __nsUrl.appUrlToPath('app:x'),"
-               " __nsUrl.appUrlToPath('app:///a%2Fb'),"
-               " __nsUrl.appUrlToPath('file:///app/x')]"),
-           "[\"/app/sub/a b.js\",\"/app/sub\",\"/app\",null,null,null,null]");
-  ExpectEq("appUrlToPath of a non-string", Run("__nsUrl.appUrlToPath(1)"),
-           "THROW TypeError: appUrlToPath expects a URL string");
+  ExpectEq("require of a file: URL",
+           Run("[require('file:///app/sub/twin') === require('./sub/twin'),"
+               " require('file:///virtual/sub/twin') === require('./sub/twin'),"
+               " require.resolve('file:///alias/app/sub/twin.js#h')]"),
+           "[true,true,\"/app/sub/twin.js\"]");
+  ExpectEq("fileUrlToPath",
+           Run("[__nsUrl.fileUrlToPath('app:///sub/a%20b.js?x#y'),"
+               " __nsUrl.fileUrlToPath('app://localhost/sub/'),"
+               " __nsUrl.fileUrlToPath('app:///'),"
+               " __nsUrl.fileUrlToPath('file:///virtual/sub/x.js'),"
+               " __nsUrl.fileUrlToPath('file:///alias/app/x.js'),"
+               " __nsUrl.fileUrlToPath('file:///other/x.js'),"
+               " __nsUrl.fileUrlToPath('app://h/x'),"
+               " __nsUrl.fileUrlToPath('app:x'),"
+               " __nsUrl.fileUrlToPath('app:///a%2Fb'),"
+               " __nsUrl.fileUrlToPath('http://h/x')]"),
+           "[\"/app/sub/a b.js\",\"/app/sub\",\"/app\",\"/app/sub/x.js\","
+           "\"/app/x.js\",\"/other/x.js\",null,null,null,null]");
+  ExpectEq("fileUrlToPath of a non-string", Run("__nsUrl.fileUrlToPath(1)"),
+           "THROW TypeError: fileUrlToPath expects a URL string");
   ExpectEq("no require.cache", Run("require.cache"), "undefined");
 }
 
