@@ -49,12 +49,14 @@ struct RequireResolution {
 
 // Resolves `specifier` as require() does from a module in `fromDir` (absolute
 // and canonical; empty stands for appRoot). The caller handles builtins
-// (IsBuiltinModuleSpecifier), Node-API names and URLs first.
+// (IsBuiltinModuleSpecifier), Node-API names and http(s) URLs first.
 // - Empty, or holding a NUL: unresolved.
 // - config.nativeLibraryScheme followed by a name: kNativeAddon, the name.
 // - "./", "../", "." and "..": against fromDir.
 // - "~/", "~x" or "~": below appRoot, a ".." never climbing above it.
 // - "/": a device path.
+// - "app:": the path FileUrlToPath gives, a directory only when the URL's
+//   path ends in '/'; unresolved, with nothing tried, when it gives none.
 // - Anything else is a package name, looked up in each
 //   RequireLookupPaths(fromDir) directory that platform::Stat reports as a
 //   directory, in turn (one Stat each).

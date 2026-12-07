@@ -99,7 +99,7 @@ void InstallCommonJs(v8::Local<v8::Context> context);
 //   resolved: only files are;
 // - `resolve.paths(request)`: null for a builtin; [dir] for a request
 //   starting with "./", "../" or equal to "." or ".."; [appRoot] for an
-//   app-root (~) one; RequireLookupPaths(dir) otherwise, as Node's
+//   app-root (~ or app:) one; RequireLookupPaths(dir) otherwise, as Node's
 //   _resolveLookupPaths;
 // - `main`: the module object of the CommonJS main entry (RunMainEntry), or
 //   until it runs, of the first RunCommonJsEntry; undefined before one ran or

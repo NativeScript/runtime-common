@@ -242,6 +242,13 @@ RequireResolution ResolveRequire(std::string_view specifier,
                directoryOnly || specifier == "~");
   } else if (specifier[0] == '/') {
     lookup.Try(CanonicalFilePath(specifier, config), directoryOnly);
+  } else if (StartsWith(specifier, "app:")) {
+    const std::optional<platform::UrlParts> url =
+        platform::ParseUrl(specifier, std::string_view());
+    const std::optional<std::string> path = FileUrlToPath(specifier, config);
+    if (url && path) {
+      lookup.Try(*path, EndsWith(url->pathname, "/"));
+    }
   } else {
     // One Stat skips a lookup directory that does not exist, which most
     // node_modules directories on the walk do not.

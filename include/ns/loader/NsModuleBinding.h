@@ -3,10 +3,11 @@
 
 #include <v8.h>
 
-// The native half of the `ns:module` builtin: loader mechanism for dev
-// tooling. HMR policy (import.meta.hot, reloads, the dev server protocol)
-// stays in the JS dev client. Each runtime's ns-module.js shapes and freezes
-// the exports.
+// The native halves of the `ns:module` builtin, loader mechanism for dev
+// tooling, and of the loader-backed part of `ns:url`. HMR policy
+// (import.meta.hot, reloads, the dev server protocol) stays in the JS dev
+// client. Each runtime's ns-module.js and ns-url.js shape and freeze the
+// exports.
 namespace nativescript::common::loader {
 
 // Adds to `binding`:
@@ -35,6 +36,14 @@ namespace nativescript::common::loader {
 // or a failed define, when `binding` could not be filled. Isolate thread.
 bool BuildNsModuleBinding(v8::Local<v8::Context> context,
                           v8::Local<v8::Object> binding, bool diagnostics);
+
+// Adds to `binding` appUrlToPath(url): the real path FileUrlToPath gives for
+// an app: URL string, or undefined for one that names none (a host other
+// than localhost, an opaque path, an encoded '/') and for any other scheme.
+// A non-string throws a TypeError. Same failure contract as
+// BuildNsModuleBinding.
+bool BuildNsUrlBinding(v8::Local<v8::Context> context,
+                       v8::Local<v8::Object> binding);
 
 }  // namespace nativescript::common::loader
 

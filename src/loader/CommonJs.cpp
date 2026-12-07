@@ -664,7 +664,7 @@ void ResolvePathsCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     return;
   }
   std::vector<std::string> paths;
-  if (request[0] == '~') {
+  if (request[0] == '~' || request.rfind("app:", 0) == 0) {
     paths = {config->appRoot};
   } else if (request[0] == '.' &&
              (request.size() == 1 || request[1] == '.' || request[1] == '/')) {

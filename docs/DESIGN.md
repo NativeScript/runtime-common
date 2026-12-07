@@ -3145,14 +3145,35 @@ These are cheap and catch most port-style regressions without a device.
        since wrapping in `new URL` does not help here. The `type` option
        (`'module'` or `'classic'`) is not read: the format comes from the
        file, as in Node, whose `Worker` has no such option.
-     - **`createRequire` of an `app:` URL** (decided 2026-12-06): under
-       `appSchemeOrigins`, `import.meta.url` is an `app:` URL, so
-       `createRequire(import.meta.url)` must take one. `ns-module.js`
-       hands an `app:` URL (string or URL object) to the native mint as
-       is; the mint maps it with `FileUrlToPath` and takes its directory,
-       or the path itself when the URL's path ends in `/` (`app:///` is
-       the app root). `file:` URLs keep their JS handling, which reads a
-       string's `#` as part of the path, as legacy origins spell it.
+     - **`app:` as the app's name for its own files** (decided
+       2026-12-06): `app:///<path below the app root>` names an app file
+       in every loader API and converts to its real path, so core and
+       plugins need not remap `~` themselves. It is the spelling to
+       store, since the real path changes with each iOS install.
+       `import.meta.url` stays a `file:` URL in both origin modes (A10);
+       `app:` URLs are written by code. As everywhere, a host other than
+       `localhost` names nothing (Q3): `app://images/x.png` is not
+       `app:///images/x.png`.
+       - `import`, `import()` and worker entries took `app:` already.
+       - `require('app:///x')` and `require.resolve` resolve the path
+         `FileUrlToPath` gives, as an absolute name, a directory only
+         when the URL's path ends in `/`; `require.resolve.paths` gives
+         `[appRoot]`. Node's `require` takes no URLs; `app:` is ours.
+       - `createRequire(url)`: `ns-module.js` hands an `app:` URL
+         (string or URL object) to the native mint as is; the mint maps
+         it with `FileUrlToPath` and takes its directory, or the path
+         itself when the URL's path ends in `/` (`app:///` is the app
+         root). `file:` URLs keep their JS handling, which reads a
+         string's `#` as part of the path, as legacy origins spell it.
+       - `fileURLToPath` (`ns:url`, re-exported by `node:url`) takes an
+         `app:` URL and returns the real path through the binding's
+         `appUrlToPath` (`BuildNsUrlBinding`), in both origin modes, so
+         it works with file APIs. A trailing `/` is kept, as for `file:`.
+         Node throws for any scheme but `file:`, so no Node code depends
+         on the difference. `file:` stays all JS.
+       - `import.meta.resolve` is not added for this: it returns URLs,
+         and bundlers rewrite `import.meta` in the CommonJS most apps
+         ship.
      - **Documented difference from Node** (decided 2026-12-06): `./` and
        `../` worker names resolve against the calling file's directory
        first, the browser's rule, and when nothing is found there, against
@@ -3523,7 +3544,7 @@ These are cheap and catch most port-style regressions without a device.
      Received <value>" (`ERR_INVALID_ARG_VALUE`). Only files resolve:
      a Node-API name throws what an unknown name throws.
    - **`require.resolve.paths(request)`:** null for a builtin, `[dir]` for
-     `.`, `..`, `./…` and `../…`, `[appRoot]` for `~/…`, otherwise
+     `.`, `..`, `./…` and `../…`, `[appRoot]` for `~/…` and `app:…`, otherwise
      `RequireLookupPaths(dir)` (Node's `_resolveLookupPaths`).
    - **`require.main`:** the module object of the CommonJS main entry
      (`RunMainEntry`); before it runs, of the first `RunCommonJsEntry`.

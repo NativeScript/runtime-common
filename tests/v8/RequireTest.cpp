@@ -283,6 +283,14 @@ void WithRuntime(bool thisHasExtends, const std::function<void()>& body) {
                      ->Set(context, ToV8String(rt->isolate, "__ns"), binding)
                      .FromMaybe(false),
                  "__ns");
+    v8::Local<v8::Object> urlBinding = v8::Object::New(rt->isolate);
+    V8HOST_CHECK(loader::BuildNsUrlBinding(context, urlBinding),
+                 "ns:url binding");
+    V8HOST_CHECK(
+        context->Global()
+            ->Set(context, ToV8String(rt->isolate, "__nsUrl"), urlBinding)
+            .FromMaybe(false),
+        "__nsUrl");
     Exec(kDescribe);
     Exec("globalThis.__extends = function __extends() {}");
     body();
@@ -469,9 +477,28 @@ void TestResolve() {
       "resolve.paths",
       Run("[require.resolve.paths('ns:test'), require.resolve.paths('./x'),"
           " require.resolve.paths('..'), require.resolve.paths('~/x'),"
-          " require.resolve.paths('pkg')]"),
-      "[null,[\"/app\"],[\"/app\"],[\"/app\"],[\"/app/node_modules\","
-      "\"/app/tns_modules\"]]");
+          " require.resolve.paths('app:///x'), require.resolve.paths('pkg')]"),
+      "[null,[\"/app\"],[\"/app\"],[\"/app\"],[\"/app\"],"
+      "[\"/app/node_modules\",\"/app/tns_modules\"]]");
+  ExpectEq("require of an app: URL",
+           Run("[require('app:///sub/twin') === require('./sub/twin'),"
+               " require.resolve('app:///sub/twin.js?v=1')]"),
+           "[true,\"/app/sub/twin.js\"]");
+  ExpectEq("require of an app: URL with a host",
+           Run("require('app://sub/twin')"),
+           "THROW Error: Cannot find module 'app://sub/twin' "
+           "[MODULE_NOT_FOUND]");
+  ExpectEq("appUrlToPath",
+           Run("[__nsUrl.appUrlToPath('app:///sub/a%20b.js?x#y'),"
+               " __nsUrl.appUrlToPath('app://localhost/sub/'),"
+               " __nsUrl.appUrlToPath('app:///'),"
+               " __nsUrl.appUrlToPath('app://h/x'),"
+               " __nsUrl.appUrlToPath('app:x'),"
+               " __nsUrl.appUrlToPath('app:///a%2Fb'),"
+               " __nsUrl.appUrlToPath('file:///app/x')]"),
+           "[\"/app/sub/a b.js\",\"/app/sub\",\"/app\",null,null,null,null]");
+  ExpectEq("appUrlToPath of a non-string", Run("__nsUrl.appUrlToPath(1)"),
+           "THROW TypeError: appUrlToPath expects a URL string");
   ExpectEq("no require.cache", Run("require.cache"), "undefined");
 }
 

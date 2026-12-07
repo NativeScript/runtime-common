@@ -374,6 +374,29 @@ void TestAppRootAndAbsolute() {
   fake_platform::RemoveFile("/data/app.js");
   ExpectRequire("~x", kRoot, "file /data/app/x.js");
   ExpectRequire("~/sub/", kRoot, "file /data/app/sub/index.js");
+  // app: URLs name the same files, from any directory.
+  ExpectRequire("app:///lib/plain", "/opt", "file /data/app/lib/plain.js");
+  ExpectRequire("app:///lib/plain.js?v=1#x", "/opt",
+                "file /data/app/lib/plain.js");
+  ExpectRequire("app://localhost/lib/plain", "/opt",
+                "file /data/app/lib/plain.js");
+  fake_platform::SetFile("/data/app/lib/a b.js", "", "t");
+  ExpectRequire("app:///lib/a%20b", "/opt", "file /data/app/lib/a b.js");
+  fake_platform::RemoveFile("/data/app/lib/a b.js");
+  ExpectRequire("app:///../../etc/passwd", kRoot,
+                "file /data/app/etc/passwd.js");
+  ExpectRequire("app:///", "/opt", "file /data/app/main.js");
+  fake_platform::SetFile("/data/app/sub.js", "", "t");
+  ExpectRequire("app:///sub", kRoot, "file /data/app/sub.js");
+  ExpectRequire("app:///sub/", kRoot, "file /data/app/sub/index.js");
+  ExpectRequire("app:///sub/?v=1", kRoot, "file /data/app/sub/index.js");
+  fake_platform::RemoveFile("/data/app/sub.js");
+  ExpectRequire("app://images/x.png", kRoot,
+                "unresolved: Cannot find module 'app://images/x.png' "
+                "[MODULE_NOT_FOUND]");
+  ExpectRequire("app:lib/plain.js", kRoot,
+                "unresolved: Cannot find module 'app:lib/plain.js' "
+                "[MODULE_NOT_FOUND]");
   // A device path, aliases moved onto appRoot's spelling (B1).
   ExpectRequire("/data/app/a", "/opt", "file /data/app/a.js");
   ExpectRequire("/data/alias/app/a", "/opt", "file /data/app/a.js");
@@ -627,7 +650,7 @@ void TestAgreesWithImport() {
        {"../lib/util.mjs", "../lib/plain.js", "./../lib/data.json",
         "~/lib/util.mjs", "/data/alias/app/lib/util.mjs",
         "/data/app/./lib/../lib/plain.js", "../a.js", "./deeper/x.js",
-        "./deeper/../../a.js"}) {
+        "./deeper/../../a.js", "app:///lib/util.mjs"}) {
     PackageJsonCache packages;
     const RequireResolution required =
         ResolveRequire(specifier, "/data/app/sub", config, packages);
