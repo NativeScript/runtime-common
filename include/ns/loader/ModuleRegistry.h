@@ -48,6 +48,11 @@ std::string RemoveModuleFromRegistry(v8::Isolate* isolate,
 std::string FindKeyForModule(v8::Isolate* isolate,
                              v8::Local<v8::Module> module);
 
+// A key of the registered source text module compiled as script `scriptId`
+// (v8::StackTrace::CurrentScriptId); empty when there is none. Scans the
+// whole registry: for diagnostics, not for a hot path.
+std::string FindKeyForScriptId(v8::Isolate* isolate, int scriptId);
+
 // The file the module registered under `key` was read from. For a key the
 // registry recorded no file for: the key up to its first '?' when it is a
 // path, empty when it has a URL scheme.

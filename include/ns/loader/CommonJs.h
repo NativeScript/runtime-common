@@ -50,7 +50,10 @@ RequireResolution ResolveRequireFor(v8::Isolate* isolate,
 JsError RequireError(v8::Isolate* isolate, const RequireResolution& resolution);
 
 // Adds `require` to `context`'s global object:
-// RequireFunctionFor(appRoot, Require(kSyncStrict)).
+// RequireFunctionFor(appRoot, Require(kSyncStrict)). Under
+// LoaderConfig::isDebug it is a function of its own that resolves the same
+// way and logs, once per ES module, a relative specifier an ES module outside
+// the app root's own directory passes it.
 void InstallCommonJs(v8::Local<v8::Context> context);
 
 // The require function of a module in `dir` whose ES modules load under

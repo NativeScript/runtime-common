@@ -177,6 +177,20 @@ class RegistryTable {
     return keys;
   }
 
+  // A key, in no particular order, whose module `match` accepts; empty when
+  // none does. Visits every entry, and each Ref it hands `match` lives in the
+  // caller's HandleScope.
+  template <typename Match>
+  std::string FindKeyWhere(Env env, Match match) const {
+    for (const auto& [key, entry] : entries_) {
+      if (!Traits::IsStoredEmpty(entry.module) &&
+          match(Traits::Get(env, entry.module))) {
+        return key;
+      }
+    }
+    return std::string();
+  }
+
   bool HasRecordedPath(std::string_view key) const {
     auto it = entries_.find(key);
     return it != entries_.end() && !it->second.filePath.empty();

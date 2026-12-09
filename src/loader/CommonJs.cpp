@@ -23,6 +23,7 @@
 #include "ns/loader/FileCompile.h"
 #include "ns/loader/LoaderState.h"
 #include "ns/loader/ModuleIdentity.h"
+#include "ns/loader/ModuleRegistry.h"
 #include "ns/loader/Resolver.h"
 
 namespace nativescript::common::loader {
@@ -578,6 +579,62 @@ void RequireCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
       RequireFrom(context, specifier, site.dir, site.options));
 }
 
+// The specifiers require() joins onto its directory.
+bool IsDirectoryRelative(std::string_view specifier) {
+  return specifier == "." || specifier == ".." ||
+         specifier.substr(0, 2) == "./" || specifier.substr(0, 3) == "../";
+}
+
+// Logs once per ES module that passes the global require a relative
+// specifier, which resolves against the app root. Runs no JS.
+void WarnOfRelativeGlobalRequire(v8::Isolate* isolate,
+                                 const std::string& specifier) {
+  if (!IsDirectoryRelative(specifier)) {
+    return;
+  }
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr || state->closing) {
+    return;
+  }
+  // The require function is native, so the top JS frame is its caller.
+  const std::string key =
+      FindKeyForScriptId(isolate, v8::StackTrace::CurrentScriptId(isolate));
+  if (key.empty()) {
+    return;
+  }
+  const std::string path = ModuleFilePathForKey(isolate, key);
+  const std::shared_ptr<const LoaderConfig> config = state->config;
+  // Both resolutions agree for a module directly in the app root.
+  if (!path.empty() && path.substr(0, path.rfind('/')) ==
+                           AbsoluteDir(config->appRoot, *config)) {
+    return;
+  }
+  if (!state->globalRequireWarnings
+           .insert(path.empty() ? key.substr(0, key.find('?')) : path)
+           .second) {
+    return;
+  }
+  const std::string url = ReportedModuleUrl(key, *config);
+  Logf(
+      "NativeScript: require(\"%s\") in ES module %s resolves against the app "
+      "root, not the module's directory. %s",
+      specifier.c_str(), url.c_str(),
+      path.empty()
+          ? "For a require relative to a directory on disk, use createRequire "
+            "from \"node:module\" with that directory's path or app: URL."
+          : "Use createRequire(import.meta.url) from \"node:module\" for a "
+            "module-relative require.");
+}
+
+void DebugGlobalRequireCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  if (info.Length() > 0 && info[0]->IsString()) {
+    WarnOfRelativeGlobalRequire(info.GetIsolate(),
+                                ToString(info.GetIsolate(), info[0]));
+  }
+  RequireCallback(info);
+}
+
 std::vector<std::string> ResolveDirs(v8::Local<v8::Context> context,
                                      const std::string& dir,
                                      v8::Local<v8::Value> options,
@@ -709,6 +766,27 @@ v8::Local<v8::Function> NewFunction(v8::Local<v8::Context> context,
   return function;
 }
 
+// A require function calling `callback`, with require.resolve,
+// require.resolve.paths and require.main, all bound to the site `data`.
+v8::Local<v8::Function> NewRequireFunction(v8::Local<v8::Context> context,
+                                           v8::FunctionCallback callback,
+                                           v8::Local<v8::Array> data) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  v8::Local<v8::Function> require =
+      NewFunction(context, callback, data, 1, "require");
+  v8::Local<v8::Function> resolve = NewFunction(
+      context, GuardedCallback<ResolveCallback>, data, 1, "resolve");
+  SetValue(context, resolve, "paths",
+           NewFunction(context, GuardedCallback<ResolvePathsCallback>, data, 1,
+                       "paths"));
+  SetValue(context, require, "resolve", resolve);
+  Check(isolate,
+        require->SetNativeDataProperty(context, ToV8String(isolate, "main"),
+                                       MainGetter),
+        "main");
+  return require;
+}
+
 }  // namespace
 
 const RequireResolution* CachedRequireResolution(v8::Isolate* isolate,
@@ -765,11 +843,19 @@ void InstallCommonJs(v8::Local<v8::Context> context) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
   v8::HandleScope scope(isolate);
   const std::shared_ptr<const LoaderConfig> config = OpenState(isolate).config;
-  v8::Local<v8::Object> global = context->Global();
-  SetValue(context, global, "require",
-           RequireFunctionFor(context, config->appRoot,
-                              ModuleEvaluationOptions::Require(
-                                  ModuleEvaluationPolicy::kSyncStrict)));
+  const ModuleEvaluationOptions options =
+      ModuleEvaluationOptions::Require(ModuleEvaluationPolicy::kSyncStrict);
+  // The debug global require gets a function of its own: the app root's
+  // from RequireFunctionFor is also the one a CommonJS module there and
+  // createRequire of the app root hand out, and those must not warn.
+  v8::Local<v8::Function> require =
+      config->isDebug
+          ? NewRequireFunction(
+                context, GuardedCallback<DebugGlobalRequireCallback>,
+                SiteData(isolate, AbsoluteDir(config->appRoot, *config),
+                         options))
+          : RequireFunctionFor(context, config->appRoot, options);
+  SetValue(context, context->Global(), "require", require);
 }
 
 v8::Local<v8::Function> RequireFunctionFor(
@@ -789,19 +875,9 @@ v8::Local<v8::Function> RequireFunctionFor(
     }
   }
   v8::EscapableHandleScope scope(isolate);
-  v8::Local<v8::Array> data = SiteData(isolate, canonical, options);
-  v8::Local<v8::Function> require = NewFunction(
-      context, GuardedCallback<RequireCallback>, data, 1, "require");
-  v8::Local<v8::Function> resolve = NewFunction(
-      context, GuardedCallback<ResolveCallback>, data, 1, "resolve");
-  SetValue(context, resolve, "paths",
-           NewFunction(context, GuardedCallback<ResolvePathsCallback>, data, 1,
-                       "paths"));
-  SetValue(context, require, "resolve", resolve);
-  Check(isolate,
-        require->SetNativeDataProperty(context, ToV8String(isolate, "main"),
-                                       MainGetter),
-        "main");
+  v8::Local<v8::Function> require =
+      NewRequireFunction(context, GuardedCallback<RequireCallback>,
+                         SiteData(isolate, canonical, options));
   // Weak: a function nobody holds any more is collected and its entry
   // pruned, so minting one per (dir, options) stays bounded by the live ones.
   if (state.requireFunctions.size() >= state.requireFunctionsPruneAt) {

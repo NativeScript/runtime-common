@@ -112,6 +112,10 @@ struct ModuleLoaderState {
   // Bare names platform::RequireNativeAddon declined, never asked again: an
   // addon registering one of them later is not found by that name.
   std::unordered_set<std::string> unclaimedAddonNames;
+  // The ES modules the debug build's global require has warned about: a file
+  // module's path, or a URL key up to its query, so a module reloaded in
+  // development is not warned about again.
+  std::unordered_set<std::string> globalRequireWarnings;
   // require.main; empty until a CommonJS entry runs.
   v8::Global<v8::Object> mainModule;
   // Oldest first, one per path, at most kMaxDetectedCommonJsFunctions; empty
