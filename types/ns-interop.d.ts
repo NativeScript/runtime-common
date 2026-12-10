@@ -203,10 +203,15 @@ declare module "ns:interop" {
 
   /**
    * The parameter of a native class's constructor. `T` is the class's own
-   * options and `I` the initializer tokens it accepts. When native code
-   * created the object, `T`'s keys are absent: the object carries only the
-   * runtime's entries, so the constructor must check `[initializer.native]`
-   * before reading them.
+   * options and `I` the initializer tokens its callers may pass under
+   * `[initializer.args]`. Without `I` they may pass none, and the options
+   * still go on to any base constructor; declare `I` (on iOS, the base's
+   * `Initializers`) to let callers choose an initializer, or to read the
+   * tokens the runtime may fill in when native code created the object.
+   *
+   * When native code created the object, `T`'s keys are absent: the object
+   * carries only the runtime's entries, so the constructor must check
+   * `[initializer.native]` before reading them.
    *
    * ```ts
    * class Cell extends NativeBase {
@@ -217,7 +222,7 @@ declare module "ns:interop" {
    * }
    * ```
    */
-  export type Args<T extends object = {}, I = object> =
+  export type Args<T extends object = {}, I = never> =
     | (T & {
         readonly [initializer.args]?: I;
         readonly [initializer.native]?: undefined;
