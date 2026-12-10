@@ -57,3 +57,8 @@ new Worker("./w.js", { iosPriority: "background" });
 new Worker("./w.js", { ios: { priority: "lowest" } });
 
 export { Target, Missing, Coded };
+
+const iosPriority: import("ns:worker_threads").WorkerIosPriority = "utility";
+void iosPriority;
+// @ts-expect-error only the platform-named priority type exists
+type Unprefixed = import("ns:worker_threads").WorkerPriority;

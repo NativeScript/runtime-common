@@ -6,7 +6,7 @@ declare module "ns:worker_threads" {
    * The quality of service of a worker's thread, in Apple's terms. Omitting
    * it leaves the runtime's operation queue at its own default.
    */
-  export type WorkerPriority =
+  export type WorkerIosPriority =
     | "userInteractive"
     | "userInitiated"
     | "default"
@@ -22,13 +22,13 @@ declare module "ns:worker_threads" {
      * A non-string or unrecognized name throws a `TypeError`. Wins over the
      * deprecated top-level `iosPriority` when both are given.
      */
-    priority?: WorkerPriority;
+    priority?: WorkerIosPriority;
   }
 
   export interface WorkerOptions {
     ios?: WorkerIosOptions | null;
     /** @deprecated Use `ios.priority`, which wins when both are given. */
-    iosPriority?: WorkerPriority;
+    iosPriority?: WorkerIosPriority;
   }
 }
 
@@ -37,5 +37,5 @@ declare module "ns:worker_threads" {
 interface WorkerOptions {
   ios?: import("ns:worker_threads").WorkerIosOptions | null;
   /** @deprecated Use `ios.priority`, which wins when both are given. */
-  iosPriority?: import("ns:worker_threads").WorkerPriority;
+  iosPriority?: import("ns:worker_threads").WorkerIosPriority;
 }
