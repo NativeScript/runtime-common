@@ -1,14 +1,5 @@
 declare module "ns:runtime" {
   /**
-   * The config keys these types know about, mapped to their value domains.
-   *
-   * Keys are registered and validated natively, and each platform (or a
-   * newer runtime version) may register keys not listed here — `setConfig`
-   * and `getConfig` therefore accept any string key, falling back to
-   * `unknown` for the value. A platform's own types merge its additional keys
-   * into this interface via declaration merging.
-   */
-  /**
    * The wrapper lifetime modes, one key each. A platform's typings add the
    * modes only that platform has.
    */
@@ -25,13 +16,17 @@ declare module "ns:runtime" {
      * object later gets them back.
      */
     canary: true;
-    /**
-     * No resurrection. A wrapper in scope stays a strong root while something
-     * other than the runtime holds its native object, and is weak otherwise.
-     */
-    rooted: true;
   }
 
+  /**
+   * The config keys these types know about, mapped to their value domains.
+   *
+   * Keys are registered and validated natively, and each platform (or a
+   * newer runtime version) may register keys not listed here — `setConfig`
+   * and `getConfig` therefore accept any string key, falling back to
+   * `unknown` for the value. A platform's own types merge its additional keys
+   * into this interface via declaration merging.
+   */
   export interface RuntimeConfig {
     /**
      * The enabled debug-trace categories, as a comma-separated list — the

@@ -17,7 +17,7 @@ The contract follows NativeScript/rfcs#58 and rfcs#56 and each runtime's
 `docs/ns-builtin-modules.md`. A runtime registers every module but exports
 only the members it supports; a member a platform lacks is absent at run time,
 never present-but-throwing, so portable code feature-checks
-(`"Pointer" in interop`). Android's `ns:interop` is still empty, for instance.
+(`"Pointer" in interop`). Android's `ns:interop` has no FFI yet, for instance.
 
 The shared declarations (`@nativescript/runtime-types`) never name a platform.
 Each platform's members (the `ios:` options of `NativeClass` and `Worker`,
@@ -173,7 +173,9 @@ npm test
 `npm test` type-checks the declarations, with `strict` and without
 `skipLibCheck`, under the pinned TypeScript and under 5.4 (the minimum), in
 five programs: the shared declarations alone, with the iOS entry point, with
-the Android entry point, with both, and with both plus the DOM lib. The iOS
+the Android entry point, with both, and with both plus the DOM lib.
+`common-only.ts` and `android-only.ts` assert what a program without the other
+platforms must reject. The iOS
 programs include `test/stubs/`, which stands in for the SDK typings' modules
 the iOS entry point names. The usage files in
 `test/usage/` exercise the API; `@ts-expect-error` lines assert what must not

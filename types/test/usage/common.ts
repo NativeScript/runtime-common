@@ -127,7 +127,8 @@ assert<Equals<typeof unknownSymbol, unknown>>();
 
 // ns:runtime: the shared keys and diagnostics.
 setConfig("debug", "esm,fetch");
-assert<Equals<ReturnType<typeof getConfig<"wrapperLifetimeMode">>, "resurrecting" | "canary" | "rooted">>();
+accepts<ReturnType<typeof getConfig<"wrapperLifetimeMode">>>("resurrecting");
+accepts<ReturnType<typeof getConfig<"wrapperLifetimeMode">>>("canary");
 accepts<unknown>(getConfig("someFutureKey"));
 // @ts-expect-error a known key's value domain is checked
 setConfig("wrapperLifetimeScope", "some");

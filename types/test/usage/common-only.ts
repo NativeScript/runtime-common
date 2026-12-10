@@ -29,6 +29,10 @@ import("ns:runtime").then((m) => m.setExternalSize);
 
 // @ts-expect-error the platform helper modules come from the platform typings
 import("ns:interop/ios");
+// @ts-expect-error the platform helper modules come from the platform typings
+import("ns:interop/android");
+
+assert<Equals<ReturnType<typeof getConfig<"wrapperLifetimeMode">>, "resurrecting" | "canary">>();
 
 export { policy };
 

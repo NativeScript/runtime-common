@@ -6,6 +6,7 @@
     "usage/expect.ts",
     "usage/common.ts",
     "usage/global.ts",
-    "usage/android.ts"
+    "usage/android.ts",
+    "usage/android-only.ts"
   ]
 }

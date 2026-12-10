@@ -54,6 +54,7 @@ accepts<number>(getExternalSize({}));
 accepts<number>(getWrapperLifetimeStats().promotions + getWrapperLifetimeStats().canaryStates);
 accepts<number>(getWrapperClassCounts()["UIView"]!.strong);
 accepts<string>(findLeakCycles({ strict: true }).cycles[0]!.path);
+accepts<ReturnType<typeof getConfig<"wrapperLifetimeMode">>>("rooted");
 
 new NsWorker("./w.js", { ios: { priority: "utility" }, resourceLimits: { maxOldGenerationSizeMb: 32 } });
 new Worker("./w.js", { iosPriority: "background" });

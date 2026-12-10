@@ -3,6 +3,15 @@
 // declarations instead of replacing them.
 
 declare module "ns:runtime" {
+  export interface WrapperLifetimeModes {
+    /**
+     * No resurrection. A wrapper in scope stays a strong root while something
+     * other than the runtime holds its native object (its retain count says
+     * so), and is weak otherwise.
+     */
+    rooted: true;
+  }
+
   /**
    * Controls what happens when JS touches a wrapper whose native counterpart
    * has already been released:

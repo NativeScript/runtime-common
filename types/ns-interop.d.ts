@@ -169,8 +169,8 @@ declare module "ns:interop" {
   export namespace initializer {
     /**
      * Picks the native initializer by its tokens, in the form the
-     * platform's typings give each class's `Initializers`. Without it the
-     * base class's default initializer runs.
+     * platform's typings give them. Without it the base class's default
+     * initializer runs.
      */
     const args: unique symbol;
     /**
@@ -209,8 +209,8 @@ declare module "ns:interop" {
    * before reading them.
    *
    * ```ts
-   * class Cell extends UITableViewCell {
-   *   constructor(options: Args<{ owner: Owner }, UITableViewCell.Initializers>) {
+   * class Cell extends NativeBase {
+   *   constructor(options: Args<{ owner: Owner }>) {
    *     super(options);
    *     if (!options[initializer.native]) this.owner = options.owner;
    *   }

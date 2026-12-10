@@ -1,7 +1,9 @@
 // The Android augmentations on top of the shared contract.
-import { Args, NativeClass, initializer } from "ns:interop";
+import { Args, NativeClass, NativeInit, initializer } from "ns:interop";
+import { long as androidLong, newArray } from "ns:interop/android";
+import { getWrapperClassCounts, getWrapperLifetimeStats } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
-import { Equals, assert } from "./expect";
+import { Equals, accepts, assert } from "./expect";
 
 declare class JavaObject {
   constructor(options?: Args);
@@ -29,12 +31,56 @@ class Created extends JavaObject {
   }
 }
 
-declare const classOptions: androidNative.ClassOptions<[number]>;
-assert<Equals<typeof classOptions[typeof initializer.args], [number] | undefined>>();
+// Over a Java base with a no-argument constructor.
+declare class Context {}
+declare class Plain {
+  constructor(options: androidNative.ClassOptions);
+  constructor();
+}
+@NativeClass()
+class Owned extends Plain {
+  owner?: string;
+  constructor(options: Args<{ owner: string }>) {
+    super(options);
+    if (!options[initializer.native]) this.owner = options.owner;
+  }
+}
+new Owned({ owner: "me" });
+
+// Over a Java base without one: only Java's construction passes options on.
+declare class ContextOnly {
+  constructor(options: androidNative.NativeOptions);
+  constructor(context: Context);
+}
+@NativeClass()
+class Badge extends ContextOnly {
+  label?: string;
+  constructor(options: Args<{ context: Context; label: string }>) {
+    if (options[initializer.native]) super(options);
+    else {
+      super(options.context);
+      this.label = options.label;
+    }
+  }
+}
+new Badge({ context: new Context(), label: "new" });
+declare const classOptions: androidNative.ClassOptions;
+assert<Equals<(typeof classOptions)[typeof initializer.native], NativeInit | undefined>>();
+
+const casts = [long(1), long("123456789012"), byte(1), short(1), char("a"), float(1), double(1)];
+accepts<unknown>(Array.create("byte", 4));
+accepts<unknown>(newArray(Runnable, 3));
+accepts<typeof long>(androidLong);
+// @ts-expect-error a length is required
+newArray("int");
+
+accepts<number>(getWrapperLifetimeStats().weakened);
+accepts<number>(getWrapperLifetimeStats().canaryRebuilds);
+accepts<number>(getWrapperClassCounts()["java.lang.Object"]!.canaries);
 
 new NsWorker("./w.js", { android: { priority: "lessFavorable" } });
 new Worker("./w.js", { androidPriority: 10 });
 // @ts-expect-error not an android.os.Process priority name
 new Worker("./w.js", { android: { priority: "utility" } });
 
-export { Task, Lazy, Created };
+export { Task, Lazy, Created, casts };

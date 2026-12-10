@@ -1,5 +1,5 @@
-// Android's additions to `ns:interop`. A script, so the block merges into the
-// shared declarations instead of replacing them.
+// Android's additions to `ns:interop`, and `ns:interop/android`. A script, so
+// the blocks merge into the shared declarations instead of replacing them.
 
 declare module "ns:interop" {
   export interface NativeClassPlatformOptions {
@@ -42,34 +42,71 @@ declare module "ns:interop" {
     readonly signature?: string | null;
   }
 
-  // `initializer` comes from the iOS package's declarations of this module. Without
-  // them, these stand in, so a program with only the Android typings still compiles.
-  const fallbackArgs: unique symbol;
-  const fallbackNative: unique symbol;
-  type InitializerKeys = typeof import("ns:interop") extends {
-    readonly initializer: { readonly args: infer Args; readonly native: infer Native };
-  }
-    ? { args: Args; native: Native }
-    : { args: typeof fallbackArgs; native: typeof fallbackNative };
-  const initializerArgs: InitializerKeys["args"];
-  const initializerNative: InitializerKeys["native"];
-
   global {
     namespace androidNative {
       /**
-       * The options object of a Java class's constructor, which the generated
-       * Android typings declare for every class: `A` unions its constructors'
-       * parameter lists. `new X({ [initializer.args]: [context] })` is
-       * `new X(context)`; a native subclass's constructor receives
-       * `[initializer.native]` when Java created the instance.
+       * The options a native subclass passes on to `super(options)` when its
+       * Java base has a no-argument constructor, which runs when JS starts the
+       * construction unless `[initializer.args]` lists other arguments. The
+       * generated Android typings declare it on every class that can be
+       * subclassed.
        */
-      interface ClassOptions<A> {
-        readonly [initializerArgs]?: A;
-        readonly [initializerNative]?: NativeInit;
+      interface ClassOptions {
+        readonly [initializer.args]?: unknown;
+        readonly [initializer.native]?: NativeInit;
+      }
+      /**
+       * The options a native subclass passes on to `super(options)` when its
+       * Java base has no no-argument constructor: only those Java hands the
+       * constructor when it creates the instance. A construction JS starts
+       * calls `super(...)` with the Java constructor's arguments.
+       */
+      interface NativeOptions {
+        readonly [initializer.args]?: unknown;
+        readonly [initializer.native]: NativeInit;
       }
     }
   }
 
   // Only what is marked `export` above is exported.
   export {};
+}
+
+declare module "ns:interop/android" {
+  /**
+   * Marks `value` as a Java `long` for overload resolution and argument
+   * conversion: `method(long("123456789012"))` picks the `long` overload and
+   * passes the full 64-bit value. The global `long` is the same function.
+   */
+  export function long(value: number | string): any;
+  /** Marks `value` as a Java `byte`. The global `byte` is the same function. */
+  export function byte(value: number): any;
+  /** Marks `value` as a Java `short`. The global `short` is the same function. */
+  export function short(value: number): any;
+  /** Marks `value` as a Java `char`. The global `char` is the same function. */
+  export function char(value: string | number): any;
+  /** Marks `value` as a Java `float`. The global `float` is the same function. */
+  export function float(value: number): any;
+  /** Marks `value` as a Java `double`. The global `double` is the same function. */
+  export function double(value: number): any;
+  /**
+   * Creates a Java array of `length` elements. `type` is a primitive type
+   * name (`"int"`, `"char"`, `"boolean"`, …), a fully qualified Java class
+   * name (`"java.lang.String"`), or a Java class (`java.lang.String`). Throws
+   * on a non-integer or negative length, or a class name that does not
+   * resolve. The global `Array.create` is the same function.
+   */
+  export function newArray(type: string | (abstract new (...args: any[]) => any), length: number): any;
+}
+
+// The legacy globals, the same functions as `ns:interop/android`'s exports.
+declare function long(value: number | string): any;
+declare function byte(value: number): any;
+declare function short(value: number): any;
+declare function char(value: string | number): any;
+declare function float(value: number): any;
+declare function double(value: number): any;
+interface ArrayConstructor {
+  /** `ns:interop/android`'s `newArray`. */
+  create(type: string | (abstract new (...args: any[]) => any), length: number): any;
 }
