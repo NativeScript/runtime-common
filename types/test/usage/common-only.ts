@@ -1,0 +1,31 @@
+// Platform members are absent until a platform's typings add them.
+import { NativeClass } from "ns:interop";
+import { getConfig } from "ns:runtime";
+import { Worker as NsWorker } from "ns:worker_threads";
+
+declare class Base {
+  constructor(options?: object);
+}
+
+// @ts-expect-error `ios` comes from the iOS typings
+NativeClass({ ios: { protocols: [] } })(class extends Base {});
+
+// @ts-expect-error `android` comes from the Android typings
+NativeClass({ android: { interfaces: [] } })(class extends Base {});
+
+// @ts-expect-error `ios` comes from the iOS typings
+new NsWorker("./w.js", { ios: { priority: "utility" } });
+
+// @ts-expect-error the global constructor takes the same options
+new Worker("./w.js", { android: { priority: "background" } });
+
+// @ts-expect-error an unregistered key reads as unknown
+const policy: "report" | "throw" = getConfig("releasedObjectPolicy");
+
+// @ts-expect-error iOS-only export
+import("ns:runtime").then((m) => m.setExternalSize);
+
+// @ts-expect-error the platform helper modules come from the platform typings
+import("ns:interop/ios");
+
+export { policy };

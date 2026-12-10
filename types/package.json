@@ -1,0 +1,35 @@
+{
+  "name": "@nativescript/runtime-types",
+  "version": "0.1.0",
+  "description": "TypeScript declarations of the ns:* builtin modules shared by the NativeScript iOS and Android runtimes",
+  "types": "index.d.ts",
+  "files": [
+    "index.d.ts",
+    "ns-*.d.ts"
+  ],
+  "keywords": [
+    "nativescript",
+    "types",
+    "typescript"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NativeScript/runtime-common.git",
+    "directory": "types"
+  },
+  "bugs": {
+    "url": "https://github.com/NativeScript/runtime-common/issues"
+  },
+  "homepage": "https://github.com/NativeScript/runtime-common/tree/main/types#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "typescript-5.4": "npm:typescript@5.4.5"
+  }
+}
