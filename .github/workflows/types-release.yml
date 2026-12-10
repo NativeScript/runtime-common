@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish; must equal types/package.json on the selected ref, e.g. 0.1.0"
+        description: "Version to publish; must equal types/package.json on the selected ref, e.g. 9.2.0-alpha.0"
         required: true
 
 permissions:
@@ -64,8 +64,21 @@ jobs:
             echo "::error::Requested version '$REQUESTED' does not match types/package.json version '$PKG_VERSION'"
             exit 1
           fi
+          if ! printf '%s\n' "$PKG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+            echo "::error::'$PKG_VERSION' is not a semver version without build metadata"
+            exit 1
+          fi
+          # A prerelease goes to the dist-tag its first identifier names
+          # (9.2.0-alpha.0 -> alpha), like the runtime packages; one without a
+          # usable name (9.2.0-0) goes to next. Never latest.
           case "$PKG_VERSION" in
-            *-*) NPM_TAG=next ;;
+            *-*)
+              PRERELEASE="${PKG_VERSION#*-}"
+              NPM_TAG="${PRERELEASE%%.*}"
+              if ! printf '%s\n' "$NPM_TAG" | grep -Eq '^[a-z][a-z0-9-]*$' || [ "$NPM_TAG" = latest ]; then
+                NPM_TAG=next
+              fi
+              ;;
             *) NPM_TAG=latest ;;
           esac
           echo "VERSION=$PKG_VERSION" >> "$GITHUB_OUTPUT"

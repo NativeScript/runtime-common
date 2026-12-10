@@ -190,13 +190,15 @@ with npm trusted publishing (OIDC) and provenance; no npm token is stored.
 2. Tag that commit `types-v<version>` and push the tag:
 
    ```sh
-   git tag types-v0.1.0 <commit>
-   git push origin types-v0.1.0
+   git tag types-v9.2.0-alpha.0 <commit>
+   git push origin types-v9.2.0-alpha.0
    ```
 
    The workflow checks that the tag matches `types/package.json`, runs the
-   type-check, and publishes from `types/`. A version with a prerelease part
-   (`0.2.0-rc.1`) goes to the `next` dist-tag, any other to `latest`.
+   type-check, and publishes from `types/`. A prerelease goes to the dist-tag
+   its first identifier names, as the runtime packages do (`9.2.0-alpha.0` to
+   `alpha`, `9.2.0-rc.1` to `rc`), or to `next` when that identifier is not a
+   name (`9.2.0-0`); only a release moves `latest`.
 
 The workflow can also be started by hand (`workflow_dispatch`) on a ref; its
 `version` input must equal the version in that ref's `types/package.json`.

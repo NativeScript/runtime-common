@@ -1,6 +1,6 @@
 {
   "name": "@nativescript/runtime-types",
-  "version": "0.1.0",
+  "version": "9.2.0-alpha.0",
   "description": "TypeScript declarations of the ns:* builtin modules the NativeScript runtimes share, with each platform's additions as an entry point",
   "types": "index.d.ts",
   "exports": {
