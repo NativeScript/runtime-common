@@ -42,30 +42,28 @@ declare module "ns:interop" {
     readonly signature?: string | null;
   }
 
-  global {
-    namespace androidNative {
-      /**
-       * The options a native subclass passes on to `super(options)` when its
-       * Java base has a no-argument constructor, which runs when JS starts the
-       * construction unless `[initializer.args]` lists other arguments. The
-       * generated Android typings declare it on every class that can be
-       * subclassed.
-       */
-      interface ClassOptions {
-        readonly [initializer.args]?: unknown;
-        readonly [initializer.native]?: NativeInit;
-      }
-      /**
-       * The options a native subclass passes on to `super(options)` when its
-       * Java base has no no-argument constructor: only those Java hands the
-       * constructor when it creates the instance. A construction JS starts
-       * calls `super(...)` with the Java constructor's arguments.
-       */
-      interface NativeOptions {
-        readonly [initializer.args]?: unknown;
-        readonly [initializer.native]: NativeInit;
-      }
-    }
+  /**
+   * The options a native subclass passes on to `super(options)` when its Java
+   * base has a no-argument constructor, which runs when JS starts the
+   * construction unless `[initializer.args]` lists other arguments. The
+   * generated Android typings declare it on every class that can be subclassed,
+   * with a minimal declaration of their own this merges with, so it stays an
+   * interface.
+   */
+  export interface ClassOptions {
+    readonly [initializer.args]?: unknown;
+    readonly [initializer.native]?: NativeInit;
+  }
+
+  /**
+   * The options a native subclass passes on to `super(options)` when its Java
+   * base has no no-argument constructor: only those Java hands the constructor
+   * when it creates the instance. A construction JS starts calls `super(...)`
+   * with the Java constructor's arguments.
+   */
+  export interface NativeOptions {
+    readonly [initializer.args]?: unknown;
+    readonly [initializer.native]: NativeInit;
   }
 
   // Only what is marked `export` above is exported.
@@ -90,13 +88,23 @@ declare module "ns:interop/android" {
   /** Marks `value` as a Java `double`. The global `double` is the same function. */
   export function double(value: number): any;
   /**
+   * A Java array. The generated Android typings use it for every array
+   * parameter and return value, with a minimal declaration of their own this
+   * merges with, so it stays an interface.
+   */
+  // Inherited from Record: index signatures declared directly would not merge.
+  export interface JavaArray<T> extends Record<number, T> {
+    length: number;
+  }
+
+  /**
    * Creates a Java array of `length` elements. `type` is a primitive type
    * name (`"int"`, `"char"`, `"boolean"`, …), a fully qualified Java class
    * name (`"java.lang.String"`), or a Java class (`java.lang.String`). Throws
    * on a non-integer or negative length, or a class name that does not
    * resolve. The global `Array.create` is the same function.
    */
-  export function newArray(type: string | (abstract new (...args: any[]) => any), length: number): any;
+  export function newJavaArray(type: string | (abstract new (...args: any[]) => any), length: number): JavaArray<any>;
 }
 
 // The legacy globals, the same functions as `ns:interop/android`'s exports.
@@ -107,6 +115,6 @@ declare function char(value: string | number): any;
 declare function float(value: number): any;
 declare function double(value: number): any;
 interface ArrayConstructor {
-  /** `ns:interop/android`'s `newArray`. */
-  create(type: string | (abstract new (...args: any[]) => any), length: number): any;
+  /** `ns:interop/android`'s `newJavaArray`. */
+  create(type: string | (abstract new (...args: any[]) => any), length: number): import("ns:interop/android").JavaArray<any>;
 }

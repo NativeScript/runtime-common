@@ -1,6 +1,6 @@
 // The Android augmentations on top of the shared contract.
-import { Args, NativeClass, NativeInit, initializer } from "ns:interop";
-import { long as androidLong, newArray } from "ns:interop/android";
+import { Args, ClassOptions, NativeClass, NativeInit, NativeOptions, initializer } from "ns:interop";
+import { JavaArray, long as androidLong, newJavaArray } from "ns:interop/android";
 import { getWrapperClassCounts, getWrapperLifetimeStats } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
 import { Equals, accepts, assert } from "./expect";
@@ -34,7 +34,7 @@ class Created extends JavaObject {
 // Over a Java base with a no-argument constructor.
 declare class Context {}
 declare class Plain {
-  constructor(options: androidNative.ClassOptions);
+  constructor(options: ClassOptions);
   constructor();
 }
 @NativeClass()
@@ -49,7 +49,7 @@ new Owned({ owner: "me" });
 
 // Over a Java base without one: only Java's construction passes options on.
 declare class ContextOnly {
-  constructor(options: androidNative.NativeOptions);
+  constructor(options: NativeOptions);
   constructor(context: Context);
 }
 @NativeClass()
@@ -64,15 +64,25 @@ class Badge extends ContextOnly {
   }
 }
 new Badge({ context: new Context(), label: "new" });
-declare const classOptions: androidNative.ClassOptions;
+declare const classOptions: ClassOptions;
 assert<Equals<(typeof classOptions)[typeof initializer.native], NativeInit | undefined>>();
 
 const casts = [long(1), long("123456789012"), byte(1), short(1), char("a"), float(1), double(1)];
-accepts<unknown>(Array.create("byte", 4));
-accepts<unknown>(newArray(Runnable, 3));
+accepts<JavaArray<any>>(Array.create("byte", 4));
+accepts<JavaArray<any>>(newJavaArray(Runnable, 3));
+declare const bytes: JavaArray<number>;
+accepts<number>(bytes[0]);
+accepts<number>(bytes.length);
+// The fallback declarations the generated typings ship merge with these.
+declare const branded: { readonly "ns:interop.ClassOptions"?: never };
+accepts<ClassOptions>(branded);
+// @ts-expect-error an ordinary argument is not options
+accepts<ClassOptions>("context");
+// @ts-expect-error JS-created options lack [initializer.native]
+accepts<NativeOptions>({});
 accepts<typeof long>(androidLong);
 // @ts-expect-error a length is required
-newArray("int");
+newJavaArray("int");
 
 accepts<number>(getWrapperLifetimeStats().weakened);
 accepts<number>(getWrapperLifetimeStats().canaryRebuilds);

@@ -3,6 +3,7 @@
   "files": [
     "../index.d.ts",
     "../ios/index.d.ts",
+    "stubs/android-generated-declarations.d.ts",
     "stubs/ios-foundation.d.ts",
     "../android/index.d.ts",
     "usage/expect.ts",
