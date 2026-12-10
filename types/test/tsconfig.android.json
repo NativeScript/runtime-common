@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "files": [
+    "../index.d.ts",
+    "../android/index.d.ts",
+    "stubs/android-generated-declarations.d.ts",
+    "usage/expect.ts",
+    "usage/common.ts",
+    "usage/global.ts",
+    "usage/android.ts",
+    "usage/android-only.ts"
+  ]
+}

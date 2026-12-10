@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "files": [
+    "../index.d.ts",
+    "../ios/index.d.ts",
+    "stubs/ios-foundation.d.ts",
+    "usage/expect.ts",
+    "usage/common.ts",
+    "usage/global.ts",
+    "usage/ios.ts"
+  ]
+}

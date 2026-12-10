@@ -59,6 +59,12 @@ ctest --test-dir build --output-on-failure
 `-DNS_ADA_DIR=<folder holding ada.h and ada.cpp>` (either runtime's vendored
 ada) to run the tests against the real WHATWG parser.
 
+## TypeScript declarations
+
+`types/` is the npm package `@nativescript/runtime-types`: the declarations of
+the `ns:` builtin modules both runtimes share. See
+[types/README.md](types/README.md).
+
 ## License
 
 Apache 2.0, the same as both runtimes. See [LICENSE](LICENSE).

@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.base.json",
+  "files": ["../index.d.ts", "usage/expect.ts", "usage/common.ts", "usage/global.ts", "usage/common-only.ts"]
+}
