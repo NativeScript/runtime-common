@@ -1,9 +1,24 @@
 name: Host tests
 
+# The C++ jobs skip changes that cannot affect the build. A skipped workflow
+# reports no status: if these checks become required, replace the filter
+# with a job that decides whether the build jobs run.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "types/**"
+      - "docs/**"
+      - "**/*.md"
+      - ".github/workflows/types.yml"
+      - ".github/workflows/types-release.yml"
   pull_request:
+    paths-ignore:
+      - "types/**"
+      - "docs/**"
+      - "**/*.md"
+      - ".github/workflows/types.yml"
+      - ".github/workflows/types-release.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
