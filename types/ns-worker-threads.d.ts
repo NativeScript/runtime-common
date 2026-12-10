@@ -24,7 +24,7 @@ declare module "ns:worker_threads" {
   /**
    * The options the runtime's `Worker` constructor understands. `null` for
    * an options object means the same as leaving it out. Each platform's
-   * typings add its own key (`ios`, `android`); a runtime ignores the keys
+   * typings add its own key; a runtime ignores the keys
    * of other platforms, so cross-platform code can pass them together.
    */
   export interface WorkerOptions {

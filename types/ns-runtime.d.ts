@@ -8,6 +8,30 @@ declare module "ns:runtime" {
    * `unknown` for the value. A platform's own types merge its additional keys
    * into this interface via declaration merging.
    */
+  /**
+   * The wrapper lifetime modes, one key each. A platform's typings add the
+   * modes only that platform has.
+   */
+  export interface WrapperLifetimeModes {
+    /**
+     * The default: a collected wrapper whose object native code may still
+     * hold is kept alive by its finalizer, so its JS properties survive.
+     */
+    resurrecting: true;
+    /**
+     * No resurrection. A wrapper dies with its JS references; the JS
+     * properties of the wrappers `wrapperLifetimeScope` covers are kept on a
+     * state object until the native object dies, and a wrapper built for the
+     * object later gets them back.
+     */
+    canary: true;
+    /**
+     * No resurrection. A wrapper in scope stays a strong root while something
+     * other than the runtime holds its native object, and is weak otherwise.
+     */
+    rooted: true;
+  }
+
   export interface RuntimeConfig {
     /**
      * The enabled debug-trace categories, as a comma-separated list — the
@@ -21,22 +45,11 @@ declare module "ns:runtime" {
     debug: string;
     /**
      * How native object wrappers live, from the app config
-     * `"wrapperLifetime": { "mode": ... }`. Read-only: `setConfig` throws.
-     *
-     * - `"resurrecting"` (default): a collected wrapper whose object native
-     *   code may still hold is kept alive by its finalizer, so its JS
-     *   properties survive.
-     * - `"canary"`: no resurrection. A wrapper dies with its JS references;
-     *   the JS properties of the wrappers `wrapperLifetimeScope` covers are
-     *   kept on a state object until the native object dies, and a wrapper
-     *   built for the object later gets them back.
-     * - `"rooted"` (iOS only, which reads native retain counts): no
-     *   resurrection. A wrapper in scope stays a strong root while something
-     *   other than the runtime retains its object, and is weak otherwise.
-     *
-     * Each runtime's docs/ns-builtin-modules.md details its modes.
+     * `"wrapperLifetime": { "mode": ... }`: one of {@link WrapperLifetimeModes}.
+     * Read-only: `setConfig` throws. Each runtime's docs/ns-builtin-modules.md
+     * details its modes.
      */
-    wrapperLifetimeMode: "resurrecting" | "rooted" | "canary";
+    wrapperLifetimeMode: keyof WrapperLifetimeModes;
     /**
      * Which wrappers the modes other than `"resurrecting"` keep JS properties
      * for, from the app config `"wrapperLifetime": { "scope": ... }`.
@@ -109,8 +122,7 @@ declare module "ns:runtime" {
    * Marks `error` to cross the next JS-to-native boundary as a native
    * exception instead of being reported in JS: `throw escapeException(e)`
    * inside a native callback reaches the native caller's handler, with the
-   * original native exception (an `NSException` on iOS, a Java throwable on
-   * Android) when `e` carries one. Returns an `Error` (message and stack
+   * original native exception when `e` carries one. Returns an `Error` (message and stack
    * copied), so the throw also behaves normally in pure-JS paths. An
    * already-escaped value is returned unchanged; calling with no argument
    * throws `TypeError`.

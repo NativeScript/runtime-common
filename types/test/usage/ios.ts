@@ -1,5 +1,6 @@
 // The iOS augmentations on top of the shared contract.
 import { Args, NativeClass, Pointer, initializer, types } from "ns:interop";
+import { namespace, resolve } from "ns:native";
 import { adopt, bufferFromData, types as objcTypes } from "ns:interop/ios";
 import { findLeakCycles, getConfig, getExternalSize, getWrapperClassCounts, getWrapperLifetimeStats, setConfig, setExternalSize } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
@@ -62,3 +63,12 @@ const iosPriority: import("ns:worker_threads").WorkerIosPriority = "utility";
 void iosPriority;
 // @ts-expect-error only the platform-named priority type exists
 type Unprefixed = import("ns:worker_threads").WorkerPriority;
+
+// Apple platform segments read as `ios`.
+const AliasedView = resolve("ns:native/macos/UIKit/NativeView");
+const IosView = resolve("ns:native/ios/UIKit/NativeView");
+assert<Equals<typeof AliasedView, typeof IosView>>();
+assert<Equals<unknown extends typeof IosView ? true : false, false>>();
+const aliasedNamespace = namespace("ns:native/visionos/UIKit");
+const iosNamespace = namespace("ns:native/ios/UIKit");
+assert<Equals<typeof aliasedNamespace, typeof iosNamespace>>();

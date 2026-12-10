@@ -5,14 +5,23 @@ declare module "ns:native" {
    *
    *   declare module "ns:native" {
    *     interface NativeModules {
-   *       "ns:native/ios/UIKit": typeof import("ns:native/ios/UIKit");
+   *       "ns:native/<platform>/<namespace>": typeof import("ns:native/<platform>/<namespace>");
    *     }
    *   }
    */
   interface NativeModules {}
 
-  /** Platform segments the iOS runtime reads as `ios`: one metadata serves every Apple target. */
-  type IosPlatformAlias = "visionos" | "macos";
+  /**
+   * Platform segments a runtime reads as another platform's: an entry
+   * `<alias>: "<platform>"` makes `ns:native/<alias>/<namespace>` the
+   * namespace `ns:native/<platform>/<namespace>`. Each platform's typings add
+   * their own aliases.
+   */
+  interface NativePlatformAliases {}
+
+  type CanonicalPlatform<P extends string> = P extends keyof NativePlatformAliases
+    ? NativePlatformAliases[P] & string
+    : P;
 
   // Not `Readonly<NativeModules[M]>`: mapping a namespace creates a type per
   // export of it.
@@ -24,9 +33,9 @@ declare module "ns:native" {
    * TypeError only for a malformed specifier.
    */
   export function namespace<M extends keyof NativeModules>(specifier: M): NativeModules[M];
-  export function namespace<N extends string>(
-    specifier: `ns:native/${IosPlatformAlias}/${N}`,
-  ): `ns:native/ios/${N}` extends infer M extends keyof NativeModules
+  export function namespace<A extends keyof NativePlatformAliases & string, N extends string>(
+    specifier: `ns:native/${A}/${N}`,
+  ): `ns:native/${CanonicalPlatform<A>}/${N}` extends infer M extends keyof NativeModules
     ? NativeModules[M]
     : Readonly<Record<string, unknown>>;
   export function namespace(specifier: string): Readonly<Record<string, unknown>>;
@@ -41,7 +50,7 @@ declare module "ns:native" {
    */
   type ResolvedSymbol<S extends string> =
     S extends `ns:native/${infer P}/${infer N}/${infer K}`
-      ? `ns:native/${P extends IosPlatformAlias ? "ios" : P}/${N}` extends infer M extends keyof NativeModules
+      ? `ns:native/${CanonicalPlatform<P>}/${N}` extends infer M extends keyof NativeModules
         ? K extends keyof NativeModules[M]
           ? NativeModules[M][K]
           : never
@@ -53,7 +62,7 @@ declare module "ns:native" {
    * namespace doesn't export it.
    *
    * The return types are `NoInfer` because inferring `S` from an annotated
-   * call's contextual type (`const v: typeof UIView = resolve(...)`) costs
+   * call's contextual type (`const v: typeof SomeClass = resolve(...)`) costs
    * about a second of check time per call.
    */
   export function resolve<S extends string>(

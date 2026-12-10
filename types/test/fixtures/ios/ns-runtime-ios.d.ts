@@ -104,7 +104,7 @@ declare module "ns:runtime" {
   }
 
   export interface LeakCycleReport {
-    mode: "resurrecting" | "rooted" | "canary";
+    mode: keyof WrapperLifetimeModes;
     scope: "extended" | "all";
     strict: boolean;
     cycles: LeakCycle[];

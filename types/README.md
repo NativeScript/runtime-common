@@ -82,7 +82,9 @@ cross-platform code can pass every platform's options together.
 | `NativeClassMembers<O>` | `ns:interop` | the instance members its options `O` require, under the same key |
 | `NativeInit` | `ns:interop` | the field naming the native call that created the object, optional |
 | `NativeModules` | `ns:native` | one entry per native namespace, keyed by its specifier |
+| `NativePlatformAliases` | `ns:native` | platform segments it reads as another platform's (`<alias>: "<platform>"`) |
 | `RuntimeConfig` | `ns:runtime` | its config keys and their value domains |
+| `WrapperLifetimeModes` | `ns:runtime` | wrapper lifetime modes only it has |
 | `WrapperLifetimeStats`, `WrapperClassCounts` | `ns:runtime` | the counters only it keeps |
 | `WorkerOptions` | `ns:worker_threads`, and the global one | its key of the `Worker` options |
 

@@ -115,12 +115,11 @@ const forged: NativeBornOptions = { [initializer.native]: { args: [] } };
 
 // ns:native: lookups by specifier, typed through NativeModules.
 accepts<typeof NativeButton>(namespace("ns:native/test/Widgets").Button);
-accepts<typeof NativeView>(namespace("ns:native/visionos/UIKit").NativeView);
 accepts<Readonly<Record<string, unknown>>>(namespace("ns:native/test/Unregistered"));
 const Button = resolve("ns:native/test/Widgets/Button");
 assert<Equals<typeof Button, typeof NativeButton>>();
-const AliasedView = resolve("ns:native/macos/UIKit/NativeView");
-assert<Equals<typeof AliasedView, typeof NativeView>>();
+const CanonicalView = resolve("ns:native/ios/UIKit/NativeView");
+assert<Equals<typeof CanonicalView, typeof NativeView>>();
 const maybe = tryResolve("ns:native/test/Widgets/Button");
 assert<Equals<typeof maybe, typeof NativeButton | undefined>>();
 const unknownSymbol = resolve("ns:native/test/Widgets/Missing");
@@ -128,7 +127,7 @@ assert<Equals<typeof unknownSymbol, unknown>>();
 
 // ns:runtime: the shared keys and diagnostics.
 setConfig("debug", "esm,fetch");
-assert<Equals<ReturnType<typeof getConfig<"wrapperLifetimeMode">>, "resurrecting" | "rooted" | "canary">>();
+assert<Equals<ReturnType<typeof getConfig<"wrapperLifetimeMode">>, "resurrecting" | "canary" | "rooted">>();
 accepts<unknown>(getConfig("someFutureKey"));
 // @ts-expect-error a known key's value domain is checked
 setConfig("wrapperLifetimeScope", "some");

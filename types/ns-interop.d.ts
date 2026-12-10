@@ -62,8 +62,7 @@ declare module "ns:interop" {
 
   /**
    * An object reference whose ownership the native side did not express
-   * (on Apple platforms, a Core Foundation function without an audited
-   * ownership convention). The caller decides whether the retain it carries
+   * (a C API without an ownership convention). The caller decides whether the retain it carries
    * is consumed.
    */
   export interface Unmanaged<T> {
@@ -169,15 +168,15 @@ declare module "ns:interop" {
    */
   export namespace initializer {
     /**
-     * Picks the native initializer: an object of its tokens, e.g.
-     * `{ frame }` for `initWithFrame:`. Without it the base class's plain
-     * `init` runs.
+     * Picks the native initializer by its tokens, in the form the
+     * platform's typings give each class's `Initializers`. Without it the
+     * base class's default initializer runs.
      */
     const args: unique symbol;
     /**
      * Present, holding a {@link NativeInit}, when native code started the
-     * construction rather than `new`: on iOS `alloc().init…`, a storyboard,
-     * cell reuse or decoding; on Android Java code constructing the class.
+     * construction rather than `new`, e.g. a framework instantiating the
+     * class from a layout or recycling it.
      */
     const native: unique symbol;
   }
@@ -188,7 +187,7 @@ declare module "ns:interop" {
   /**
    * What the runtime passes under `[initializer.native]`. Frozen; only the
    * runtime creates one. Each platform's typings add the field naming the
-   * native call (`selector` on iOS); it is optional in the types because
+   * native call; it is optional in the types because
    * several platforms' typings can be in one program, and the runtime always
    * sets its own.
    */
@@ -250,17 +249,14 @@ declare module "ns:interop" {
      */
     id?: string;
     /**
-     * The native class name: the Objective-C class name on iOS, the Java
-     * fully qualified class name on Android (what `@JavaProxy` set). Set it
-     * when native code looks the class up by name (storyboards,
-     * `NSClassFromString`, manifest entries) or when the build minifies class
-     * names. Without it the runtime derives a name from the JS class name.
+     * The class's name on the native side, in the platform's naming. Set it
+     * when native code looks the class up by name or when the build minifies
+     * class names. Without it the runtime derives a name from the JS class name.
      */
     name?: string;
     /**
      * Registers the native class when the class is defined rather than on
-     * first use, for classes native code only finds by name (storyboards,
-     * `NSClassFromString`).
+     * first use, for classes native code only finds by name.
      */
     eager?: boolean;
   }
@@ -281,7 +277,7 @@ declare module "ns:interop" {
    * The instance members a class's platform options require it to implement,
    * one key per platform as in {@link NativeClassPlatformOptions}: each
    * platform's typings add their key, computing the members from the options
-   * `O`. On iOS these are the methods `ios.exposedMethods` declares.
+   * `O`.
    */
   export interface NativeClassMembers<O> {}
 
@@ -306,7 +302,7 @@ declare module "ns:interop" {
   /**
    * Marks a class extending a native class. Works as a standard or legacy
    * (`experimentalDecorators`) decorator and as a plain call:
-   * `@NativeClass`, `@NativeClass({ ... })`, `NativeClass(class extends NSObject {})`.
+   * `@NativeClass`, `@NativeClass({ ... })`, `NativeClass(class extends Base {})`.
    *
    * Required on every class that extends a native class, so the class is
    * known when it is defined: tooling finds native subclasses by it. The

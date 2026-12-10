@@ -1,7 +1,9 @@
 // Platform members are absent until a platform's typings add them.
 import { NativeClass } from "ns:interop";
+import { namespace, resolve } from "ns:native";
 import { getConfig } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
+import { Equals, assert } from "./expect";
 
 declare class Base {
   constructor(options?: object);
@@ -29,3 +31,9 @@ import("ns:runtime").then((m) => m.setExternalSize);
 import("ns:interop/ios");
 
 export { policy };
+
+// No platform aliases.
+const unaliased = resolve("ns:native/macos/UIKit/NativeView");
+assert<Equals<typeof unaliased, unknown>>();
+const unaliasedNamespace = namespace("ns:native/visionos/UIKit");
+assert<Equals<typeof unaliasedNamespace, Readonly<Record<string, unknown>>>>();

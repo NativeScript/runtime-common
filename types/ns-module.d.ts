@@ -159,8 +159,7 @@ declare module "ns:module" {
      */
     onTimeout?: "throw" | "return-pending";
     /**
-     * Also run the platform loop's own due work each pump iteration (a
-     * runloop slice on iOS, the looper-equivalent drain on Android), for
+     * Also run the platform loop's own due work each pump iteration, for
      * graphs whose progress depends on more than engine tasks and microtasks:
      * JS timers, worker messages, native transports. Only sane while boot owns
      * the loop — mid-app it re-enters arbitrary loop sources underneath JS
