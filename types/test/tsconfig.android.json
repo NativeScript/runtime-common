@@ -2,7 +2,7 @@
   "extends": "./tsconfig.base.json",
   "files": [
     "../index.d.ts",
-    "fixtures/android/index.d.ts",
+    "../android/index.d.ts",
     "usage/expect.ts",
     "usage/common.ts",
     "usage/global.ts",

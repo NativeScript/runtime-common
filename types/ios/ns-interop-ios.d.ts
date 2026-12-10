@@ -1,18 +1,8 @@
 declare module "ns:interop/ios" {
   import type { AdoptedPointer, Pointer, Type } from "ns:interop";
-  import type { NativeModules } from "ns:native";
 
-  type InstanceOf<C> = C extends abstract new (...args: any) => infer I ? I : never;
-
-  /**
-   * Foundation's NSData when the program has the `ns:native` iOS module
-   * typings, `any` otherwise. Looked up through NativeModules rather than
-   * named, so a program without them still compiles. Global-only typings
-   * get `any`: a global `declare class` is not visible on `typeof globalThis`.
-   */
-  type NSDataInstance = NativeModules extends { "ns:native/ios/Foundation": { NSData: infer C } }
-    ? InstanceOf<C>
-    : any;
+  /** Foundation's NSData, from the iOS SDK typings. */
+  type NSDataInstance = import("ns:native/ios/Foundation").NSData;
 
   /**
    * Makes `ptr` own the memory it points to, so it is freed when the pointer

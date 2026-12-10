@@ -1,10 +1,5 @@
-// Android's additions to `ns:worker_threads`. The iOS runtime's
-// types/ns-worker-threads.d.ts (@nativescript/ios) owns the module itself:
-// `Worker`, `WorkerOptions`, `resourceLimits` and the event shapes. This file
-// declares only names that one does not, so the two merge whichever is read
-// first. It must stay a script (no top-level import or export): as a module,
-// the block below would become an augmentation and fail in a program without
-// the iOS declarations.
+// Android's additions to `ns:worker_threads`. A script, so the block merges into the
+// shared declarations instead of replacing them.
 
 declare module "ns:worker_threads" {
   /**

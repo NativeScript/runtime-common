@@ -1,10 +1,5 @@
-// Android's additions to `ns:interop`. The iOS runtime's types/ns-interop.d.ts
-// (@nativescript/ios) owns the module itself: `NativeClass`, `initializer`,
-// `Args`, `NativeInit`, `NativeBornOptions` and the options. This file declares
-// only what Android adds to its interfaces, so the two merge whichever is read
-// first. It must stay a script (no top-level import or export): as a module, the
-// block below would become an augmentation and fail in a program without the
-// iOS declarations.
+// Android's additions to `ns:interop`. A script, so the block merges into the
+// shared declarations instead of replacing them.
 
 declare module "ns:interop" {
   export interface NativeClassPlatformOptions {

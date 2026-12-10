@@ -1,11 +1,35 @@
 {
   "name": "@nativescript/runtime-types",
   "version": "0.1.0",
-  "description": "TypeScript declarations of the ns:* builtin modules shared by the NativeScript iOS and Android runtimes",
+  "description": "TypeScript declarations of the ns:* builtin modules the NativeScript runtimes share, with each platform's additions as an entry point",
   "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    },
+    "./ios": {
+      "types": "./ios/index.d.ts"
+    },
+    "./android": {
+      "types": "./android/index.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "ios": [
+        "ios/index.d.ts"
+      ],
+      "android": [
+        "android/index.d.ts"
+      ]
+    }
+  },
   "files": [
     "index.d.ts",
-    "ns-*.d.ts"
+    "ns-*.d.ts",
+    "ios/*.d.ts",
+    "android/*.d.ts"
   ],
   "keywords": [
     "nativescript",

@@ -39,7 +39,10 @@ class Coded extends NSObjectStandIn {
   }
 }
 
-accepts<ArrayBuffer>(bufferFromData({}));
+declare const data: import("ns:native/ios/Foundation").NSData;
+accepts<ArrayBuffer>(bufferFromData(data));
+// @ts-expect-error only Foundation's NSData
+bufferFromData({});
 accepts<Pointer>(adopt(new Pointer(0x1000)));
 
 setConfig("releasedObjectPolicy", "throw");

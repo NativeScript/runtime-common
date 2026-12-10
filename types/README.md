@@ -19,9 +19,11 @@ only the members it supports; a member a platform lacks is absent at run time,
 never present-but-throwing, so portable code feature-checks
 (`"Pointer" in interop`). Android's `ns:interop` is still empty, for instance.
 
-Platform members (the `ios:` options of `NativeClass` and `Worker`,
-`ns:interop/ios`, `ns:interop/android`, iOS-only `ns:runtime` keys) are not
-here: each runtime's package adds them, and SDK typings add the
+The shared declarations (`@nativescript/runtime-types`) never name a platform.
+Each platform's members (the `ios:` options of `NativeClass` and `Worker`,
+`ns:interop/ios`, iOS-only `ns:runtime` keys) merge into them from that
+platform's entry point, `@nativescript/runtime-types/ios` or
+`@nativescript/runtime-types/android`, and SDK typings add the
 `ns:native/<platform>/...` modules.
 
 Requires TypeScript 5.4 or later.
@@ -29,19 +31,29 @@ Requires TypeScript 5.4 or later.
 ## Using it
 
 `ns:` is not a resolvable package specifier, so the declarations are ambient:
-they apply program-wide once the package is in the TypeScript program. App
-code normally gets them through a runtime package. To include them directly,
-either reference them:
+they apply program-wide once the package is in the TypeScript program.
+Include the entry point of the platform the program targets, which brings in
+the shared declarations too:
 
 ```ts
-/// <reference types="@nativescript/runtime-types" />
+/// <reference types="@nativescript/runtime-types/ios" />
 ```
 
-or list them in `tsconfig.json`:
+or list it in `tsconfig.json`:
 
 ```json
-{ "include": ["src", "node_modules/@nativescript/runtime-types/index.d.ts"] }
+{ "include": ["src", "node_modules/@nativescript/runtime-types/ios/index.d.ts"] }
 ```
+
+Platform-neutral code (a plugin's shared sources, for instance) references
+`@nativescript/runtime-types` alone. A program may include several platforms'
+entry points; their options then type-check together.
+
+The iOS entry point names Foundation's `NSData`
+(`import("ns:native/ios/Foundation")`), so an iOS program also includes the iOS
+SDK typings. The runtime packages (`@nativescript/ios`,
+`@nativescript/android`) are not a source of types: a type-check should not
+need them installed.
 
 ## One copy per program
 
@@ -61,14 +73,20 @@ compile. Packages that build on these declarations therefore:
 
 The layering:
 
-1. `@nativescript/runtime-types` (this package): the shared `ns:*` contract,
-   the global aliases and the extension points.
-2. `@nativescript/ios`, `@nativescript/android`: their platform's
-   augmentations, with this package as a peer dependency.
+1. `@nativescript/runtime-types`: the shared `ns:*` contract, the global
+   aliases and the extension points. It names no platform, so a new platform
+   needs no change here.
+2. `@nativescript/runtime-types/ios`, `@nativescript/runtime-types/android`:
+   each platform's augmentations.
 3. `@nativescript/types-ios`, `@nativescript/types-android`: the generated
    `ns:native/<platform>/*` modules, which `import type * as interop from "ns:interop"`
    and register themselves in `NativeModules`, with this package as a peer
    dependency.
+
+The platform entry points are expected to move into the SDK typings of their
+platform (layer 3), so that every platform, including ones added later, ships
+its augmentations alongside its SDK typings and this package holds only the
+shared contract.
 
 ## Extension points
 
@@ -143,8 +161,7 @@ declare module "ns:native" {
 }
 ```
 
-`test/fixtures/` holds both runtimes' augmentations as the type-check runs
-them.
+`ios/` and `android/` hold the full augmentations.
 
 ## Tests
 
@@ -155,8 +172,10 @@ npm test
 
 `npm test` type-checks the declarations, with `strict` and without
 `skipLibCheck`, under the pinned TypeScript and under 5.4 (the minimum), in
-five programs: the shared declarations alone, with the iOS fixtures, with the
-Android fixtures, with both, and with both plus the DOM lib. The usage files in
+five programs: the shared declarations alone, with the iOS entry point, with
+the Android entry point, with both, and with both plus the DOM lib. The iOS
+programs include `test/stubs/`, which stands in for the SDK typings' modules
+the iOS entry point names. The usage files in
 `test/usage/` exercise the API; `@ts-expect-error` lines assert what must not
 compile.
 
