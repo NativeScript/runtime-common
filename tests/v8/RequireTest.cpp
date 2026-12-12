@@ -1,7 +1,8 @@
 // require() in the core (ns/loader/CommonJs.h) against real V8: the require
 // cache and module objects, JSON shared with import, builtins and native
 // addons, require(esm) and its detection, require.resolve and require.main,
-// createRequire, invalidation and teardown.
+// createRequire, the debug global require's warning, invalidation and
+// teardown.
 //
 // Usage: RequireTest [-v]
 #include <v8.h>
@@ -66,6 +67,7 @@ namespace {
 bool g_verbose = false;
 HostRuntime* g_rt = nullptr;
 bool g_recordScopes = false;
+bool g_debug = false;
 std::vector<std::string> g_scopes;
 int g_scopeDepth = 0;
 
@@ -179,6 +181,7 @@ void Configure(bool thisHasExtends) {
   config.globalModuleRoots = {"/app/tns_modules"};
   config.commonJsThisHasExtends = thisHasExtends;
   config.moduleRunScope = g_recordScopes ? RecordScope : nullptr;
+  config.isDebug = g_debug;
 }
 
 void Files() {
@@ -262,6 +265,15 @@ void Files() {
   SetFile("/virtual/sub/real.js",
           "module.exports = [__dirname, require('./sib')];", "1");
   SetFile("/virtual/sub/sib.js", "module.exports = 'virtual sibling';", "1");
+  SetFile("/app/sub/global.mjs", "export const call = (s) => require(s);", "1");
+  SetFile("/app/sub/global-quiet.mjs",
+          "export const call = (s) => require(s);"
+          " export const created = (s) => __ns.createRequire('/app/')(s);",
+          "1");
+  SetFile("/app/root-global.mjs", "export const call = (s) => require(s);",
+          "1");
+  SetFile("/app/sub/cjs-global.js",
+          "module.exports = (s) => globalThis.require(s);", "1");
 }
 
 void WithRuntime(bool thisHasExtends, const std::function<void()>& body) {
@@ -718,6 +730,64 @@ void TestRequireFunctionBound() {
            "true");
 }
 
+// The debug global require's warnings logged since the last call.
+std::string GlobalRequireWarnings() {
+  std::string joined;
+  for (const std::string& message : fake_platform::LoggedMessages()) {
+    if (message.rfind("NativeScript: require(", 0) == 0) {
+      joined += (joined.empty() ? "" : "\n") + message;
+    }
+  }
+  fake_platform::ClearMessages();
+  return joined;
+}
+
+void TestGlobalRequireWarning() {
+  GlobalRequireWarnings();
+  ExpectEq("the global require is its own function in a debug build",
+           Run("require === __ns.createRequire('/app')"), "false");
+  ExpectEq("an ES module's relative global require uses the app root",
+           Await("import('./sub/global.mjs').then(m => [m.call('./a'),"
+                 " m.call('./a'), m.call('../app/a.js')]"
+                 ".every(e => e === require('./a')))"),
+           "OK true");
+  ExpectEq("warned once per module", GlobalRequireWarnings(),
+           "NativeScript: require(\"./a\") in ES module app:///sub/global.mjs "
+           "resolves against the app root, not the module's directory. Use "
+           "createRequire(import.meta.url) from \"node:module\" for a "
+           "module-relative require.");
+  ExpectEq(
+      "no warning for non-relative specifiers, createRequire, CommonJS,"
+      " classic scripts or a module in the app root",
+      Await("Promise.all([import('./sub/global-quiet.mjs'),"
+            " import('./root-global.mjs')]).then(([quiet, root]) => {"
+            " quiet.call('pkg'); quiet.call('~/a'); quiet.call('app:///a');"
+            " quiet.created('./a'); require('./sub/cjs-global')('./a');"
+            " require('./a'); root.call('./a'); return 'done'; })"),
+      "OK \"done\"");
+  ExpectEq("none of those warned", GlobalRequireWarnings(), "");
+  ExpectEq("a failing relative require still warns",
+           Await("import('./sub/global-quiet.mjs').then(m => m.call('..'))"),
+           "REJECT THROW Error: Cannot find module '..' (tried /) "
+           "[MODULE_NOT_FOUND]");
+  ExpectEq("naming the module", GlobalRequireWarnings(),
+           "NativeScript: require(\"..\") in ES module "
+           "app:///sub/global-quiet.mjs resolves against the app root, not the "
+           "module's directory. Use createRequire(import.meta.url) from "
+           "\"node:module\" for a module-relative require.");
+}
+
+void TestNoGlobalRequireWarningInRelease() {
+  GlobalRequireWarnings();
+  ExpectEq("the global require is the app root's",
+           Run("require === __ns.createRequire('/app')"), "true");
+  ExpectEq("a relative global require from an ES module",
+           Await("import('./sub/global.mjs')"
+                 ".then(m => m.call('./a') === require('./a'))"),
+           "OK true");
+  ExpectEq("is not warned about", GlobalRequireWarnings(), "");
+}
+
 void TestCachedRequireCost() {
   const std::string kCached =
       "require('./a'), require('pkg'), require('./data.json'),"
@@ -890,6 +960,10 @@ int main(int argc, char** argv) {
   WithRuntime(false, TestNonLoadingAddons);
   WithRuntime(false, TestOtherEntries);
   WithRuntime(false, TestRealDirectories);
+  WithRuntime(false, TestNoGlobalRequireWarningInRelease);
+  g_debug = true;
+  WithRuntime(false, TestGlobalRequireWarning);
+  g_debug = false;
   g_recordScopes = true;
   WithRuntime(false, TestRunScopes);
   g_recordScopes = false;

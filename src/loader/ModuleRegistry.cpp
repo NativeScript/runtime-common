@@ -105,6 +105,21 @@ std::string FindKeyForModule(v8::Isolate* isolate,
                           : std::string();
 }
 
+std::string FindKeyForScriptId(v8::Isolate* isolate, int scriptId) {
+  ModuleLoaderState* state = LoaderStateFor(isolate);
+  if (state == nullptr || scriptId == v8::Message::kNoScriptIdInfo) {
+    return std::string();
+  }
+  v8::HandleScope handleScope(isolate);
+  return state->registry.FindKeyWhere(
+      isolate, [scriptId](v8::Local<v8::Module> module) {
+        // ScriptId() aborts for any other module.
+        return module->IsSourceTextModule() &&
+               module->GetStatus() != v8::Module::kErrored &&
+               module->ScriptId() == scriptId;
+      });
+}
+
 std::string ModuleFilePathForKey(v8::Isolate* isolate, const std::string& key) {
   ModuleLoaderState* state = LoaderStateFor(isolate);
   return std::string(state != nullptr ? state->registry.FilePathFor(key)
