@@ -116,9 +116,10 @@ declare function float(value: number): any;
 declare function double(value: number): any;
 interface ArrayConstructor {
   /**
-   * `ns:interop/android`'s `newJavaArray`. Typed `any` so that code storing
-   * the result as a JS array type compiles.
+   * `ns:interop/android`'s `newJavaArray`. The same signature as
+   * @nativescript/types-android's declaration, which merges with this one;
+   * existing code relies on its `any` types.
    * @deprecated Use `newJavaArray` from `ns:interop/android`, which returns a `JavaArray`.
    */
-  create(type: string | (abstract new (...args: any[]) => any), length: number): any;
+  create(type: any, count: number): any;
 }
