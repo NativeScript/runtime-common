@@ -115,6 +115,10 @@ declare function char(value: string | number): any;
 declare function float(value: number): any;
 declare function double(value: number): any;
 interface ArrayConstructor {
-  /** `ns:interop/android`'s `newJavaArray`. */
-  create(type: string | (abstract new (...args: any[]) => any), length: number): import("ns:interop/android").JavaArray<any>;
+  /**
+   * `ns:interop/android`'s `newJavaArray`. Typed `any` so that code storing
+   * the result as a JS array type compiles.
+   * @deprecated Use `newJavaArray` from `ns:interop/android`, which returns a `JavaArray`.
+   */
+  create(type: string | (abstract new (...args: any[]) => any), length: number): any;
 }

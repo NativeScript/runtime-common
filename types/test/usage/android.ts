@@ -69,6 +69,7 @@ assert<Equals<(typeof classOptions)[typeof initializer.native], NativeInit | und
 
 const casts = [long(1), long("123456789012"), byte(1), short(1), char("a"), float(1), double(1)];
 accepts<JavaArray<any>>(Array.create("byte", 4));
+const legacyArray: number[] = Array.create("int", 4);
 accepts<JavaArray<any>>(newJavaArray(Runnable, 3));
 declare const bytes: JavaArray<number>;
 accepts<number>(bytes[0]);
@@ -93,4 +94,4 @@ new Worker("./w.js", { androidPriority: 10 });
 // @ts-expect-error not an android.os.Process priority name
 new Worker("./w.js", { android: { priority: "utility" } });
 
-export { Task, Lazy, Created, casts };
+export { Task, Lazy, Created, casts, legacyArray };
