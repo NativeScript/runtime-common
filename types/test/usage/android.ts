@@ -1,7 +1,7 @@
 // The Android augmentations on top of the shared contract.
 import { Args, ClassOptions, NativeClass, NativeInit, NativeOptions, initializer } from "ns:interop";
 import { JavaArray, long as androidLong, newJavaArray } from "ns:interop/android";
-import { getWrapperClassCounts, getWrapperLifetimeStats } from "ns:runtime";
+import { getWrapperClassCounts, getWrapperLifetimeStats, prepareHeapSnapshot } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
 import { Equals, accepts, assert } from "./expect";
 
@@ -88,6 +88,7 @@ newJavaArray("int");
 accepts<number>(getWrapperLifetimeStats().weakened);
 accepts<number>(getWrapperLifetimeStats().canaryRebuilds);
 accepts<number>(getWrapperClassCounts()["java.lang.Object"]!.canaries);
+accepts<number>(prepareHeapSnapshot({ timeoutMs: 5000 }).javaNodes + prepareHeapSnapshot().dumpBytes);
 
 new NsWorker("./w.js", { android: { priority: "lessFavorable" } });
 new Worker("./w.js", { androidPriority: 10 });

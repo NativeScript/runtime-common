@@ -94,6 +94,14 @@ declare module "ns:runtime" {
     inspect?: string[];
   }
 
+  export interface PrepareHeapSnapshotOptions {
+    /**
+     * As for {@link findLeakCycles}: native objects with fewer retains than
+     * references found to them are not marked as roots.
+     */
+    strict?: boolean;
+  }
+
   export interface LeakCycle {
     /**
      * The cycle rotated canonically, with addresses, V8 ids, element indices and

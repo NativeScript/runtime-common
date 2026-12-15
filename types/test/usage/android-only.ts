@@ -1,5 +1,5 @@
 // What only an Android program sees.
-import { findLeakCycles, getConfig } from "ns:runtime";
+import { findLeakCycles, getConfig, prepareHeapSnapshot } from "ns:runtime";
 import { Equals, accepts, assert } from "./expect";
 
 assert<Equals<ReturnType<typeof getConfig<"wrapperLifetimeMode">>, "resurrecting" | "canary">>();
@@ -10,6 +10,8 @@ accepts<string[]>(report.cycles[0]!.members);
 accepts<number | undefined>(report.durationMs);
 // @ts-expect-error Android's probe takes no options
 findLeakCycles({ strict: true });
+// @ts-expect-error `strict` means nothing on Android
+prepareHeapSnapshot({ strict: true });
 
 // @ts-expect-error iOS-only export
 import("ns:runtime").then((m) => m.setExternalSize);

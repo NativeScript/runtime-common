@@ -18,7 +18,7 @@ import {
 } from "ns:interop";
 import { createPumpingRequire, createRequire, configureLoader, invalidateModules } from "ns:module";
 import { namespace, resolve, tryResolve } from "ns:native";
-import { escapeException, getConfig, getWrapperClassCounts, getWrapperLifetimeStats, setConfig } from "ns:runtime";
+import { escapeException, getConfig, getWrapperClassCounts, getWrapperLifetimeStats, prepareHeapSnapshot, setConfig } from "ns:runtime";
 import { URL as NsURL, URLSearchParams as NsURLSearchParams, fileURLToPath, pathToFileURL } from "ns:url";
 import { TextDecoder, TextEncoder, format, inspect } from "ns:util";
 import { Worker as NsWorker, WorkerErrorEvent, WorkerMessageEvent } from "ns:worker_threads";
@@ -134,6 +134,8 @@ accepts<unknown>(getConfig("someFutureKey"));
 setConfig("wrapperLifetimeScope", "some");
 accepts<number>(getWrapperLifetimeStats().canaryStates);
 accepts<number>(getWrapperClassCounts()["UIView"]!.wrappers);
+accepts<boolean>(prepareHeapSnapshot().armed);
+prepareHeapSnapshot({ timeoutMs: 5000 });
 accepts<Error>(escapeException(new Error("x")));
 
 // ns:module
