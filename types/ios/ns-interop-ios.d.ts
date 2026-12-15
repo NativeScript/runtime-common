@@ -99,3 +99,21 @@ declare module "ns:interop/visionos" {
 declare module "ns:interop/macos" {
   export * from "ns:interop/ios";
 }
+
+// The iOS global `interop`'s other members. Its `types` is one object holding
+// both modules' types.
+declare namespace interop {
+  var Reference: typeof import("ns:interop").Reference;
+  var Pointer: typeof import("ns:interop").Pointer;
+  var FunctionReference: typeof import("ns:interop").FunctionReference;
+  var stringFromCString: typeof import("ns:interop").stringFromCString;
+  var handleof: typeof import("ns:interop").handleof;
+  var alloc: typeof import("ns:interop").alloc;
+  var free: typeof import("ns:interop").free;
+  var sizeof: typeof import("ns:interop").sizeof;
+  var bufferFromData: typeof import("ns:interop/ios").bufferFromData;
+  var adopt: typeof import("ns:interop/ios").adopt;
+  var setExternalSize: typeof import("ns:runtime").setExternalSize;
+  var getExternalSize: typeof import("ns:runtime").getExternalSize;
+  var types: typeof import("ns:interop").types & typeof import("ns:interop/ios").types;
+}

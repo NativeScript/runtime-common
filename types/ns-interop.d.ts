@@ -344,3 +344,21 @@ declare function NativeClass<const O extends import("ns:interop").NativeClassOpt
     readonly [K in Exclude<keyof O, keyof import("ns:interop").NativeClassOptions>]: never;
   } & { readonly prototype?: never }
 ): import("ns:interop").NativeClassDecorator<import("ns:interop").NativeClassInstance<O>>;
+
+// The global `interop`, kept so existing code keeps working: each member is
+// the module's own object. A platform adds the members only its global has.
+// The types are the modules' too; the generated SDK typings in the global form
+// name them through it (`interop.Pointer`, `interop.Args`).
+declare namespace interop {
+  var escapeException: typeof import("ns:runtime").escapeException;
+  var initializer: typeof import("ns:interop").initializer;
+
+  type Pointer = import("ns:interop").Pointer;
+  type AdoptedPointer = import("ns:interop").AdoptedPointer;
+  type Type<T> = import("ns:interop").Type<T>;
+  type StructType<T> = import("ns:interop").StructType<T>;
+  type Unmanaged<T> = import("ns:interop").Unmanaged<T>;
+  type Reference<T> = import("ns:interop").Reference<T>;
+  type FunctionReference<T> = import("ns:interop").FunctionReference<T>;
+  type Args<T extends object = {}, I = never> = import("ns:interop").Args<T, I>;
+}

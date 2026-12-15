@@ -5,7 +5,7 @@ runtime shares:
 
 | module | what it is |
 |---|---|
-| `ns:interop` | the FFI (`Pointer`, `Reference`, `FunctionReference`, `StructType`, `Unmanaged`, `alloc`, `free`, `sizeof`, `handleof`, `stringFromCString`, the C `types`) and native classes (`NativeClass`, `initializer`, `Args`, `NativeInit`, `NativeBornOptions`, `NativeClassOptions`), plus the global `NativeClass` alias |
+| `ns:interop` | the FFI (`Pointer`, `Reference`, `FunctionReference`, `StructType`, `Unmanaged`, `alloc`, `free`, `sizeof`, `handleof`, `stringFromCString`, the C `types`) and native classes (`NativeClass`, `initializer`, `Args`, `NativeInit`, `NativeBornOptions`, `NativeClassOptions`), plus the global `NativeClass` alias and the global `interop` |
 | `ns:native` | `namespace`, `resolve` and `tryResolve` over `ns:native/<platform>/<namespace>` specifiers, typed through the `NativeModules` registry |
 | `ns:runtime` | `setConfig`/`getConfig`, `escapeException`, wrapper lifetime diagnostics |
 | `ns:module` | loader policy and `createRequire`/`createPumpingRequire` |
@@ -54,6 +54,20 @@ The iOS entry point names Foundation's `NSData`
 SDK typings. The runtime packages (`@nativescript/ios`,
 `@nativescript/android`) are not a source of types: a type-check should not
 need them installed.
+
+## The global `interop`
+
+The runtimes keep a global `interop` so existing code keeps working. Every
+member is the module's own object, so its declaration is the module's:
+`escapeException` and `initializer` on every runtime, and on iOS the FFI
+members, `adopt`, `bufferFromData`, `setExternalSize`, `getExternalSize` and
+one `types` object holding both modules' types. The `interop` namespace also
+names the modules' types (`interop.Pointer`, `interop.Reference<T>`,
+`interop.Args<T, I>`), which the SDK typings' global form uses. New code should
+import from the modules.
+
+The Android entry point also declares `androidNative.Array<T>`, the global
+form's old name for `JavaArray<T>`, deprecated.
 
 ## One copy per program
 

@@ -6,6 +6,16 @@ import { findLeakCycles, getConfig, getExternalSize, getWrapperClassCounts, getW
 import { Worker as NsWorker } from "ns:worker_threads";
 import { Equals, accepts, assert } from "./expect";
 
+// The global interop holds the modules' own objects.
+assert<Equals<typeof interop.Pointer, typeof Pointer>>();
+assert<Equals<typeof interop.adopt, typeof adopt>>();
+assert<Equals<typeof interop.bufferFromData, typeof bufferFromData>>();
+assert<Equals<typeof interop.setExternalSize, typeof setExternalSize>>();
+accepts<typeof types.int32>(interop.types.int32);
+accepts<typeof objcTypes.id>(interop.types.id);
+const globalPointer: interop.Pointer = interop.alloc(8);
+interop.free(globalPointer);
+
 declare class NSObjectStandIn {
   constructor(options?: Args<{}, { coder?: unknown }>);
 }

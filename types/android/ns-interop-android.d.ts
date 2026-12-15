@@ -105,6 +105,16 @@ declare module "ns:interop/android" {
    * resolve. The global `Array.create` is the same function.
    */
   export function newJavaArray(type: string | (abstract new (...args: any[]) => any), length: number): JavaArray<any>;
+
+  global {
+    namespace androidNative {
+      /**
+       * The name the global-form Android typings used for Java arrays.
+       * @deprecated Use `JavaArray` from `ns:interop/android`.
+       */
+      interface Array<T> extends JavaArray<T> {}
+    }
+  }
 }
 
 // The legacy globals, the same functions as `ns:interop/android`'s exports.
