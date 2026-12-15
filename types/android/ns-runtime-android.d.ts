@@ -21,6 +21,23 @@ declare module "ns:runtime" {
     canaries: number;
   }
 
+  export interface PrepareHeapSnapshotResult {
+    /** Java objects the snapshot will have. */
+    javaNodes: number;
+    /** Of those, the ones the runtime wraps. */
+    wrapped: number;
+    /** Of those, the ones Java's GC roots keep other than through the runtime's object table. */
+    rooted: number;
+    /** Of those, the ones marked as snapshot roots: as few as keep every rooted one reachable. */
+    roots: number;
+    /** Objects in the Java heap dump. */
+    javaObjects: number;
+    /** Size of the Java heap dump, deleted once parsed. */
+    dumpBytes: number;
+    /** Time spent preparing. */
+    durationMs: number;
+  }
+
   /** A cycle {@link findLeakCycles} found on Android. */
   export interface AndroidLeakCycle {
     /** The path's node labels from their smallest rotation, free of ids, to group repeats of one cycle. */

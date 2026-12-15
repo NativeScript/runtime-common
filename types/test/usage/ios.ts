@@ -2,7 +2,7 @@
 import { Args, NativeClass, Pointer, initializer, types } from "ns:interop";
 import { namespace, resolve } from "ns:native";
 import { adopt, bufferFromData, types as objcTypes } from "ns:interop/ios";
-import { findLeakCycles, getConfig, getExternalSize, getWrapperClassCounts, getWrapperLifetimeStats, setConfig, setExternalSize } from "ns:runtime";
+import { findLeakCycles, getConfig, getExternalSize, getWrapperClassCounts, getWrapperLifetimeStats, prepareHeapSnapshot, setConfig, setExternalSize } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
 import { Equals, accepts, assert } from "./expect";
 
@@ -54,6 +54,7 @@ accepts<number>(getExternalSize({}));
 accepts<number>(getWrapperLifetimeStats().promotions + getWrapperLifetimeStats().canaryStates);
 accepts<number>(getWrapperClassCounts()["UIView"]!.strong);
 accepts<string>(findLeakCycles({ strict: true }).cycles[0]!.path);
+accepts<boolean>(prepareHeapSnapshot({ strict: true, timeoutMs: 5000 }).armed);
 accepts<ReturnType<typeof getConfig<"wrapperLifetimeMode">>>("rooted");
 
 new NsWorker("./w.js", { ios: { priority: "utility" }, resourceLimits: { maxOldGenerationSizeMb: 32 } });

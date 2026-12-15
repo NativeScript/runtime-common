@@ -1,7 +1,7 @@
 // Platform members are absent until a platform's typings add them.
 import { NativeClass } from "ns:interop";
 import { namespace, resolve } from "ns:native";
-import { getConfig } from "ns:runtime";
+import { getConfig, prepareHeapSnapshot } from "ns:runtime";
 import { Worker as NsWorker } from "ns:worker_threads";
 import { Equals, assert } from "./expect";
 
@@ -26,6 +26,12 @@ const policy: "report" | "throw" = getConfig("releasedObjectPolicy");
 
 // @ts-expect-error iOS-only export
 import("ns:runtime").then((m) => m.setExternalSize);
+
+// @ts-expect-error `strict` comes from the iOS typings
+prepareHeapSnapshot({ strict: true });
+
+// @ts-expect-error the Java counts come from the Android typings
+prepareHeapSnapshot().javaNodes;
 
 // @ts-expect-error the platform helper modules come from the platform typings
 import("ns:interop/ios");
