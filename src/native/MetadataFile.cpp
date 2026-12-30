@@ -680,9 +680,14 @@ const Type* MetadataFile::TypeReader::ReadType(Cursor& cursor, int depth) {
       if (lanes < 0 || lanes > kMaxLanes) {
         Cursor::Fail("a vector has no valid length");
       }
+      const uint64_t bytes = uint64_t{static_cast<uint32_t>(lanes)} *
+                             static_cast<uint64_t>(element->size);
+      if (bytes > std::numeric_limits<int32_t>::max() / 2) {
+        Cursor::Fail("a vector is too large");
+      }
       Type* type = arena_->NewType();
       type->size = 1;
-      while (type->size < static_cast<size_t>(lanes) * element->size) {
+      while (type->size < bytes) {
         type->size *= 2;
       }
       type->alignment = std::min<size_t>(type->size, 16);

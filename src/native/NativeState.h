@@ -102,6 +102,9 @@ struct MemoryData {
   const Type* type = nullptr;
   void* address = nullptr;
   bool ownsMemory = false;
+  // How many values there are, for a view of an array in a struct. 0 when that
+  // is not known.
+  uint32_t length = 0;
   v8::Global<v8::Object> object;
 };
 
@@ -211,6 +214,8 @@ struct NativeState {
   v8::Global<v8::Private> keptKey;
   // On a JS function: an object with what its last result points at.
   v8::Global<v8::Private> returnedKey;
+  // On an ArrayBuffer: see PinBuffer.
+  v8::Global<v8::Private> pinnedKey;
 
   // Pointers are interned: the live object of an address.
   std::unordered_map<void*, PointerData*> pointers;
@@ -279,8 +284,19 @@ void SetKept(v8::Local<v8::Context> context, NativeState& state,
 // Undefined when there is no entry.
 v8::Local<v8::Value> KeptAt(v8::Local<v8::Context> context, NativeState& state,
                             v8::Local<v8::Object> root, const void* slot);
-void ForgetKept(v8::Local<v8::Context> context, NativeState& state,
-                v8::Local<v8::Object> root);
+// Hands what `from` keeps to `to`, which keeps nothing yet.
+void MoveKept(v8::Local<v8::Context> context, NativeState& state,
+              v8::Local<v8::Object> from, v8::Local<v8::Object> to);
+// Makes the memory of `value`, if that is an ArrayBuffer, live as long as the
+// object, even when JS transfers the buffer. To call before anything but a call
+// in progress has its address. Throws BadValue for a buffer JS can shrink.
+void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
+               v8::Local<v8::Value> value);
+// The root of the memory `address`, just read from a slot, is in, given what
+// KeptAt has for the slot. Empty when native code has stored another address
+// there since.
+v8::Local<v8::Value> OwnerOf(v8::Local<v8::Context> context, NativeState& state,
+                             v8::Local<v8::Value> kept, const void* address);
 
 // Stores `value` in memory of `root` that may be in use. Nothing changes when
 // it throws.
@@ -292,10 +308,11 @@ void AssignMemory(v8::Local<v8::Context> context, NativeState& state,
 
 v8::Local<v8::FunctionTemplate> MakeReferenceTemplate(v8::Isolate* isolate);
 // A reference that reads the memory at `address` as `type`. `owner`, a root,
-// keeps the memory.
+// keeps the memory. `length` is how many values there are, when that is known.
 v8::Local<v8::Object> NewReferenceView(
     v8::Local<v8::Context> context, NativeState& state, const Type& type,
-    void* address, v8::Local<v8::Value> owner = v8::Local<v8::Value>());
+    void* address, v8::Local<v8::Value> owner = v8::Local<v8::Value>(),
+    uint32_t length = 0);
 // A reference with zeroed memory of its own.
 v8::Local<v8::Object> NewOwningReference(v8::Local<v8::Context> context,
                                          NativeState& state, const Type& type);

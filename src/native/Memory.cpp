@@ -187,12 +187,84 @@ v8::Local<v8::Value> KeptAt(v8::Local<v8::Context> context, NativeState& state,
   return value;
 }
 
-void ForgetKept(v8::Local<v8::Context> context, NativeState& state,
-                v8::Local<v8::Object> root) {
-  if (root->DeletePrivate(context, state.keptKey.Get(state.isolate))
+void MoveKept(v8::Local<v8::Context> context, NativeState& state,
+              v8::Local<v8::Object> from, v8::Local<v8::Object> to) {
+  if (to->SetPrivate(context, state.keptKey.Get(state.isolate),
+                     KeptMap(context, state, from))
           .IsNothing()) {
     throw Terminated();
   }
+}
+
+void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
+               v8::Local<v8::Value> value) {
+  if (!value->IsArrayBuffer()) {
+    return;
+  }
+  v8::Local<v8::ArrayBuffer> buffer = value.As<v8::ArrayBuffer>();
+  if (buffer->IsResizableByUserJavaScript()) {
+    throw BadValue(
+        "a resizable ArrayBuffer can only be passed for the length of a call");
+  }
+  v8::Local<v8::Private> key = state.pinnedKey.Get(state.isolate);
+  const v8::Maybe<bool> isPinned = buffer->HasPrivate(context, key);
+  if (isPinned.IsNothing() ||
+      (!isPinned.FromJust() && buffer->Data() != nullptr &&
+       buffer
+           ->SetPrivate(
+               context, key,
+               v8::ArrayBuffer::New(state.isolate, buffer->GetBackingStore()))
+           .IsNothing())) {
+    throw Terminated();
+  }
+}
+
+v8::Local<v8::Value> OwnerOf(v8::Local<v8::Context> context, NativeState& state,
+                             v8::Local<v8::Value> kept, const void* address) {
+  if (kept.IsEmpty() || !kept->IsObject() || kept->IsFunction()) {
+    return {};
+  }
+  // Looks through a Proxy.
+  RecordOf(state, &kept);
+  v8::Local<v8::Object> root = RootOf(state, kept.As<v8::Object>());
+  const void* start = nullptr;
+  size_t size = 0;
+  if (const PointerData* pointer = PointerOf(state.isolate, state, root)) {
+    if (!pointer->isAdopted) {
+      return {};
+    }
+    start = pointer->address;
+    size = pointer->accountedBytes;
+  } else if (ReferenceOf(state.isolate, state, root) != nullptr ||
+             state.recordTemplate.Get(state.isolate)->HasInstance(root)) {
+    const MemoryData* data = MemoryDataOf(root);
+    if (!data->ownsMemory) {
+      return {};
+    }
+    start = data->address;
+    size = data->type->size;
+  } else if (root->IsArrayBuffer()) {
+    v8::Local<v8::Value> pinned;
+    if (!root->GetPrivate(context, state.pinnedKey.Get(state.isolate))
+             .ToLocal(&pinned)) {
+      throw Terminated();
+    }
+    if (!pinned->IsArrayBuffer()) {
+      return {};
+    }
+    start = pinned.As<v8::ArrayBuffer>()->Data();
+    size = pinned.As<v8::ArrayBuffer>()->ByteLength();
+  } else if (root->IsSharedArrayBuffer()) {
+    start = root.As<v8::SharedArrayBuffer>()->Data();
+    size = root.As<v8::SharedArrayBuffer>()->ByteLength();
+  } else {
+    return root;
+  }
+  // The end counts: C leaves a pointer there after it has read everything.
+  const auto from = reinterpret_cast<uintptr_t>(start);
+  const auto at = reinterpret_cast<uintptr_t>(address);
+  return at >= from && at - from <= size ? root.As<v8::Value>()
+                                         : v8::Local<v8::Value>();
 }
 
 void AssignMemory(v8::Local<v8::Context> context, NativeState& state,
@@ -245,6 +317,9 @@ void* MemoryKeeper::Function(v8::Local<v8::Function>, const Signature&) {
 }
 
 void MemoryKeeper::Keep(void* slot, v8::Local<v8::Value> value) {
+  if (value->IsObject()) {
+    PinBuffer(context_, state_, RootOf(state_, value.As<v8::Object>()));
+  }
   if (root_.IsEmpty()) {
     root_ = v8::Object::New(state_.isolate);
   }

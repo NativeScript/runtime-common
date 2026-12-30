@@ -210,21 +210,14 @@ void* ToFunctionPointer(v8::Local<v8::Context> context, NativeState& state,
   return keeper.Function(value.As<v8::Function>(), *type.signature);
 }
 
-// `kept` is what the address was stored from, if anything.
-v8::Local<v8::Value> OwnerFrom(NativeState& state, v8::Local<v8::Value> kept) {
-  if (kept.IsEmpty() || !kept->IsObject() || kept->IsFunction()) {
-    return {};
-  }
-  return RootOf(state, kept.As<v8::Object>());
-}
-
 v8::Local<v8::Value> PointerOrNull(v8::Local<v8::Context> context,
                                    NativeState& state, void* address,
                                    v8::Local<v8::Value> kept) {
   if (address == nullptr) {
     return v8::Null(state.isolate);
   }
-  return NewPointer(context, state, address, OwnerFrom(state, kept));
+  return NewPointer(context, state, address,
+                    OwnerOf(context, state, kept, address));
 }
 
 v8::Local<v8::Value> ViewOrNull(v8::Local<v8::Context> context,
@@ -234,7 +227,7 @@ v8::Local<v8::Value> ViewOrNull(v8::Local<v8::Context> context,
     return v8::Null(state.isolate);
   }
   return NewReferenceView(context, state, element, address,
-                          OwnerFrom(state, kept));
+                          OwnerOf(context, state, kept, address));
 }
 
 // Whether elements of `left` and `right` can be copied into each other's place.
@@ -418,6 +411,12 @@ const void* CopySource(NativeState& state, const Type& type,
       !IsSameElement(*reference->type, *type.element) ||
       (reference->ownsMemory && type.length != 1)) {
     throw BadValue("expected an array, got a Reference to something else");
+  }
+  if (reference->length != 0 && reference->length != type.length) {
+    throw BadValue("expected an array of " + std::to_string(type.length) +
+                       " values, got a Reference to one of " +
+                       std::to_string(reference->length),
+                   JsErrorType::kRangeError);
   }
   if (reference->address == nullptr) {
     throw BadValue("the Reference refers to the null pointer");
@@ -748,7 +747,8 @@ v8::Local<v8::Value> ReadMemory(v8::Local<v8::Context> context,
     case TypeKind::kRecord:
       return NewRecordView(context, state, type, address, root);
     case TypeKind::kArray:
-      return NewReferenceView(context, state, *type.element, address, root);
+      return NewReferenceView(context, state, *type.element, address, root,
+                              type.length);
     case TypeKind::kIncompleteArray:
       return NewPointer(context, state, address, root);
     default:

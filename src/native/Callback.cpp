@@ -168,7 +168,12 @@ void Run(Callback& callback, void** arguments, void* result) {
 void Invoke(ffi_cif* cif, void* result, void** arguments, void* data) {
   Callback& callback = *static_cast<Callback*>(data);
   if (!callback.returnsVoid) {
-    std::memset(result, 0, std::max(cif->rtype->size, sizeof(ffi_arg)));
+    // libffi widens a scalar. For a struct this can be the caller's own memory,
+    // of just its size.
+    std::memset(result, 0,
+                cif->rtype->type == FFI_TYPE_STRUCT
+                    ? cif->rtype->size
+                    : std::max(cif->rtype->size, sizeof(ffi_arg)));
   }
   try {
     v8::Isolate* isolate = callback.isolate;

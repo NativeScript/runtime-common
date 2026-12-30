@@ -135,7 +135,8 @@ const char* CallProblem(const Type& type) {
   // Without a named field in the first 8 bytes, which some ABIs pass on their
   // own, the metadata does not say what is there.
   const std::vector<Field>& fields = type.record->fields;
-  if (std::none_of(fields.begin(), fields.end(),
+  if (type.size == 0 ||
+      std::none_of(fields.begin(), fields.end(),
                    [](const Field& field) { return field.offset < 8; })) {
     return "passes an empty or padded struct by value, which the runtime can't";
   }

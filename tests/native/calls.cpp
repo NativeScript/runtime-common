@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <thread>
 
@@ -14,6 +15,23 @@ namespace {
 void (*currentListener)(int, const char*) = nullptr;
 int Add(int left, int right) { return left + right; }
 const point kOrigin = {3, 4.5};
+}  // namespace
+
+namespace {
+
+template <typename Struct>
+int Overrun(Struct (*make)()) {
+  alignas(8) uint8_t memory[sizeof(Struct) + 8];
+  std::memset(memory, 0xaa, sizeof(memory));
+  // Constructed in place: `memory` is what the function returns into.
+  new (memory) Struct(make());
+  int overrun = 0;
+  for (size_t i = sizeof(Struct); i < sizeof(memory); i++) {
+    overrun += memory[i] != 0xaa;
+  }
+  return overrun;
+}
+
 }  // namespace
 
 extern "C" {
@@ -224,6 +242,13 @@ int take_over_aligned(over_aligned value) { return value.a; }
 int read_over_aligned(const over_aligned* value) {
   return reinterpret_cast<uintptr_t>(value) % 16 == 0 ? value->a : -1;
 }
+
+void advance_data(pointers* value, size_t bytes) {
+  value->data = static_cast<char*>(value->data) + bytes;
+}
+void replace_data(pointers* value) { value->data = std::malloc(8); }
+int overrun_bytes_3(bytes_3 (*make)(void)) { return Overrun(make); }
+int overrun_packed_3(packed_3 (*make)(void)) { return Overrun(make); }
 
 #pragma GCC visibility pop
 

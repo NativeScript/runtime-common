@@ -33,6 +33,7 @@ NativeState* StateFor(v8::Isolate* isolate) {
   makeKey(state->recordTypeKey, "recordType");
   makeKey(state->keptKey, "kept");
   makeKey(state->returnedKey, "returned");
+  makeKey(state->pinnedKey, "pinned");
   return state;
 }
 

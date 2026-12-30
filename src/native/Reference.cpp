@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #include "native/NativeState.h"
 #include "ns/V8Helpers.h"
@@ -16,29 +17,27 @@ v8::Local<v8::Value> Held(v8::Local<v8::Object> object) {
   return object->GetInternalField(kMemoryOwner).As<v8::Value>();
 }
 
-// Gives a reference memory of its own, holding `value`.
+// Gives a reference memory of its own, holding `value`, unless a getter of
+// `value` used it and so gave it some.
 void Allocate(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
               MemoryData& data, const Type& type, v8::Local<v8::Value> value) {
   if (!HasMemoryForm(type)) {
     throw BadValue("the runtime can't read or write this type");
   }
   NativeState& state = *data.state;
-  void* memory = AllocateZeroed(type.size, type.alignment);
-  data.type = &type;
-  data.address = memory;
-  data.ownsMemory = true;
-  try {
-    MemoryKeeper keeper(context, state, object);
-    WriteMemory(context, state, type, memory, value, keeper);
-  } catch (const std::exception&) {
-    // It stays the untyped reference it was.
-    data.type = nullptr;
-    data.address = nullptr;
-    data.ownsMemory = false;
-    std::free(memory);
-    ForgetKept(context, state, object);
-    throw;
+  std::unique_ptr<void, decltype(&std::free)> memory(
+      AllocateZeroed(type.size, type.alignment), std::free);
+  MemoryKeeper keeper(context, state);
+  WriteMemory(context, state, type, memory.get(), value, keeper);
+  if (data.type != nullptr) {
+    return;
   }
+  if (keeper.HasKept()) {
+    MoveKept(context, state, keeper.root(), object);
+  }
+  data.type = &type;
+  data.address = memory.release();
+  data.ownsMemory = true;
   object->SetInternalField(kMemoryOwner, v8::Undefined(state.isolate));
 }
 
@@ -234,9 +233,10 @@ v8::Local<v8::FunctionTemplate> MakeReferenceTemplate(v8::Isolate* isolate) {
 v8::Local<v8::Object> NewReferenceView(v8::Local<v8::Context> context,
                                        NativeState& state, const Type& type,
                                        void* address,
-                                       v8::Local<v8::Value> owner) {
+                                       v8::Local<v8::Value> owner,
+                                       uint32_t length) {
   v8::Local<v8::Object> object = NewInstance(context, state);
-  AttachMemory(state, object, &type, address, false);
+  AttachMemory(state, object, &type, address, false)->length = length;
   if (!owner.IsEmpty()) {
     object->SetInternalField(kMemoryOwner, owner);
   }
@@ -271,7 +271,7 @@ void* ReferenceAddress(v8::Local<v8::Context> context, MemoryData& reference,
     }
     if (HasMemoryForm(element)) {
       Allocate(context, object, reference, element, held);
-      return reference.address;
+      return ReferenceAddress(context, reference, object, element);
     }
     void* address;
     if (HeldAddress(context, state, held, element, &address)) {
@@ -311,8 +311,9 @@ v8::Local<v8::Value> ReferenceHandle(v8::Local<v8::Context> context,
                    &address)) {
     return {};
   }
-  return NewPointer(context, state, address,
-                    RootOf(state, held.As<v8::Object>()));
+  v8::Local<v8::Object> root = RootOf(state, held.As<v8::Object>());
+  PinBuffer(context, state, root);
+  return NewPointer(context, state, address, root);
 }
 
 }  // namespace nativescript::common::native

@@ -172,6 +172,7 @@ void HandleOf(const Info& info) {
       if (value->IsArrayBufferView()) {
         owner = value.As<v8::ArrayBufferView>()->Buffer();
       }
+      PinBuffer(context, state, owner);
       handle = NewPointer(context, state, address, owner);
     }
     if (handle.IsEmpty()) {

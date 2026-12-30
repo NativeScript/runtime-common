@@ -291,6 +291,29 @@ int returned_point_x(const point* (*get)(void));
 void visit_on_thread(void (*visit)(point value, bytes_40 bytes), point value,
                      bytes_40 bytes);
 
+// How many bytes after its result a function overwrites.
+typedef struct {
+  uint8_t a;
+  uint16_t b;
+} __attribute__((packed)) packed_3;
+int overrun_bytes_3(bytes_3 (*make)(void));
+int overrun_packed_3(packed_3 (*make)(void));
+
+typedef struct {
+  int two[2];
+  int four[4];
+} arrays;
+// In C++ it has a size.
+#ifndef __cplusplus
+typedef struct {
+  int none[0];
+} no_bytes;
+int take_no_bytes(no_bytes value);
+#endif
+void advance_data(pointers* value, size_t bytes);
+// To memory the caller frees.
+void replace_data(pointers* value);
+
 struct counted {
   int count;
   int values[];

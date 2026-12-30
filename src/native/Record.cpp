@@ -159,6 +159,7 @@ void* ViewedAddress(v8::Local<v8::Context> context, NativeState& state,
   if (address == nullptr) {
     throw BadValue("there is no struct at the null pointer");
   }
+  PinBuffer(context, state, RootOf(state, value.As<v8::Object>()));
   return address;
 }
 
@@ -182,14 +183,15 @@ void Construct(const Info& info) {
       if (info[0]->IsNullOrUndefined()) {
         return;
       }
+      MemoryKeeper keeper(context, state, object);
       if (const PointerData* pointer = PointerOf(isolate, state, info[0])) {
         if (pointer->address == nullptr) {
           throw BadValue("there is no struct at the null pointer");
         }
         std::memcpy(memory, pointer->address, type.size);
+        keeper.Copied(memory, type, info[0].As<v8::Object>(), pointer->address);
         return;
       }
-      MemoryKeeper keeper(context, state, object);
       WriteMemory(context, state, type, memory, info[0], keeper);
     } catch (const BadValue& error) {
       throw BadValue(NameOf(type) + ": " + error.what(), error.type());

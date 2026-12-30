@@ -699,7 +699,9 @@ module.exports = function (lib, interop, t) {
     const next = (() => make().next)();
     const handle = (() => interop.handleof(make()))();
     churn();
-    for (const p of [copy, list[0], holder.value, person(handle)]) {
+    const fromPointer = (() => new person(interop.handleof(make())))();
+    churn();
+    for (const p of [copy, list[0], holder.value, person(handle), fromPointer]) {
       t.equal(interop.stringFromCString(p.name), "a name to keep");
       t.equal(interop.stringFromCString(p.next.value.name), "another one");
       t.equal(p.scores[999], 3);
@@ -754,6 +756,100 @@ module.exports = function (lib, interop, t) {
     t.equal(kept.y, 2);
   };
 
+  cases["a struct a function returns fills no more than its size"] = () => {
+    t.equal(lib.overrun_bytes_3(() => ({ v: [1, 2, 3] })), 0);
+    t.equal(lib.overrun_packed_3(() => ({ a: 1, b: 2 })), 0);
+  };
+
+  cases["a getter that uses the memory being filled"] = () => {
+    let seen;
+    const r = new Reference({
+      get x() {
+        seen = r.value;
+        return "not a number";
+      },
+    });
+    t.throws(() => lib.move_point(r, 1), TypeError, /x: expected a number/);
+    t.equal(seen, r.value);
+    const typed = new Reference({
+      get x() {
+        if (depth++ === 0) lib.move_point(typed, 5);
+        return 1;
+      },
+    });
+    let depth = 0;
+    lib.move_point(typed, 1);
+    t.equal(typed.value.x, 7);
+  };
+
+  cases["memory of a buffer that JS transfers"] = () => {
+    const { point } = lib;
+    const buffer = new ArrayBuffer(4096);
+    const view = point(buffer);
+    const inside = point(new Uint8Array(buffer, 8));
+    const handle = interop.handleof(new Uint8Array(buffer, 16));
+    const p = new lib.person({ scores: buffer });
+    view.x = 1;
+    const moved = buffer.transfer(1 << 20);
+    t.gc();
+    view.x = 2;
+    inside.x = 3;
+    new Reference(types.int32, handle).value = 4;
+    t.gc();
+    t.equal(view.x, 2);
+    t.equal(inside.x, 3);
+    t.equal(types.int32(handle), 4);
+    t.equal(p.scores[0], 2);
+    t.equal(new Int32Array(moved)[0], 1);
+    const nested = lib.nested_point(new ArrayBuffer(4096));
+    const other = new ArrayBuffer(4096);
+    const target = lib.nested_point(other);
+    target.a = { get x() { other.transfer(1 << 20); return 6; } };
+    t.equal(target.a.x, 6);
+    t.equal(nested.a.x, 0);
+    const resizable = new ArrayBuffer(64, { maxByteLength: 128 });
+    for (const use of [() => point(resizable), () => interop.handleof(resizable), () => (p.scores = resizable)]) {
+      t.throws(use, TypeError, /resizable/);
+    }
+    t.equal(lib.sum(resizable, 4), 0);
+  };
+
+  cases["a pointer that native code replaces"] = () => {
+    const owned = interop.alloc(16);
+    const p = new lib.pointers({ data: owned });
+    lib.advance_data(p, 4);
+    t.equal(p.data, owned.add(4));
+    t.throws(() => interop.free(p.data), TypeError, /owns/);
+    lib.replace_data(p);
+    interop.free(p.data);
+    p.data = null;
+    const inside = (() => {
+      const q = new lib.pointers({ data: interop.alloc(1 << 20) });
+      lib.advance_data(q, 1024);
+      return q.data;
+    })();
+    for (let i = 0; i < 5; i++) {
+      t.gc();
+      interop.alloc(1 << 20);
+    }
+    const value = new Reference(types.int32, inside);
+    value.value = 5;
+    t.equal(value.value, 5);
+  };
+
+  cases["arrays of a struct"] = () => {
+    const a = new lib.arrays({ two: [1, 2], four: [3, 4, 5, 6] });
+    t.throws(() => {
+      a.four = a.two;
+    }, RangeError, /4 values.*2/);
+    t.throws(() => {
+      a.two = a.four;
+    }, RangeError, /2 values.*4/);
+    a.four = new lib.arrays({ four: [7, 8, 9, 10] }).four;
+    t.equal(a.four[3], 10);
+    t.equal(a.two[1], 2);
+  };
+
   cases["structs from another thread"] = async () => {
     let resolve;
     const called = new Promise((r) => (resolve = r));
@@ -767,7 +863,7 @@ module.exports = function (lib, interop, t) {
   };
 
   cases["structs that can't be passed by value"] = () => {
-    for (const [name, pattern] of [["take_counted", /flexible array/], ["take_over_aligned", /alignment/]]) {
+    for (const [name, pattern] of [["take_counted", /flexible array/], ["take_over_aligned", /alignment/], ["take_no_bytes", /empty/]]) {
       t.equal(lib[name], undefined);
       t.throws(() => t.resolve(name), Error, pattern);
     }
