@@ -64,6 +64,8 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/loader/PackageJson.cpp
         src/loader/RequireResolver.cpp
         src/loader/Resolver.cpp
+        src/native/MetadataFile.cpp
+        src/native/Types.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -141,6 +143,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
+            NativeMetadataTest
             PackageJsonTest
             RequireResolverTest
             ResolverTest
@@ -168,6 +171,8 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
         endif ()
         add_test(NAME ${test} COMMAND ${test})
     endforeach ()
+    target_compile_definitions(NativeMetadataTest PRIVATE
+            NS_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests")
 
     if (NS_V8_LIB_DIR)
         if (NOT NS_V8_INCLUDE_DIR)
