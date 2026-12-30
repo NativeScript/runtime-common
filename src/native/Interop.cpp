@@ -160,7 +160,8 @@ void HandleOf(const Info& info) {
                                               .As<v8::Value>());
     } else if (const NativeFunction* function =
                    NativeFunctionOf(context, state, value)) {
-      handle = NewPointer(context, state, function->address);
+      handle = NewPointer(context, state, function->address,
+                          CodeOwnerOf(context, state, value));
     } else if (const CallbackFunction* callback =
                    CallbackFunctionOf(context, state, value)) {
       if (!callback->callbacks.empty()) {

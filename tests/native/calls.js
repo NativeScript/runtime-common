@@ -748,12 +748,23 @@ module.exports = function (lib, interop, t) {
     const data = (() => new lib.pointers({ data: make() }).data)();
     const handle = (() => new lib.pointers({ data: interop.handleof(make()) }).data)();
     const combine = (() => new lib.person({ combine: interop.handleof(make()) }).combine)();
-    const asAnotherType = (() => new lib.int_functions({ f: [interop.handleof(make())] }).f[0])();
+    const makeAnotherType = () => new lib.int_functions({ f: [interop.handleof(make())] }).f[0];
+    const asAnotherType = (() => makeAnotherType())();
+    let functions = (() => [makeAnotherType(), makeAnotherType(), makeAnotherType()])();
+    // The Pointers they were made from keep the callbacks as well.
+    for (let i = 0; i < 3; i++) t.gc();
+    const stored = (() => new lib.person({ combine: functions[0] }))();
+    const storedData = (() => new lib.pointers({ data: functions[1] }).data)();
+    const storedHandle = (() => interop.handleof(functions[2]))();
+    functions = null;
     for (let i = 0; i < 3; i++) t.gc();
     t.equal(lib.apply(data, 1, 2), 12);
     t.equal(lib.apply(handle, 1, 2), 12);
     t.equal(lib.apply(combine, 1, 2), 12);
     t.equal(lib.apply(interop.handleof(asAnotherType), 1, 2), 12);
+    t.equal(lib.combined(stored, 1, 2), 12);
+    t.equal(lib.apply(storedData, 1, 2), 12);
+    t.equal(lib.apply(storedHandle, 1, 2), 12);
     const f = make();
     t.equal(new lib.person({ combine: interop.handleof(f) }).combine, f);
   };

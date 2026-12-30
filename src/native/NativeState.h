@@ -478,6 +478,11 @@ v8::Local<v8::Function> NewNativeFunction(v8::Local<v8::Context> context,
 NativeFunction* NativeFunctionOf(v8::Local<v8::Context> context,
                                  NativeState& state,
                                  v8::Local<v8::Value> value);
+// What the code of `value`, one of those functions, belongs to: a JS function,
+// when it is that of a callback. Empty for code of native libraries.
+v8::Local<v8::Value> CodeOwnerOf(v8::Local<v8::Context> context,
+                                 NativeState& state,
+                                 v8::Local<v8::Value> value);
 
 // ---- Callback.cpp
 

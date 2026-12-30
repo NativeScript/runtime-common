@@ -139,18 +139,21 @@ bool IsLiteral(NativeState& state, v8::Local<v8::Value> value) {
          RecordOf(state, &value) == nullptr;
 }
 
-// The code of a function that has some without knowing the signature.
+// The code of a function that has some without knowing the signature. `value`
+// becomes what the code belongs to.
 bool ToCodeAddress(v8::Local<v8::Context> context, NativeState& state,
-                   v8::Local<v8::Value> value, void** address) {
-  if (!value->IsFunction()) {
+                   v8::Local<v8::Value>* value, void** address) {
+  if (!(*value)->IsFunction()) {
     return false;
   }
   if (const NativeFunction* function =
-          NativeFunctionOf(context, state, value)) {
+          NativeFunctionOf(context, state, *value)) {
     *address = function->address;
+    const v8::Local<v8::Value> owner = CodeOwnerOf(context, state, *value);
+    *value = owner.IsEmpty() ? *value : owner;
     return true;
   }
-  const CallbackFunction* function = CallbackFunctionOf(context, state, value);
+  const CallbackFunction* function = CallbackFunctionOf(context, state, *value);
   if (function == nullptr) {
     return false;
   }
@@ -197,6 +200,10 @@ void* ToFunctionPointer(v8::Local<v8::Context> context, NativeState& state,
   }
   if (const NativeFunction* function =
           NativeFunctionOf(context, state, value)) {
+    const v8::Local<v8::Value> owner = CodeOwnerOf(context, state, value);
+    if (!owner.IsEmpty()) {
+      keeper.Keep(slot, owner);
+    }
     return function->address;
   }
   if (const char* problem = CallProblem(*type.signature)) {
@@ -561,7 +568,7 @@ void WriteValue(v8::Local<v8::Context> context, NativeState& state,
       }
       if (!ToMemoryAddress(context, state, &value, *type.element, &address) &&
           !(type.element->kind == TypeKind::kVoid &&
-            ToCodeAddress(context, state, value, &address))) {
+            ToCodeAddress(context, state, &value, &address))) {
         Reject(isolate,
                isRecord ? "a struct, a Pointer or a Reference"
                         : "a Pointer, a Reference or an ArrayBuffer",

@@ -352,6 +352,12 @@ std::string PrintLayout(const Type& type, int depth) {
     result += " " + PrintLayout(*type.element, depth - 1);
   } else if (type.kind == TypeKind::kRecord) {
     for (const Field& field : type.record->fields) {
+      const Type* value = field.type;
+      while (value->kind == TypeKind::kArray ||
+             value->kind == TypeKind::kIncompleteArray) {
+        value = value->element;
+      }
+      Check(value->kind != TypeKind::kVoid, "a field without a value");
       result += " " + std::to_string(field.offset) + "=" +
                 PrintLayout(*field.type, depth);
     }

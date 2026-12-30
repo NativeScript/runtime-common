@@ -239,4 +239,13 @@ NativeFunction* NativeFunctionOf(v8::Local<v8::Context> context,
       data.As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
 }
 
+v8::Local<v8::Value> CodeOwnerOf(v8::Local<v8::Context> context,
+                                 NativeState& state,
+                                 v8::Local<v8::Value> value) {
+  v8::Local<v8::Value> owner =
+      KeptAt(context, state, value.As<v8::Object>(),
+             NativeFunctionOf(context, state, value)->address);
+  return owner->IsUndefined() ? v8::Local<v8::Value>() : owner;
+}
+
 }  // namespace nativescript::common::native

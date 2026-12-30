@@ -83,6 +83,13 @@ bool HasEmptyArray(const Type& type) {
          type.record->hasEmptyArray;
 }
 
+bool IsVoidOrArrayOfIt(const Type& type) {
+  return type.kind == TypeKind::kVoid ||
+         ((type.kind == TypeKind::kArray ||
+           type.kind == TypeKind::kIncompleteArray) &&
+          IsVoidOrArrayOfIt(*type.element));
+}
+
 }  // namespace
 
 // The file is little-endian and unaligned, like every target.
@@ -531,6 +538,9 @@ void MetadataFile::TypeReader::Complete(
   }
   std::vector<Field> fields;
   for (size_t i = 0; i < types.size(); i++) {
+    if (IsVoidOrArrayOfIt(*types[i])) {
+      Cursor::Fail("a field has no value");
+    }
     RequireSize(*types[i], depth);
     Field field{names[i], types[i]};
     const uint64_t fieldSize = types[i]->size;
