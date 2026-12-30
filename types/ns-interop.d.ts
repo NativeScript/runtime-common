@@ -48,15 +48,33 @@ declare module "ns:interop" {
     (ptr: Pointer): T;
   }
 
-  /** The constructor of a C struct, which doubles as its `Type`. */
+  /**
+   * What a struct or union can be made from: any of its fields. The others are
+   * zero. Structs inside it can be written the same way, and arrays inside it
+   * as arrays.
+   */
+  export type StructFields<T> = { [K in keyof T]?: StructField<T[K]> };
+
+  type StructField<F> = [F] extends [Reference<infer E>]
+    ? F | ReadonlyArray<StructField<E>>
+    : [F] extends [Pointer | Reference<any> | Function | string | number | bigint | boolean | null]
+      ? F
+      : [F] extends [object]
+        ? F | StructFields<F>
+        : F;
+
+  /**
+   * The constructor of a C struct or union, which doubles as its `Type`: called
+   * without `new`, it returns a view of the struct at a pointer, not a copy.
+   */
   export interface StructType<T> extends Type<T> {
     /** A zero-initialized struct. */
     new (): T;
     /** A struct initialized from the fields of `obj`. */
-    new (obj: T): T;
+    new (obj: StructFields<T>): T;
     /** A struct copied from the memory at `obj`. */
     new (obj: Pointer): T;
-    /** Whether two structs hold the same bytes. */
+    /** Whether two structs hold the same values. */
     equals(left: T, right: T): boolean;
   }
 

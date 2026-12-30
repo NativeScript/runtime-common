@@ -87,7 +87,9 @@ std::string Print(const Type& type) {
     case TypeKind::kIncompleteArray:
       return "[]" + Print(*type.element);
     case TypeKind::kRecord:
-      return type.name.empty() ? "record" : "record " + std::string(type.name);
+      return type.record->name.empty()
+                 ? "record"
+                 : "record " + std::string(type.record->name);
     case TypeKind::kUnsupported:
       return "unsupported";
   }
@@ -271,6 +273,67 @@ void CheckFile(const std::string& binPath, const std::string& textPath) {
         binPath + ": absent names");
 }
 
+// The fixture has what the compiler made of a record as constants:
+// <record>_SIZE, <record>_ALIGN and <record>_AT_<field>.
+void CheckLayouts(const std::string& path, const DataModel& model) {
+  const std::string data = ReadFile(path);
+  const MetadataFile file(Bytes(data), data.size(), model);
+  TypeArena arena;
+  const auto constant = [&](const std::string& name) {
+    Declaration declaration;
+    return file.Find(name, &declaration) ? declaration.integer : -1;
+  };
+  for (const std::string name : {"mixed", "either", "aligned", "bits"}) {
+    const std::string where = path + ": " + name;
+    Declaration declaration;
+    Check(file.Find(name, &declaration), where);
+    const Type* type = file.ReadRecordType(declaration, &arena);
+    Check(static_cast<int64_t>(type->size) == constant(name + "_SIZE"),
+          where + " size");
+    Check(static_cast<int64_t>(type->alignment) == constant(name + "_ALIGN"),
+          where + " alignment");
+    for (const Field& field : type->record->fields) {
+      const std::string of = std::string(field.name);
+      Check(field.bitWidth != 0 || static_cast<int64_t>(field.offset) ==
+                                       constant(name + "_AT_" + of),
+            where + "." + of);
+    }
+  }
+
+  Declaration declaration;
+  file.Find("mixed", &declaration);
+  const Type* mixed = file.ReadRecordType(declaration, &arena);
+  const std::vector<Field>& fields = mixed->record->fields;
+  std::string names;
+  for (const Field& field : fields) {
+    names += std::string(field.name) + " ";
+  }
+  Check(names == "a b c d e f g h i next j k l m n ", path + ": " + names);
+  Check(fields[9].type->element == mixed, path + ": a struct leads to itself");
+
+  file.Find("pair", &declaration);
+  const Type* second = file.ReadVariableType(declaration, &arena);
+  const Type* first = second->record->fields[0].type;
+  Check(second->size == first->size && first->size == 2u * model.pointerSize &&
+            first->record->fields[0].type->element == second,
+        path + ": two structs that lead to each other");
+
+  file.Find("bits", &declaration);
+  const std::vector<Field>& bits =
+      file.ReadRecordType(declaration, &arena)->record->fields;
+  Check(bits[1].offset == 0 && bits[1].bitOffset == 3 && bits[1].bitWidth == 13,
+        path + ": a bitfield");
+
+  // Another file's description of the same header.
+  TypeArena other;
+  file.Find("mixed", &declaration);
+  Check(IsSameRecord(*mixed, *file.ReadRecordType(declaration, &other)),
+        path + ": the same record");
+  file.Find("point", &declaration);
+  Check(!IsSameRecord(*mixed, *file.ReadRecordType(declaration, &other)),
+        path + ": another record");
+}
+
 template <typename Body>
 bool Rejects(Body&& body) {
   try {
@@ -281,28 +344,77 @@ bool Rejects(Body&& body) {
   return false;
 }
 
-// Every declaration a damaged file lists reads in bounds or is refused. The
+// Print() with the layout of the records, also of those behind `depth`
+// pointers.
+std::string PrintLayout(const Type& type, int depth) {
+  std::string result = Print(type) + ":" + std::to_string(type.size);
+  if (type.kind == TypeKind::kPointer && depth > 0) {
+    result += " " + PrintLayout(*type.element, depth - 1);
+  } else if (type.kind == TypeKind::kRecord) {
+    for (const Field& field : type.record->fields) {
+      const Type* value = field.type;
+      while (value->kind == TypeKind::kArray ||
+             value->kind == TypeKind::kIncompleteArray) {
+        value = value->element;
+      }
+      Check(value->kind != TypeKind::kVoid, "a field without a value");
+      result += " " + std::to_string(field.offset) + "=" +
+                PrintLayout(*field.type, depth);
+    }
+  }
+  return result;
+}
+
+std::string ReadLayouts(const MetadataFile& file,
+                        const Declaration& declaration, TypeArena* arena) {
+  try {
+    std::vector<const Type*> types;
+    if (declaration.kind == DeclarationKind::kFunction) {
+      const Signature* signature = file.ReadSignature(declaration, arena);
+      types = signature->parameters;
+      types.push_back(signature->result);
+    } else if (declaration.kind == DeclarationKind::kVariable) {
+      types.push_back(file.ReadVariableType(declaration, arena));
+    } else if (declaration.kind == DeclarationKind::kRecord) {
+      types.push_back(file.ReadRecordType(declaration, arena));
+    } else if (declaration.kind == DeclarationKind::kEnum) {
+      file.ReadEnum(declaration);
+    }
+    std::string result;
+    for (const Type* type : types) {
+      result += PrintLayout(*type, 2) + "; ";
+    }
+    return result;
+  } catch (const MetadataError&) {
+    return "refused";
+  }
+}
+
+// Every declaration a damaged file lists reads in bounds or is refused, and
+// one that is refused does not change what the next ones read as. The
 // sanitizers of the host test job see a read outside the copy.
 void ReadEverything(const std::vector<uint8_t>& bytes, const DataModel& model) {
   try {
     const MetadataFile file(bytes.data(), bytes.size(), model);
-    for (std::string_view name : file.Names()) {
-      try {
-        TypeArena arena;
-        Declaration declaration;
-        if (!file.Find(name, &declaration)) {
-          continue;
+    std::vector<std::string_view> names = file.Names();
+    for (int pass = 0; pass < 2; pass++) {
+      TypeArena shared;
+      for (std::string_view name : names) {
+        try {
+          TypeArena arena;
+          Declaration declaration;
+          if (!file.Find(name, &declaration)) {
+            continue;
+          }
+          file.Module(declaration.module);
+          const std::string alone = ReadLayouts(file, declaration, &arena);
+          const std::string after = ReadLayouts(file, declaration, &shared);
+          Check(alone == after, std::string(name) + " reads as " + alone +
+                                    " and after others as " + after);
+        } catch (const MetadataError&) {
         }
-        file.Module(declaration.module);
-        if (declaration.kind == DeclarationKind::kFunction) {
-          file.ReadSignature(declaration, &arena);
-        } else if (declaration.kind == DeclarationKind::kVariable) {
-          file.ReadVariableType(declaration, &arena);
-        } else if (declaration.kind == DeclarationKind::kEnum) {
-          file.ReadEnum(declaration);
-        }
-      } catch (const MetadataError&) {
       }
+      std::reverse(names.begin(), names.end());
     }
   } catch (const MetadataError&) {
   }
@@ -361,8 +473,15 @@ int main(int argc, char** argv) {
   } else {
     TestHash();
     const std::string fixtures = NS_TEST_FIXTURES "/native/fixture-";
-    for (const char* abi : {"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}) {
+    const std::pair<const char*, DataModel> abis[] = {
+        {"arm64-v8a", {8, 8, 8, 8}},
+        {"armeabi-v7a", {4, 4, 8, 8}},
+        {"x86", {4, 4, 4, 4}},
+        {"x86_64", {8, 8, 8, 8}},
+    };
+    for (const auto& [abi, model] : abis) {
       CheckFile(fixtures + abi + ".bin", fixtures + abi + ".txt");
+      CheckLayouts(fixtures + abi + ".bin", model);
     }
     TestDamagedFiles(fixtures + "arm64-v8a.bin", DataModel{8, 8, 8, 8});
   }

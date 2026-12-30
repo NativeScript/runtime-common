@@ -74,6 +74,10 @@ const Type* Library::TypeOfVariable(const Declaration& variable) {
   return type;
 }
 
+const Type* Library::TypeOfRecord(const Declaration& record) {
+  return file_->ReadRecordType(record, &arena_);
+}
+
 void* Library::Address(const Declaration& declaration, std::string* reason) {
   const std::string symbol(declaration.name);
   const ModuleInfo module = file_->Module(declaration.module);
@@ -148,21 +152,6 @@ v8::Local<v8::Value> Evaluate(v8::Local<v8::Context> context,
   return value;
 }
 
-std::string Unsupported(const Signature& signature) {
-  const auto reason = [](const Type& type) {
-    return type.kind == TypeKind::kRecord
-               ? "takes or returns a struct by value, which the runtime does "
-                 "not support yet"
-               : "has a type the runtime can't convert";
-  };
-  for (const Type* parameter : signature.parameters) {
-    if (!IsCallable(*parameter)) {
-      return reason(*parameter);
-    }
-  }
-  return reason(*signature.result);
-}
-
 Member Found(v8::Local<v8::Value> value, bool isConstant = true) {
   return {MemberStatus::kFound, value, isConstant, {}};
 }
@@ -181,8 +170,8 @@ Member ReadMember(v8::Local<v8::Context> context, NativeState& state,
   switch (declaration.kind) {
     case DeclarationKind::kFunction: {
       const Signature* signature = library.SignatureOf(declaration);
-      if (!IsCallable(*signature)) {
-        return Missing(MemberStatus::kUnsupported, Unsupported(*signature));
+      if (const char* problem = CallProblem(*signature)) {
+        return Missing(MemberStatus::kUnsupported, problem);
       }
       void* address = library.Address(declaration, &reason);
       if (address == nullptr) {
@@ -196,16 +185,19 @@ Member ReadMember(v8::Local<v8::Context> context, NativeState& state,
       if (type->kind != TypeKind::kArray &&
           type->kind != TypeKind::kIncompleteArray && !HasMemoryForm(*type)) {
         return Missing(MemberStatus::kUnsupported,
-                       type->kind == TypeKind::kRecord
-                           ? "is a struct, which the runtime does not support "
-                             "yet"
-                           : "has a type the runtime can't convert");
+                       "has a type the runtime can't convert");
       }
       void* address = library.Address(declaration, &reason);
       if (address == nullptr) {
         return Missing(MemberStatus::kNoSymbol, std::move(reason));
       }
-      return Found(ReadMemory(context, state, *type, address, {}), false);
+      if (state.variablesRoot.IsEmpty()) {
+        state.variablesRoot.Reset(state.isolate,
+                                  v8::Object::New(state.isolate));
+      }
+      return Found(ReadMemory(context, state, *type, address,
+                              state.variablesRoot.Get(state.isolate)),
+                   false);
     }
     case DeclarationKind::kInteger:
       return Found(IntegerValue(state.isolate, declaration.integer,
@@ -215,8 +207,8 @@ Member ReadMember(v8::Local<v8::Context> context, NativeState& state,
     case DeclarationKind::kSource:
       return Found(Evaluate(context, declaration.source));
     case DeclarationKind::kRecord:
-      return Missing(MemberStatus::kUnsupported,
-                     "is a struct, which the runtime does not support yet");
+      return Found(RecordConstructor(context, state,
+                                     *library.TypeOfRecord(declaration)));
     case DeclarationKind::kOther:
       break;
   }

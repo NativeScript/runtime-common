@@ -1,5 +1,6 @@
 #include "ns/native/MetadataFile.h"
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -12,6 +13,7 @@ constexpr size_t kHeaderSize = 12;
 // Nesting a real header never reaches; a corrupt file could otherwise recurse
 // until the stack ends.
 constexpr int kMaxTypeDepth = 64;
+constexpr int32_t kMaxLanes = 1 << 16;
 
 // The type codes, by position in the generator's list.
 enum Encoding : uint8_t {
@@ -61,6 +63,7 @@ enum RecordType : uint8_t {
 };
 
 constexpr uint16_t kTypeMask = 0x7;
+constexpr uint16_t kRecordHasLayout = 1 << 3;
 constexpr uint16_t kFunctionIsVariadic = 1 << 5;
 constexpr uint16_t kHasName = 1 << 7;
 constexpr uint16_t kHasDemangledName = 1 << 8;
@@ -68,12 +71,23 @@ constexpr uint16_t kIsEnumTable = 1 << 10;
 constexpr uint16_t kIsInteger = 1 << 11;
 constexpr uint16_t kIsUnsigned = 1 << 12;
 
-const Type* NewPointer(TypeArena* arena, TypeKind kind, const Type* element) {
-  Type* type = arena->NewType();
-  type->kind = kind;
-  type->size = sizeof(void*);
-  type->element = element;
-  return type;
+constexpr uint64_t AlignTo(uint64_t value, uint64_t alignment) {
+  return (value + alignment - 1) / alignment * alignment;
+}
+
+bool HasEmptyArray(const Type& type) {
+  if (type.kind == TypeKind::kArray) {
+    return type.length == 0 || HasEmptyArray(*type.element);
+  }
+  return type.kind == TypeKind::kRecord && type.size > 0 &&
+         type.record->hasEmptyArray;
+}
+
+bool IsVoidOrArrayOfIt(const Type& type) {
+  return type.kind == TypeKind::kVoid ||
+         ((type.kind == TypeKind::kArray ||
+           type.kind == TypeKind::kIncompleteArray) &&
+          IsVoidOrArrayOfIt(*type.element));
 }
 
 }  // namespace
@@ -269,6 +283,8 @@ Declaration MetadataFile::ReadDeclaration(int32_t offset) const {
     case kRecordStruct:
     case kRecordUnion:
       result.kind = DeclarationKind::kRecord;
+      result.isUnion = (flags & kTypeMask) == kRecordUnion;
+      result.hasLayout = (flags & kRecordHasLayout) != 0;
       break;
     case kRecordFunction:
       result.kind = (flags & kFunctionIsVariadic) != 0
@@ -349,6 +365,378 @@ ModuleInfo MetadataFile::Module(size_t index) const {
   return result;
 }
 
+// Reads the types of one declaration, and of every struct they lead to.
+class MetadataFile::TypeReader {
+ public:
+  TypeReader(const MetadataFile& file, TypeArena* arena)
+      : file_(file), arena_(arena) {}
+  // Without a Finish(), forgets the records it read: some may be complete and
+  // lead to others that are not.
+  ~TypeReader();
+  TypeReader(const TypeReader&) = delete;
+  TypeReader& operator=(const TypeReader&) = delete;
+
+  // Until Finish(), a struct behind a pointer may lack its fields and its size:
+  // it may be one that is being read.
+  const Type* ReadType(Cursor& cursor, int depth);
+  const Signature* ReadSignature(Cursor& cursor, size_t count, int depth);
+  const Type* Named(std::string_view name);
+  void Finish();
+
+ private:
+  const Type* Simple(TypeKind kind);
+  Type* NewPointer(TypeKind kind, const Type* element);
+  Type* NewRecordType(std::string_view name, bool isUnion);
+  // Makes sure that the size of a type that is part of another is known.
+  void RequireSize(const Type& type, int depth);
+  void Read(TypeArena::NamedRecord& named, int depth);
+  // `layout` is where the record's own layout is, null for the default one.
+  void Complete(Type* type, const std::vector<std::string_view>& names,
+                const std::vector<const Type*>& types, Cursor* layout,
+                int depth);
+
+  const MetadataFile& file_;
+  TypeArena* const arena_;
+  // Every record that was not complete when this first saw it.
+  std::vector<TypeArena::NamedRecord*> records_;
+};
+
+MetadataFile::TypeReader::~TypeReader() {
+  for (TypeArena::NamedRecord* named : records_) {
+    *named = {};
+  }
+}
+
+const Signature* MetadataFile::TypeReader::ReadSignature(Cursor& cursor,
+                                                         size_t count,
+                                                         int depth) {
+  if (count == 0) {
+    Cursor::Fail("a signature has no result");
+  }
+  Signature* signature = arena_->NewSignature();
+  signature->result = ReadType(cursor, depth);
+  signature->parameters.reserve(count - 1);
+  for (size_t i = 1; i < count; i++) {
+    signature->parameters.push_back(ReadType(cursor, depth));
+  }
+  return signature;
+}
+
+const Type* MetadataFile::TypeReader::Named(std::string_view name) {
+  TypeArena::NamedRecord& named = arena_->Named(name);
+  if (named.type == nullptr) {
+    Declaration declaration;
+    if (!file_.Find(name, &declaration) ||
+        declaration.kind != DeclarationKind::kRecord) {
+      Cursor::Fail("a type uses a struct that is not in the file");
+    }
+    named.type = NewRecordType(declaration.jsName, declaration.isUnion);
+  }
+  if (named.state != TypeArena::NamedRecord::kComplete) {
+    records_.push_back(&named);
+  }
+  return named.type;
+}
+
+void MetadataFile::TypeReader::Finish() {
+  // Reading one may add others.
+  for (size_t i = 0; i < records_.size(); i++) {
+    if (records_[i]->state != TypeArena::NamedRecord::kComplete) {
+      Read(*records_[i], 0);
+    }
+  }
+  records_.clear();
+}
+
+const Type* MetadataFile::TypeReader::Simple(TypeKind kind) {
+  const Type* type = SimpleType(kind);
+  static const DataModel current = DataModel::Current();
+  if (file_.model_ == current) {
+    return type;
+  }
+  // A test reads the files of every ABI.
+  Type* other = arena_->NewType();
+  *other = *type;
+  if (kind == TypeKind::kCString || kind == TypeKind::kUnsupported) {
+    other->size = other->alignment = file_.model_.pointerSize;
+  } else if (kind == TypeKind::kInt64 || kind == TypeKind::kUint64) {
+    other->alignment = file_.model_.longLongAlignment;
+  } else if (kind == TypeKind::kDouble) {
+    other->alignment = file_.model_.doubleAlignment;
+  }
+  return other;
+}
+
+Type* MetadataFile::TypeReader::NewPointer(TypeKind kind, const Type* element) {
+  Type* type = arena_->NewType();
+  type->kind = kind;
+  type->size = type->alignment = file_.model_.pointerSize;
+  type->element = element;
+  return type;
+}
+
+Type* MetadataFile::TypeReader::NewRecordType(std::string_view name,
+                                              bool isUnion) {
+  Record* record = arena_->NewRecord();
+  record->name = name;
+  record->isUnion = isUnion;
+  Type* type = arena_->NewType();
+  type->kind = TypeKind::kRecord;
+  type->record = record;
+  return type;
+}
+
+void MetadataFile::TypeReader::RequireSize(const Type& type, int depth) {
+  if (type.kind == TypeKind::kRecord && !type.record->name.empty()) {
+    TypeArena::NamedRecord& named = arena_->Named(type.record->name);
+    if (named.state != TypeArena::NamedRecord::kComplete) {
+      Read(named, depth + 1);
+    }
+  }
+}
+
+void MetadataFile::TypeReader::Read(TypeArena::NamedRecord& named, int depth) {
+  if (depth > kMaxTypeDepth ||
+      named.state == TypeArena::NamedRecord::kReading) {
+    Cursor::Fail("a struct contains itself");
+  }
+  Declaration declaration;
+  file_.Find(named.type->record->name, &declaration);
+  named.state = TypeArena::NamedRecord::kReading;
+  Cursor cursor = file_.At(static_cast<int32_t>(declaration.body));
+  Cursor names = file_.At(cursor.Read<int32_t>());
+  Cursor encodings = file_.At(cursor.Read<int32_t>());
+  const size_t count = names.Count(sizeof(int32_t));
+  if (encodings.Count(1) != count) {
+    Cursor::Fail("a struct has not as many types as fields");
+  }
+  std::vector<std::string_view> fieldNames;
+  std::vector<const Type*> types;
+  for (size_t i = 0; i < count; i++) {
+    fieldNames.push_back(file_.String(names.Read<int32_t>()));
+    types.push_back(ReadType(encodings, depth + 1));
+  }
+  Complete(named.type, fieldNames, types,
+           declaration.hasLayout ? &cursor : nullptr, depth);
+  named.state = TypeArena::NamedRecord::kComplete;
+}
+
+void MetadataFile::TypeReader::Complete(
+    Type* type, const std::vector<std::string_view>& names,
+    const std::vector<const Type*>& types, Cursor* layout, int depth) {
+  constexpr uint64_t kMaxSize = std::numeric_limits<int32_t>::max();
+  auto& record = const_cast<Record&>(*type->record);
+  uint64_t size = 0;
+  uint64_t alignment = 1;
+  if (layout != nullptr) {
+    size = layout->Varint();
+    alignment = layout->Varint();
+    if (size > kMaxSize || alignment > kMaxSize || alignment == 0 ||
+        (alignment & (alignment - 1)) != 0) {
+      Cursor::Fail("a struct has no valid layout");
+    }
+  }
+  std::vector<Field> fields;
+  for (size_t i = 0; i < types.size(); i++) {
+    if (IsVoidOrArrayOfIt(*types[i])) {
+      Cursor::Fail("a field has no value");
+    }
+    RequireSize(*types[i], depth);
+    Field field{names[i], types[i]};
+    const uint64_t fieldSize = types[i]->size;
+    if (layout != nullptr) {
+      const uint64_t position = layout->Varint();
+      const uint64_t bits = position >> 1;
+      field.offset = static_cast<size_t>(bits / 8);
+      field.bitOffset = static_cast<uint8_t>(bits % 8);
+      uint64_t width = fieldSize * 8;
+      if ((position & 1) != 0) {
+        width = layout->Varint();
+        if (width == 0 || width > fieldSize * 8 || fieldSize > 8) {
+          Cursor::Fail("a bitfield has no valid width");
+        }
+        field.bitWidth = static_cast<uint8_t>(width);
+      } else if (field.bitOffset != 0) {
+        Cursor::Fail("a field starts inside a byte");
+      }
+      if (bits > size * 8 || width > size * 8 - bits) {
+        Cursor::Fail("a field is outside its struct");
+      }
+    } else {
+      const uint64_t offset =
+          record.isUnion ? 0 : AlignTo(size, types[i]->alignment);
+      field.offset = static_cast<size_t>(offset);
+      size = std::max(size, offset + fieldSize);
+      alignment = std::max<uint64_t>(alignment, types[i]->alignment);
+      if (size > kMaxSize) {
+        Cursor::Fail("a struct is too large");
+      }
+    }
+    fields.push_back(field);
+  }
+  if (layout == nullptr) {
+    size = AlignTo(size, alignment);
+  }
+  for (const Field& field : fields) {
+    if (field.name.empty() && field.type->kind == TypeKind::kRecord) {
+      for (Field member : field.type->record->fields) {
+        member.offset += field.offset;
+        record.fields.push_back(member);
+      }
+    } else {
+      record.fields.push_back(field);
+    }
+  }
+  record.hasEmptyArray =
+      std::any_of(types.begin(), types.end(),
+                  [](const Type* field) { return HasEmptyArray(*field); });
+  type->size = static_cast<size_t>(size);
+  type->alignment = static_cast<size_t>(alignment);
+}
+
+const Type* MetadataFile::TypeReader::ReadType(Cursor& cursor, int depth) {
+  if (depth > kMaxTypeDepth) {
+    Cursor::Fail("a type is nested too deeply");
+  }
+  const bool wideLong = file_.model_.longSize == 8;
+  switch (const uint8_t encoding = cursor.Read<uint8_t>()) {
+    case kVoid:
+      return Simple(TypeKind::kVoid);
+    case kBool:
+      return Simple(TypeKind::kBool);
+    case kShort:
+      return Simple(TypeKind::kInt16);
+    case kUShort:
+      return Simple(TypeKind::kUint16);
+    case kInt:
+      return Simple(TypeKind::kInt32);
+    case kUInt:
+      return Simple(TypeKind::kUint32);
+    case kLong:
+      return Simple(wideLong ? TypeKind::kInt64 : TypeKind::kInt32);
+    case kULong:
+      return Simple(wideLong ? TypeKind::kUint64 : TypeKind::kUint32);
+    case kLongLong:
+      return Simple(TypeKind::kInt64);
+    case kULongLong:
+      return Simple(TypeKind::kUint64);
+    case kChar:
+    case kCharS:
+      return Simple(TypeKind::kInt8);
+    case kUChar:
+      return Simple(TypeKind::kUint8);
+    case kUnichar:
+      return Simple(TypeKind::kUnichar);
+    case kCString:
+      return Simple(TypeKind::kCString);
+    case kFloat:
+      return Simple(TypeKind::kFloat);
+    case kDouble:
+      return Simple(TypeKind::kDouble);
+    case kStructReference:
+    case kUnionReference: {
+      const Type* type = Named(file_.String(cursor.Read<int32_t>()));
+      if (type->record->isUnion != (encoding == kUnionReference)) {
+        Cursor::Fail("a struct is described as a union");
+      }
+      return type;
+    }
+    case kPointer:
+      return NewPointer(TypeKind::kPointer, ReadType(cursor, depth + 1));
+    case kConstantArray: {
+      const int32_t length = cursor.Read<int32_t>();
+      const Type* element = ReadType(cursor, depth + 1);
+      RequireSize(*element, depth);
+      if (length < 0 ||
+          static_cast<uint64_t>(length) * element->size >
+              static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        Cursor::Fail("an array has no valid length");
+      }
+      Type* type = arena_->NewType();
+      type->kind = TypeKind::kArray;
+      type->element = element;
+      type->length = static_cast<uint32_t>(length);
+      type->size = type->length * element->size;
+      type->alignment = element->alignment;
+      return type;
+    }
+    case kIncompleteArray: {
+      Type* type = arena_->NewType();
+      type->kind = TypeKind::kIncompleteArray;
+      type->element = ReadType(cursor, depth + 1);
+      RequireSize(*type->element, depth);
+      type->alignment = type->element->alignment;
+      return type;
+    }
+    case kFunctionPointer: {
+      Type* type = NewPointer(TypeKind::kFunctionPointer, nullptr);
+      const size_t count = cursor.Read<uint8_t>();
+      type->signature = ReadSignature(cursor, count, depth + 1);
+      return type;
+    }
+    case kAnonymousStruct:
+    case kAnonymousUnion: {
+      const size_t count = cursor.Read<uint8_t>();
+      std::vector<std::string_view> names;
+      for (size_t i = 0; i < count; i++) {
+        names.push_back(file_.String(cursor.Read<int32_t>()));
+      }
+      std::vector<const Type*> types;
+      for (size_t i = 0; i < count; i++) {
+        types.push_back(ReadType(cursor, depth + 1));
+      }
+      Type* type = NewRecordType({}, encoding == kAnonymousUnion);
+      const bool hasLayout = cursor.Read<uint8_t>() != 0;
+      Complete(type, names, types, hasLayout ? &cursor : nullptr, depth);
+      return type;
+    }
+
+    // Read only so that the types after them are found.
+    case kVaList:
+    case kSelector:
+    case kClass:
+    case kProtocol:
+    case kInstanceType:
+      return Simple(TypeKind::kUnsupported);
+    case kId:
+      cursor.Skip(sizeof(int32_t));  // protocols
+      return Simple(TypeKind::kUnsupported);
+    case kInterfaceReference:
+      cursor.Skip(2 * sizeof(int32_t));  // name, protocols
+      return Simple(TypeKind::kUnsupported);
+    case kInterfaceIndex:
+      cursor.Skip(sizeof(uint16_t));
+      return Simple(TypeKind::kUnsupported);
+    case kVector: {
+      const int32_t lanes = cursor.Read<int32_t>();
+      const Type* element = ReadType(cursor, depth + 1);
+      if (lanes < 0 || lanes > kMaxLanes) {
+        Cursor::Fail("a vector has no valid length");
+      }
+      const uint64_t bytes = uint64_t{static_cast<uint32_t>(lanes)} *
+                             static_cast<uint64_t>(element->size);
+      if (bytes > std::numeric_limits<int32_t>::max() / 2) {
+        Cursor::Fail("a vector is too large");
+      }
+      Type* type = arena_->NewType();
+      type->size = 1;
+      while (type->size < bytes) {
+        type->size *= 2;
+      }
+      type->alignment = std::min<size_t>(type->size, 16);
+      return type;
+    }
+    case kBlock: {
+      const size_t count = cursor.Read<uint8_t>();
+      ReadSignature(cursor, count, depth + 1);
+      return Simple(TypeKind::kUnsupported);
+    }
+    default:
+      throw MetadataError("corrupt native metadata: unknown type " +
+                          std::to_string(encoding));
+  }
+}
+
 const Signature* MetadataFile::ReadSignature(const Declaration& function,
                                              TypeArena* arena) const {
   if (function.kind != DeclarationKind::kFunction) {
@@ -356,7 +744,10 @@ const Signature* MetadataFile::ReadSignature(const Declaration& function,
   }
   Cursor types = At(At(static_cast<int32_t>(function.body)).Read<int32_t>());
   const size_t count = types.Count(1);
-  return ReadTypes(types, count, arena, 0);
+  TypeReader reader(*this, arena);
+  const Signature* signature = reader.ReadSignature(types, count, 0);
+  reader.Finish();
+  return signature;
 }
 
 const Type* MetadataFile::ReadVariableType(const Declaration& variable,
@@ -364,8 +755,22 @@ const Type* MetadataFile::ReadVariableType(const Declaration& variable,
   if (variable.kind != DeclarationKind::kVariable) {
     Cursor::Fail("not a variable");
   }
-  Cursor type = At(At(static_cast<int32_t>(variable.body)).Read<int32_t>());
-  return ReadType(type, arena, 0);
+  Cursor cursor = At(At(static_cast<int32_t>(variable.body)).Read<int32_t>());
+  TypeReader reader(*this, arena);
+  const Type* type = reader.ReadType(cursor, 0);
+  reader.Finish();
+  return type;
+}
+
+const Type* MetadataFile::ReadRecordType(const Declaration& record,
+                                         TypeArena* arena) const {
+  if (record.kind != DeclarationKind::kRecord) {
+    Cursor::Fail("not a struct or union");
+  }
+  TypeReader reader(*this, arena);
+  const Type* type = reader.Named(record.jsName);
+  reader.Finish();
+  return type;
 }
 
 std::vector<EnumMember> MetadataFile::ReadEnum(
@@ -391,155 +796,6 @@ std::vector<EnumMember> MetadataFile::ReadEnum(
     }
   }
   return result;
-}
-
-const Signature* MetadataFile::ReadTypes(Cursor& cursor, size_t count,
-                                         TypeArena* arena, int depth) const {
-  if (count == 0) {
-    Cursor::Fail("a signature has no result");
-  }
-  Signature* signature = arena->NewSignature();
-  signature->result = ReadType(cursor, arena, depth);
-  signature->parameters.reserve(count - 1);
-  for (size_t i = 1; i < count; i++) {
-    signature->parameters.push_back(ReadType(cursor, arena, depth));
-  }
-  return signature;
-}
-
-void MetadataFile::SkipLayout(Cursor& cursor, size_t fields) const {
-  cursor.Varint();  // size
-  cursor.Varint();  // alignment
-  for (size_t i = 0; i < fields; i++) {
-    if ((cursor.Varint() & 1) != 0) {
-      cursor.Varint();  // the bitfield's width
-    }
-  }
-}
-
-const Type* MetadataFile::ReadType(Cursor& cursor, TypeArena* arena,
-                                   int depth) const {
-  if (depth > kMaxTypeDepth) {
-    Cursor::Fail("a type is nested too deeply");
-  }
-  const bool wideLong = model_.longSize == 8;
-  switch (const uint8_t encoding = cursor.Read<uint8_t>()) {
-    case kVoid:
-      return SimpleType(TypeKind::kVoid);
-    case kBool:
-      return SimpleType(TypeKind::kBool);
-    case kShort:
-      return SimpleType(TypeKind::kInt16);
-    case kUShort:
-      return SimpleType(TypeKind::kUint16);
-    case kInt:
-      return SimpleType(TypeKind::kInt32);
-    case kUInt:
-      return SimpleType(TypeKind::kUint32);
-    case kLong:
-      return SimpleType(wideLong ? TypeKind::kInt64 : TypeKind::kInt32);
-    case kULong:
-      return SimpleType(wideLong ? TypeKind::kUint64 : TypeKind::kUint32);
-    case kLongLong:
-      return SimpleType(TypeKind::kInt64);
-    case kULongLong:
-      return SimpleType(TypeKind::kUint64);
-    case kChar:
-    case kCharS:
-      return SimpleType(TypeKind::kInt8);
-    case kUChar:
-      return SimpleType(TypeKind::kUint8);
-    case kUnichar:
-      return SimpleType(TypeKind::kUnichar);
-    case kCString:
-      return SimpleType(TypeKind::kCString);
-    case kFloat:
-      return SimpleType(TypeKind::kFloat);
-    case kDouble:
-      return SimpleType(TypeKind::kDouble);
-    case kStructReference:
-    case kUnionReference: {
-      Type* type = arena->NewType();
-      type->kind = TypeKind::kRecord;
-      type->name = String(cursor.Read<int32_t>());
-      return type;
-    }
-    case kPointer:
-      return NewPointer(arena, TypeKind::kPointer,
-                        ReadType(cursor, arena, depth + 1));
-    case kConstantArray: {
-      const int32_t length = cursor.Read<int32_t>();
-      const Type* element = ReadType(cursor, arena, depth + 1);
-      if (length < 0 ||
-          static_cast<uint64_t>(length) * element->size >
-              static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
-        Cursor::Fail("an array has no valid length");
-      }
-      Type* type = arena->NewType();
-      type->kind = TypeKind::kArray;
-      type->element = element;
-      type->length = static_cast<uint32_t>(length);
-      type->size = type->length * element->size;
-      return type;
-    }
-    case kIncompleteArray: {
-      Type* type = arena->NewType();
-      type->kind = TypeKind::kIncompleteArray;
-      type->element = ReadType(cursor, arena, depth + 1);
-      return type;
-    }
-    case kFunctionPointer: {
-      Type* type = arena->NewType();
-      type->kind = TypeKind::kFunctionPointer;
-      type->size = sizeof(void*);
-      const size_t count = cursor.Read<uint8_t>();
-      type->signature = ReadTypes(cursor, count, arena, depth + 1);
-      return type;
-    }
-    case kAnonymousStruct:
-    case kAnonymousUnion: {
-      const size_t count = cursor.Read<uint8_t>();
-      cursor.Skip(count * sizeof(int32_t));  // the fields' names
-      for (size_t i = 0; i < count; i++) {
-        ReadType(cursor, arena, depth + 1);
-      }
-      if (cursor.Read<uint8_t>() != 0) {
-        SkipLayout(cursor, count);
-      }
-      Type* type = arena->NewType();
-      type->kind = TypeKind::kRecord;
-      return type;
-    }
-
-    // Read only so that the types after them are found.
-    case kVaList:
-    case kSelector:
-    case kClass:
-    case kProtocol:
-    case kInstanceType:
-      return SimpleType(TypeKind::kUnsupported);
-    case kId:
-      cursor.Skip(sizeof(int32_t));  // protocols
-      return SimpleType(TypeKind::kUnsupported);
-    case kInterfaceReference:
-      cursor.Skip(2 * sizeof(int32_t));  // name, protocols
-      return SimpleType(TypeKind::kUnsupported);
-    case kInterfaceIndex:
-      cursor.Skip(sizeof(uint16_t));
-      return SimpleType(TypeKind::kUnsupported);
-    case kVector:
-      cursor.Skip(sizeof(int32_t));  // lanes
-      ReadType(cursor, arena, depth + 1);
-      return SimpleType(TypeKind::kUnsupported);
-    case kBlock: {
-      const size_t count = cursor.Read<uint8_t>();
-      ReadTypes(cursor, count, arena, depth + 1);
-      return SimpleType(TypeKind::kUnsupported);
-    }
-    default:
-      throw MetadataError("corrupt native metadata: unknown type " +
-                          std::to_string(encoding));
-  }
 }
 
 }  // namespace nativescript::common::native

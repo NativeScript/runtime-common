@@ -61,6 +61,18 @@ interface Point {
 }
 declare const PointType: StructType<Point>;
 accepts<Point>(new PointType({ x: 1, y: 2 }));
+accepts<Point>(new PointType({ y: 2 }));
+// @ts-expect-error a struct has only its own fields
+new PointType({ z: 3 });
+interface Path {
+  origin: Point;
+  points: Reference<Point>;
+  next: Pointer | Reference<Path> | null;
+}
+declare const PathType: StructType<Path>;
+accepts<Path>(new PathType({ origin: { x: 1 }, points: [{ x: 1, y: 2 }, { y: 3 }], next: p }));
+// @ts-expect-error an array is not a pointer
+new PathType({ next: [1] });
 accepts<boolean>(PointType.equals(new PointType(), new PointType(p)));
 
 // NativeClass: decorator, factory and plain-call forms.

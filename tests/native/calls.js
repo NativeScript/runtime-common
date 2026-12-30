@@ -164,6 +164,21 @@ module.exports = function (lib, interop, t) {
     t.equal(lib.string_through(text), -1);
   };
 
+  cases["memory that a pointer read from a reference points to"] = () => {
+    const read = () => {
+      const text = new Reference(interop.alloc(16));
+      t.equal(lib.string_through(text), 0);
+      return text.value;
+    };
+    const values = [];
+    for (let i = 0; i < 50; i++) values.push(read());
+    t.gc();
+    for (const value of values) {
+      value[0] = 90;
+      t.equal(value[0], 90);
+    }
+  };
+
   cases["memory arguments"] = () => {
     const values = new Int32Array([1, 2, 3, 4]);
     t.equal(lib.sum(values, 4), 10);
@@ -301,17 +316,697 @@ module.exports = function (lib, interop, t) {
     t.throws(() => types.int32(5), TypeError);
   };
 
-  cases["structs behind pointers"] = () => {
+  const shapes = {
+    ints_3: [{ a: -1, b: 2, c: -3 }, { a: 4, b: -5, c: 6 }],
+    long_1: [{ a: -5000000000 }, { a: 7 }],
+    longs_2: [{ a: 1, b: -5000000000 }, { a: 6000000000, b: 4 }],
+    float_1: [{ a: 1.5 }, { a: -2.5 }],
+    floats_2: [{ a: 1.5, b: 2.5 }, { a: 3.5, b: 4.5 }],
+    float_and_none: [{ a: 1.5 }, { a: -2.5 }],
+    float_and_empty: [{ a: 1.5 }, { a: -2.5 }],
+    floats_3: [{ a: 1.5, b: 2.5, c: 3.5 }, { a: 4.5, b: 5.5, c: 6.5 }],
+    floats_4: [{ v: [1, 2, 3, 4] }, { v: [5, 6, 7, 8] }],
+    floats_5: [{ v: [1, 2, 3, 4, 5] }, { v: [6, 7, 8, 9, 10] }],
+    double_1: [{ a: 0.1 }, { a: 0.2 }],
+    doubles_2: [{ a: 0.1, b: 0.2 }, { a: 0.3, b: 0.4 }],
+    doubles_4: [{ v: [0.1, 0.2, 0.3, 0.4] }, { v: [0.5, 0.6, 0.7, 0.8] }],
+    nested_floats: [{ from: { a: 1, b: 2 }, to: { a: 3, b: 4 } }, { from: { a: 5, b: 6 }, to: { a: 7, b: 8 } }],
+    float_int: [{ a: 1.5, b: 2 }, { a: -3.5, b: -4 }],
+    floats_double: [{ a: 1.5, b: 2.5, c: 0.1 }, { a: 3.5, b: 4.5, c: 0.2 }],
+    double_long: [{ a: 0.1, b: 5 }, { a: 0.2, b: -6 }],
+    long_float: [{ a: 5, b: 1.5 }, { a: -6, b: 2.5 }],
+    nested_point: [{ a: { x: 1, y: 0.1 }, b: 2 }, { a: { x: 3, y: 0.2 }, b: 4 }],
+    number: [{ i: 77 }, { f: 1.5 }],
+    float_union: [{ v: [1.5, 2.5] }, { a: 3.5 }],
+    wide_number: [{ i: -5000000000 }, { d: 0.1 }],
+    packed_double: [{ tag: 1, value: 0.1 }, { tag: 2, value: 0.2 }],
+    packed_ints: [{ a: 1, b: 4000000000, c: 0.5 }, { a: 2, b: 3, c: 1.5 }],
+    flags: [{ a: 5, b: -16, c: 1000000, d: true, e: 1000000000000 }, { a: 2, b: 15, c: 7, d: false, e: 9 }],
+    variant: [{ kind: 1, i: 5 }, { kind: 2, d: 0.1 }],
+    pointers: [{ name: new Pointer(16), data: null }, { name: null, data: new Pointer(32) }],
+    point: [{ x: -1, y: 0.1 }, { x: 2, y: 0.2 }],
+  };
+  for (const size of [1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 40]) {
+    const bytes = (start) => ({ v: Array.from({ length: size }, (_, i) => start + i) });
+    shapes["bytes_" + size] = [bytes(1), bytes(101)];
+  }
+
+  // Every field `expected` has.
+  const checkFields = (actual, expected) => {
+    for (const [key, value] of Object.entries(expected)) {
+      if (value !== null && typeof value === "object" && !(value instanceof Pointer)) checkFields(actual[key], value);
+      else if (actual[key] instanceof Reference) t.equal(interop.handleof(actual[key]), value);
+      else t.equal(actual[key], value);
+    }
+  };
+  const checkSeen = (seen, a, b, c) => {
+    t.equal(seen.a, a);
+    t.equal(seen.b, b);
+    t.equal(seen.c, c);
+  };
+
+  for (const [name, [first, second]] of Object.entries(shapes)) {
+    cases["by value: " + name] = () => {
+      const Struct = lib[name];
+      const seen = new lib.sentinels();
+      t.equal(interop.sizeof(Struct), lib["SIZE_" + name]);
+      const pick = lib["pick_" + name];
+      checkFields(pick(-1, first, 2.5, second, 3, 0, seen), first);
+      checkSeen(seen, -1, 2.5, 3);
+      checkFields(pick(4, new Struct(first), 5.5, new Struct(second), -6, 1, seen), second);
+      checkSeen(seen, 4, 5.5, -6);
+      const late = (which) => lib["late_" + name](1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 6, first, second, first, 7, 0.5, 8, which, seen);
+      checkFields(late(0), first);
+      checkFields(late(1), second);
+      checkFields(late(2), first);
+      checkSeen(seen, 7, 21.5, 23);
+      let received;
+      const result = lib["call_" + name]((a, left, b, right, c) => {
+        received = [a, left, b, right, c];
+        return right;
+      }, first, second);
+      checkFields(result, second);
+      t.equal(received[0], -1);
+      t.equal(received[2], 2.5);
+      t.equal(received[4], 2 ** 40);
+      checkFields(received[1], first);
+      checkFields(received[3], second);
+      t.equal(received[1] instanceof Struct, true);
+      checkFields(lib["call_" + name](() => first, first, second), first);
+    };
+  }
+
+  cases["a struct's constructor"] = () => {
+    const { point } = lib;
+    t.equal(lib.point, point);
+    t.equal(point.name, "point");
+    t.equal("point" in lib, true);
+    const zero = new point();
+    t.equal(zero instanceof point, true);
+    t.equal(zero.constructor, point);
+    t.equal(zero.x, 0);
+    t.equal(zero.y, 0);
+    const p = new point({ x: 1, y: 2.5 });
+    t.equal(JSON.stringify(p), '{"x":1,"y":2.5}');
+    t.equal(Object.keys(p).join(), "x,y");
+    t.equal(JSON.stringify(Object.assign({}, p)), '{"x":1,"y":2.5}');
+    t.equal(Object.keys(new lib.person()).join(), "name,age,next,combine,scores,weights,places");
+    t.equal(new point({ y: 3 }).x, 0);
+    t.equal(new point({ y: 3 }).y, 3);
+    t.equal(new point(null).x, 0);
+    const copy = new point(p);
+    copy.x = 9;
+    t.equal(p.x, 1);
+    t.equal(Reflect.deleteProperty(p, "x"), false);
+    t.equal(p.x, 1);
+    const prototype = point.prototype;
+    t.throws(() => {
+      point.prototype = {};
+    }, TypeError);
+    t.equal(point.prototype, prototype);
+    p.extra = "kept";
+    t.equal(p.extra, "kept");
+    class Derived extends point {
+      get sum() {
+        return this.x + this.y;
+      }
+    }
+    t.equal(new Derived({ x: 1, y: 2 }).sum, 3);
+    t.equal(lib.point_y(new Derived({ x: 1, y: 2 })), 2);
+    t.throws(() => new (Object.getPrototypeOf(point.prototype).constructor)(), TypeError);
+    t.throws(() => new types.int32.constructor(), TypeError);
+    for (const value of [5, "text", [1, 2], () => {}, new Int32Array(4), new Reference(5), true]) {
+      t.throws(() => new point(value), TypeError, /^point: expected a struct or an object with its fields/);
+    }
+    t.throws(() => new point(new lib.longs_2()), TypeError, /^point: expected a point, got a longs_2/);
+    t.throws(() => new point({ x: "1" }), TypeError, /^point: x: expected a number, got a string/);
+    t.throws(() => {
+      p.x = "1";
+    }, TypeError, /^point\.x: expected a number, got a string/);
+    t.equal(p.x, 1);
+    const error = new Error("getter");
+    t.throws(() => new point({ get x() { throw error; } }), Error, /getter/);
+    const sevens = new Proxy({ x: 1 }, { get: () => 7 });
+    t.equal(new point(sevens).x, 7);
+    t.equal(point.equals(sevens, { x: 7, y: 7 }), true);
+    t.equal(lib.point_y(sevens), 7);
+    t.equal(new point(new Proxy(p, {})).x, 1);
+  };
+
+  cases["a struct is a view of memory"] = () => {
+    const { point } = lib;
+    const memory = interop.alloc(interop.sizeof(point) * 2);
+    const view = point(memory);
+    t.equal(interop.handleof(view), memory);
+    view.x = 5;
+    t.equal(types.int32(memory), 5);
+    t.equal(point(memory).x, 5);
+    const copied = new point(memory);
+    t.equal(copied.x, 5);
+    view.x = 6;
+    t.equal(copied.x, 5);
+    const second = point(memory.add(interop.sizeof(point)));
+    second.x = 7;
+    t.equal(new Reference(point, memory)[1].x, 7);
+    const buffer = new ArrayBuffer(interop.sizeof(point));
+    point(buffer).x = 8;
+    t.equal(new Int32Array(buffer)[0], 8);
+    t.throws(() => point(new ArrayBuffer(4)), RangeError, /4 bytes/);
+    t.throws(() => point(new Pointer()), TypeError, /null/);
+    t.throws(() => new point(new Pointer()), TypeError, /null/);
+    t.throws(() => point({ x: 1 }), TypeError, /'new'/);
+    t.throws(() => point(), TypeError);
+    const inside = (() => {
+      const owner = new lib.nested_point({ a: { x: 3, y: 4 } });
+      return [owner.a, interop.handleof(owner), point(interop.alloc(1 << 20))];
+    })();
+    for (let i = 0; i < 5; i++) {
+      t.gc();
+      interop.alloc(1 << 20);
+    }
+    t.equal(inside[0].x, 3);
+    t.equal(types.int32(inside[1]), 3);
+    inside[2].x = 4;
+    t.equal(inside[2].x, 4);
+  };
+
+  cases["equals"] = () => {
+    const { point, nested_point, number, flags } = lib;
+    t.equal(point.equals(new point({ x: 1, y: 2 }), new point({ x: 1, y: 2 })), true);
+    t.equal(point.equals(new point({ x: 1, y: 2 }), { x: 1, y: 2 }), true);
+    t.equal(point.equals({ x: 1 }, { x: 1, y: 2 }), false);
+    t.equal(point.equals(new point(), new lib.longs_2()), false);
+    t.equal(point.equals(null, new point()), false);
+    t.equal(point.equals(), false);
+    t.equal(nested_point.equals({ a: { x: 1 }, b: 2 }, { a: { x: 1 }, b: 2 }), true);
+    t.equal(nested_point.equals({ a: { x: 1 }, b: 2 }, { a: { x: 3 }, b: 2 }), false);
+    t.equal(number.equals({ i: 0x3fc00000 }, { f: 1.5 }), true);
+    t.equal(flags.equals({ a: 1, e: 5 }, { a: 1, e: 5 }), true);
+    t.equal(flags.equals({ a: 1, e: 5 }, { a: 1, e: 6 }), false);
+    // Whatever is between the fields does not count.
+    const dirty = interop.alloc(interop.sizeof(point));
+    lib.fill(dirty, 0xff, interop.sizeof(point));
+    Object.assign(point(dirty), { x: 1, y: 2 });
+    t.equal(point.equals(point(dirty), { x: 1, y: 2 }), true);
+    const { point_union } = lib;
+    const dirtyUnion = interop.alloc(interop.sizeof(point_union));
+    lib.fill(dirtyUnion, 0xff, interop.sizeof(point_union));
+    Object.assign(point_union(dirtyUnion).p, { x: 1, y: 2 });
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 1, y: 2 } }), true);
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 1, y: 3 } }), false);
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 2, y: 2 } }), false);
+  };
+
+  cases["nested structs and arrays"] = () => {
+    const n = new lib.nested_point({ a: { x: 1, y: 2 }, b: 3 });
+    t.equal(n.a, n.a);
+    n.a.x = 5;
+    t.equal(n.a.x, 5);
+    const { a } = n;
+    n.a = { x: 6 };
+    t.equal(a.x, 6);
+    t.equal(a.y, 0);
+    n.a = new lib.point({ x: 7, y: 8 });
+    t.equal(a.y, 8);
+    n.a = { ...n.a, x: 9 };
+    t.equal(n.a.x, 9);
+    t.equal(n.a.y, 8);
+    for (const value of [5, [1, 2], new lib.longs_2(), new Pointer(16), new ArrayBuffer(16)]) {
+      t.throws(() => {
+        n.a = value;
+      }, TypeError, /^nested_point\.a: /);
+    }
+    t.throws(() => {
+      n.a = { x: 1, y: "2" };
+    }, TypeError, /^nested_point\.a: y: /);
+    t.equal(n.a.x, 9);
+    n.a = null;
+    t.equal(n.a.x, 0);
+    Array.prototype[0] = { x: 99 };
+    try {
+      t.equal(new lib.nested_point().a.x, 0);
+    } finally {
+      delete Array.prototype[0];
+    }
+
+    const p = new lib.person({ weights: [1, 2, 3], places: [{ x: 1 }, { x: 2 }] });
+    t.equal(p.weights, p.weights);
+    t.equal(p.weights[2], 3);
+    p.weights[2] = 4;
+    t.equal(p.weights[2], 4);
+    p.weights = [5];
+    t.equal(p.weights[0], 5);
+    t.equal(p.weights[2], 0);
+    p.weights = new Float64Array([1.5, 2.5]);
+    t.equal(p.weights[1], 2.5);
+    p.weights = new Int8Array([1, -2, 3]);
+    t.equal(p.weights[1], -2);
+    p.places = [p.places[1], p.places[0]];
+    t.equal(p.places[0].x, 2);
+    t.equal(p.places[1].x, 1);
+    p.places[1].x = 3;
+    t.equal(new lib.person({ ...p }).places[1].x, 3);
+    t.throws(() => {
+      p.weights = [1, 2, 3, 4];
+    }, RangeError, /4 values.*3/);
+    t.throws(() => {
+      p.weights = 5;
+    }, TypeError, /expected an array/);
+    t.throws(() => {
+      p.weights = p.places;
+    }, TypeError, /Reference to something else/);
+    const deep = (() => new lib.person({ places: [{ x: 1 }, { x: 77 }] }).places[1])();
+    t.gc();
+    t.equal(deep.x, 77);
+  };
+
+  cases["unions and bitfields"] = () => {
+    const n = new lib.number({ f: 1.5 });
+    t.equal(n.i, 0x3fc00000);
+    n.i = 0x40000000;
+    t.equal(n.f, 2);
+    const v = new lib.variant({ kind: 2, d: 0.5 });
+    t.equal(v.d, 0.5);
+    v.i = 5;
+    t.equal(v.i, 5);
+    t.equal(Object.keys(v).join(), "kind,i,d");
+    const f = new lib.flags({ a: 7, b: -1, c: 5, d: true, e: 2 ** 39 });
+    f.c = 2 ** 30;
+    t.equal([f.a, f.b, f.c, f.d, f.e].join(), "7,-1,1048575,true,549755813888");
+    f.a = 100;
+    f.b = -100;
+    f.d = 0;
+    f.e = -1;
+    t.equal([f.a, f.b, f.c, f.d, f.e].join(), "7,-16,1048575,false,0");
+    f.b = 100;
+    t.equal(f.b, 15);
+    t.equal(f.a, 7);
+  };
+
+  cases["pointers to structs"] = () => {
+    const { point } = lib;
     const origin = lib.origin();
     t.equal(origin instanceof Reference, true);
+    t.equal(origin.value instanceof point, true);
+    t.equal(origin.value.x, 3);
     t.equal(lib.point_y(origin), 4.5);
     t.equal(lib.point_y(interop.handleof(origin)), 4.5);
-    t.throws(() => origin.value, TypeError, /struct/);
-    for (const name of ["by_value", "point"]) {
-      t.equal(lib[name], undefined);
-      t.equal(name in lib, false);
-      t.throws(() => t.resolve(name), Error, /struct.*not support/);
+    t.equal(lib.point_y({ y: 2.5 }), 2.5);
+    const p = new point({ x: 1, y: 2 });
+    lib.move_point(p, 5);
+    t.equal(p.x, 6);
+    lib.move_point(new Proxy(p, {}), 1);
+    t.equal(p.x, 7);
+    const reference = new Reference(p);
+    lib.move_point(reference, 1);
+    t.equal(p.x, 8);
+    t.equal(reference.value, p);
+    t.equal(interop.handleof(reference), interop.handleof(p));
+    const out = new Reference();
+    lib.get_point(out);
+    t.equal(out.value.x, 8);
+    t.equal(out.value.y, 9.5);
+    const typed = new Reference(point, { x: 1 });
+    lib.get_point(typed);
+    t.equal(typed.value.y, 9.5);
+    typed.value = { x: 2 };
+    t.equal(typed.value.y, 0);
+    const several = new Reference(point, interop.alloc(3 * interop.sizeof(point)));
+    several[0] = { x: 1, y: 2 };
+    several[1] = new point({ x: 3, y: 4 });
+    several[2] = several[1];
+    t.equal(lib.sum_points(several, 3), 17);
+    t.equal(lib.sum_points(lib.corners, 2), 10);
+    t.throws(() => lib.point_y(new lib.longs_2()), TypeError, /^point_y: argument 1: a pointer to longs_2 where one to point/);
+    t.throws(() => lib.point_y(new Reference(new lib.longs_2())), TypeError, /longs_2/);
+    t.throws(() => lib.sum(p, 1), TypeError, /handleof/);
+    t.throws(() => lib.point_y(5), TypeError, /expected a struct, a Pointer or a Reference, got a number/);
+    t.throws(() => lib.point_y({ y: "1" }), TypeError, /^point_y: argument 1: y: expected a number/);
+    t.equal(lib.echo_pointer(p), interop.handleof(p));
+    t.equal(lib.point_y(interop.handleof(new lib.double_long({ b: 0 }))), 0);
+    t.equal(interop.sizeof(p), interop.sizeof(point));
+    t.equal(lib.read_over_aligned({ a: 5 }), 5);
+    t.equal(lib.read_over_aligned(new lib.over_aligned({ a: 6 })), 6);
+    t.equal(lib.read_over_aligned(new Reference(lib.over_aligned, { a: 7 })), 7);
+  };
+
+  cases["pointers in structs"] = () => {
+    const { person } = lib;
+    const p = new person({ name: "Zoë", age: 5 });
+    t.gc();
+    t.equal(lib.name_length(p), 4);
+    t.equal(interop.stringFromCString(p.name), "Zoë");
+    p.name = "a longer name";
+    t.gc();
+    t.equal(lib.name_length(p), 13);
+    t.equal(lib.name_length({ name: "literal" }), 7);
+    t.equal(p.next, null);
+    p.next = { age: 6, next: { age: 7, name: "inner" } };
+    t.gc();
+    t.equal(lib.total_age(p), 18);
+    t.equal(interop.stringFromCString(p.next.value.next.value.name), "inner");
+    p.next.value.age = 16;
+    t.equal(lib.total_age(p), 28);
+    p.next = new person({ age: 1 });
+    t.equal(lib.total_age(p), 6);
+    p.next = p;
+    t.equal(p.next.value.age, 5);
+    p.next = null;
+    t.equal(lib.total_age({ age: 1, next: { age: 2, next: { age: 3 } } }), 6);
+    p.scores = new Int32Array([4, 5]);
+    t.gc();
+    t.equal(p.scores[1], 5);
+    p.scores = new Reference(types.int32, 9);
+    t.gc();
+    t.equal(p.scores.value, 9);
+    const combine = new FunctionReference((a, b) => a * b);
+    p.combine = combine;
+    t.equal(p.combine, combine);
+    t.equal(lib.combined(p, 3, 4), 12);
+    p.combine = lib.adder();
+    t.equal(p.combine(3, 4), 7);
+    t.equal(lib.combined(p, 3, 4), 7);
+    t.equal(lib.combined({ combine: (a, b) => a - b }, 5, 3), 2);
+    t.throws(() => {
+      p.combine = () => 1;
+    }, TypeError, /^person\.combine: .*FunctionReference/);
+    t.throws(() => {
+      p.next = "text";
+    }, TypeError, /^person\.next: /);
+    t.throws(() => {
+      p.next = new lib.point();
+    }, TypeError, /^person\.next: a pointer to point/);
+  };
+
+  cases["what a struct points at lives as long as its copies"] = () => {
+    const { person } = lib;
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) new person({ name: "x".repeat(20 + j), next: { name: "y".repeat(20 + j) } });
+      }
+    };
+    const make = () => new person({ name: "a name to keep", next: { name: "another one" }, scores: new Int32Array(1000).fill(3) });
+    const copy = (() => new person(make()))();
+    const list = new Reference(person, interop.alloc(2 * interop.sizeof(person)));
+    (() => {
+      list[1] = make();
+      list[0] = list[1];
+      list[1] = null;
+    })();
+    const holder = (() => new Reference(person, make()))();
+    const untyped = (() => {
+      const reference = new Reference(make());
+      const p = new person({ next: reference });
+      reference.value = make();
+      return p;
+    })();
+    const name = (() => make().name)();
+    const next = (() => make().next)();
+    const handle = (() => interop.handleof(make()))();
+    churn();
+    const fromPointer = (() => new person(interop.handleof(make())))();
+    churn();
+    for (const p of [copy, list[0], holder.value, untyped.next.value, person(handle), fromPointer]) {
+      t.equal(interop.stringFromCString(p.name), "a name to keep");
+      t.equal(interop.stringFromCString(p.next.value.name), "another one");
+      t.equal(p.scores[999], 3);
     }
+    t.equal(interop.stringFromCString(name), "a name to keep");
+    t.equal(interop.stringFromCString(next.value.name), "another one");
+    const proxied = (() => person(new Reference(new Proxy(make(), {}))).name)();
+    churn();
+    t.equal(interop.stringFromCString(proxied), "a name to keep");
+  };
+
+  cases["a function lives as long as what a struct gave for its code"] = () => {
+    const make = () => {
+      const f = new FunctionReference((a, b) => a * 10 + b);
+      t.equal(lib.apply(f, 1, 2), 12);
+      return f;
+    };
+    const data = (() => new lib.pointers({ data: make() }).data)();
+    const handle = (() => new lib.pointers({ data: interop.handleof(make()) }).data)();
+    const combine = (() => new lib.person({ combine: interop.handleof(make()) }).combine)();
+    const makeAnotherType = () => new lib.int_functions({ f: [interop.handleof(make())] }).f[0];
+    const asAnotherType = (() => makeAnotherType())();
+    let functions = (() => [makeAnotherType(), makeAnotherType(), makeAnotherType()])();
+    // The Pointers they were made from keep the callbacks as well.
+    for (let i = 0; i < 3; i++) t.gc();
+    const stored = (() => new lib.person({ combine: functions[0] }))();
+    const storedData = (() => new lib.pointers({ data: functions[1] }).data)();
+    const storedHandle = (() => interop.handleof(functions[2]))();
+    functions = null;
+    for (let i = 0; i < 3; i++) t.gc();
+    t.equal(lib.apply(data, 1, 2), 12);
+    t.equal(lib.apply(handle, 1, 2), 12);
+    t.equal(lib.apply(combine, 1, 2), 12);
+    t.equal(lib.apply(interop.handleof(asAnotherType), 1, 2), 12);
+    t.equal(lib.combined(stored, 1, 2), 12);
+    t.equal(lib.apply(storedData, 1, 2), 12);
+    t.equal(lib.apply(storedHandle, 1, 2), 12);
+    const f = make();
+    t.equal(new lib.person({ combine: interop.handleof(f) }).combine, f);
+  };
+
+  cases["structs from functions and variables"] = () => {
+    const made = lib.make_person("Ada", 36);
+    t.equal(made instanceof lib.person, true);
+    t.equal(interop.stringFromCString(made.name), "Ada");
+    t.equal(made.age, 36);
+    t.equal(made.weights[1], 0.5);
+    t.equal(made.places[1].x, 7);
+    t.equal(lib.find_person(-1), null);
+    t.equal(lib.find_person(9).value.age, 9);
+    t.equal(lib.home.y, 2);
+    lib.home.x = 5;
+    t.equal(lib.home.x, 5);
+    t.equal(interop.handleof(lib.home), interop.handleof(lib.home));
+    t.equal(lib.corners[1].y, 4);
+    const nobody = lib.nobody;
+    nobody.name = "somebody";
+    t.gc();
+    t.equal(interop.stringFromCString(lib.nobody.name), "somebody");
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) new lib.person({ name: "x".repeat(300 + j) });
+      }
+    };
+    (() => {
+      lib.nobody.name = "n".repeat(300);
+      lib.nobody.next = { name: "m".repeat(300) };
+    })();
+    churn();
+    t.equal(interop.stringFromCString(lib.nobody.name), "n".repeat(300));
+    t.equal(interop.stringFromCString(lib.nobody.next.value.name), "m".repeat(300));
+    lib.nobody.name = null;
+    lib.nobody.next = null;
+  };
+
+  cases["structs a function gives to native code"] = () => {
+    t.equal(lib.returned_name_length((age) => ({ name: "n".repeat(300), age })), 300);
+    t.equal(lib.returned_name_length(() => {
+      const p = new lib.person({ name: "gone after the call" });
+      return p;
+    }), 19);
+    const churn = () => {
+      t.gc();
+      for (let i = 0; i < 100; i++) new lib.person({ name: "x".repeat(40), next: { name: "y".repeat(40) } });
+    };
+    const value = () => ({ name: "n".repeat(40), next: { name: "m".repeat(40) } });
+    t.equal(lib.later_name_length(value, churn), 80);
+    t.equal(lib.later_name_length(() => new lib.person(value()), churn), 80);
+    t.equal(lib.returned_point_x(() => ({ x: 5 })), 5);
+    t.equal(lib.returned_point_x(() => new lib.point({ x: 6 })), 6);
+    t.throws(() => lib.returned_name_length(() => new lib.point()), TypeError, /expected a person, got a point/);
+    let kept;
+    lib.call_point((a, p) => {
+      kept = p;
+      return p;
+    }, { x: 1, y: 2 }, {});
+    t.gc();
+    t.equal(kept.y, 2);
+  };
+
+  cases["what a struct points at when JS changes it during a call"] = () => {
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) new lib.person({ name: "x".repeat(300 + j) });
+      }
+    };
+    const p = (() => new lib.pointers({ name: "n".repeat(300) }))();
+    let name;
+    lib.call_pointers((a, value) => {
+      p.name = null;
+      churn();
+      name = interop.stringFromCString(value.name);
+    }, p, {});
+    t.equal(name, "n".repeat(300));
+    const buffer = new ArrayBuffer(4096);
+    new Uint8Array(buffer).fill(97, 0, 300);
+    const literal = {
+      name: buffer,
+      get age() {
+        buffer.transfer(1 << 20);
+        churn();
+        return 1;
+      },
+    };
+    t.equal(lib.name_length(literal), 300);
+    const bytes = new Uint8Array(4096).fill(97, 0, 200);
+    let last;
+    lib.call_pointers((a, value) => {
+      last = new Reference(types.uint8, value.data)[199];
+    }, { data: new Reference(bytes) }, {
+      get name() {
+        bytes.buffer.transfer(1 << 20);
+        churn();
+      },
+    });
+    t.equal(last, 97);
+  };
+
+  cases["a struct a function returns fills no more than its size"] = () => {
+    t.equal(lib.overrun_bytes_3(() => ({ v: [1, 2, 3] })), 0);
+    t.equal(lib.overrun_packed_3(() => ({ a: 1, b: 2 })), 0);
+  };
+
+  cases["a getter that uses the memory being filled"] = () => {
+    let seen;
+    const r = new Reference({
+      get x() {
+        seen = r.value;
+        return "not a number";
+      },
+    });
+    t.throws(() => lib.move_point(r, 1), TypeError, /x: expected a number/);
+    t.equal(seen, r.value);
+    const typed = new Reference({
+      get x() {
+        if (depth++ === 0) lib.move_point(typed, 5);
+        return 1;
+      },
+    });
+    let depth = 0;
+    lib.move_point(typed, 1);
+    t.equal(typed.value.x, 7);
+  };
+
+  cases["memory of a buffer that JS transfers"] = () => {
+    const { point } = lib;
+    const buffer = new ArrayBuffer(4096);
+    const view = point(buffer);
+    const inside = point(new Uint8Array(buffer, 8));
+    const handle = interop.handleof(new Uint8Array(buffer, 16));
+    const p = new lib.person({ scores: buffer });
+    view.x = 1;
+    const moved = buffer.transfer(1 << 20);
+    t.gc();
+    view.x = 2;
+    inside.x = 3;
+    new Reference(types.int32, handle).value = 4;
+    t.gc();
+    t.equal(view.x, 2);
+    t.equal(inside.x, 3);
+    t.equal(types.int32(handle), 4);
+    t.equal(p.scores[0], 2);
+    t.equal(new Int32Array(moved)[0], 1);
+    const nested = lib.nested_point(new ArrayBuffer(4096));
+    const other = new ArrayBuffer(4096);
+    const target = lib.nested_point(other);
+    target.a = { get x() { other.transfer(1 << 20); return 6; } };
+    t.equal(target.a.x, 6);
+    t.equal(nested.a.x, 0);
+    const resizable = new ArrayBuffer(64, { maxByteLength: 128 });
+    for (const use of [() => point(resizable), () => interop.handleof(resizable), () => (p.scores = resizable), () => lib.sum(resizable, 4), () => lib.sum(new Int32Array(resizable), 4), () => lib.name_length({ name: resizable })]) {
+      t.throws(use, TypeError, /resizable/);
+    }
+    t.equal(lib.sum(resizable.slice(), 4), 0);
+  };
+
+  cases["a pointer that native code replaces"] = () => {
+    const owned = interop.alloc(16);
+    const p = new lib.pointers({ data: owned });
+    lib.advance_data(p, 4);
+    t.equal(p.data, owned.add(4));
+    t.throws(() => interop.free(p.data), TypeError, /owns/);
+    lib.replace_data(p);
+    interop.free(p.data);
+    p.data = null;
+    const inside = (() => {
+      const q = new lib.pointers({ data: interop.alloc(1 << 20) });
+      lib.advance_data(q, 1024);
+      return q.data;
+    })();
+    for (let i = 0; i < 5; i++) {
+      t.gc();
+      interop.alloc(1 << 20);
+    }
+    const value = new Reference(types.int32, inside);
+    value.value = 5;
+    t.equal(value.value, 5);
+  };
+
+  cases["arrays of a struct"] = () => {
+    const a = new lib.arrays({ two: [1, 2], four: [3, 4, 5, 6] });
+    t.throws(() => {
+      a.four = a.two;
+    }, RangeError, /4 values.*2/);
+    t.throws(() => {
+      a.two = a.four;
+    }, RangeError, /2 values.*4/);
+    a.four = new lib.arrays({ four: [7, 8, 9, 10] }).four;
+    t.equal(a.four[3], 10);
+    t.equal(a.two[1], 2);
+    t.throws(() => {
+      a.two[2] = 5;
+    }, RangeError, /2 values.*index 2/);
+    t.throws(() => a.two[2], RangeError, /2 values.*index 2/);
+    t.throws(() => lib.primes[5], RangeError, /5 values/);
+    t.equal(a.four[0], 7);
+    t.equal(new Reference(types.int32, interop.handleof(a.two))[2], 7);
+    const twice = new FunctionReference((value) => value * 2);
+    const ints = new lib.int_functions({ f: [twice] });
+    const doubles = new lib.double_functions();
+    t.throws(() => {
+      doubles.f = ints.f;
+    }, TypeError, /Reference to something else/);
+    const more = new lib.int_functions();
+    more.f = ints.f;
+    t.equal(more.f[0], twice);
+  };
+
+  cases["structs from another thread"] = async () => {
+    let resolve;
+    const called = new Promise((r) => (resolve = r));
+    const visit = new FunctionReference((value, bytes) => resolve([value, bytes]));
+    lib.visit_on_thread(visit, { x: 4, y: 0.25 }, shapes.bytes_40[0]);
+    const [value, bytes] = await called;
+    t.equal(value.x, 4);
+    t.equal(value.y, 0.25);
+    checkFields(bytes, shapes.bytes_40[0]);
+    t.equal(typeof visit, "function");
+  };
+
+  cases["structs that can't be passed by value"] = () => {
+    for (const [name, pattern] of [["take_counted", /flexible array/], ["take_over_aligned", /alignment/], ["take_no_bytes", /empty/], ["take_padded", /padded/]]) {
+      t.equal(lib[name], undefined);
+      t.throws(() => t.resolve(name), Error, pattern);
+    }
+    const { counted } = lib;
+    const memory = interop.alloc(16);
+    const value = counted(memory);
+    value.count = 2;
+    t.equal(value.values, memory.add(4));
+    const values = new Reference(types.int32, value.values);
+    values[0] = 5;
+    values[1] = 6;
+    t.equal(lib.sum_counted(value), 11);
+    t.throws(() => {
+      value.values = [1];
+    }, TypeError, /without a length/);
   };
 
   cases["constants"] = () => {
@@ -359,6 +1054,9 @@ module.exports = function (lib, interop, t) {
     t.equal(code instanceof Pointer, true);
     t.equal(lib.apply(code, 5, 3), 2);
     t.equal(lib.echo_pointer(reference), code);
+    const visit = new FunctionReference((f) => f.value(2.25) * 100);
+    t.equal(lib.visit_int_function(visit), 400);
+    t.equal(lib.visit_double_function(visit), 450);
     // C removes a listener by comparing it.
     t.equal(lib.are_same_function(reference, reference), true);
     t.equal(lib.are_same_function(reference, code), true);
@@ -381,6 +1079,24 @@ module.exports = function (lib, interop, t) {
     t.equal(lib.call_int64((v) => -v, 2n ** 60n), -(2n ** 60n));
     t.equal(lib.returned_length((i) => "x".repeat(i), 300), 300);
     t.equal(lib.returned_length(() => null, 1), 0);
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) lib.returned_length(() => "y".repeat(j), 0);
+      }
+    };
+    const name = (i) => "x".repeat(i * 300);
+    t.equal(lib.first_returned_length(name, name, churn), 300);
+    let nested = 0;
+    const nesting = (i) => {
+      if (i === 2 && nested === 0) {
+        nested = 1;
+        nested = lib.first_returned_length(nesting, nesting, churn);
+      }
+      return "x".repeat(i * 300);
+    };
+    t.equal(lib.first_returned_length(nesting, nesting, churn), 300);
+    t.equal(nested, 300);
     t.equal(lib.apply(() => {}, 1, 1), 0);
   };
 

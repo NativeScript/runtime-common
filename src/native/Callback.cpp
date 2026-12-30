@@ -14,26 +14,6 @@ namespace {
 
 constexpr size_t kRetiredCallbacks = 256;
 
-// Keeps what a callback's result points at until its next call.
-class ResultKeeper final : public Keeper {
- public:
-  explicit ResultKeeper(Callback& callback) : callback_(callback) {}
-
-  char* String(void*, size_t bytes) override {
-    callback_.returnedString.reset(new char[bytes]);
-    return callback_.returnedString.get();
-  }
-
-  void* Function(v8::Local<v8::Function>, const Signature&) override {
-    throw BadValue(
-        "a function given to native code must be a FunctionReference, which "
-        "JS keeps for as long as native code may call it");
-  }
-
- private:
-  Callback& callback_;
-};
-
 // libffi wants an integer narrower than a register as a whole one.
 void StoreResult(const Type& type, const ValueSlot& value, void* result) {
   ffi_arg widened = 0;
@@ -102,6 +82,14 @@ class OutOfFrame {
   CallFrame* const frame_;
 };
 
+// Where the JS function keeps what a callback's last result points at (see
+// SetKept). Two callbacks of one function have a result each. The numbers of
+// temporary ones are used again, so a function doesn't gather results.
+const void* ResultSlot(const Callback& callback) {
+  const uintptr_t number = callback.function->temporaryNumber;
+  return number != 0 ? reinterpret_cast<const void*>(number) : &callback;
+}
+
 // Calls the JS function. The isolate is locked and entered by this thread.
 void Run(Callback& callback, void** arguments, void* result) {
   // Read again: it may have been closed since the call was posted.
@@ -124,6 +112,7 @@ void Run(Callback& callback, void** arguments, void* result) {
   v8::HandleScope scope(isolate);
   v8::Local<v8::Context> context = platform::MainContext(isolate);
   v8::Local<v8::Function> function = callback.function->function.Get(isolate);
+  const void* resultSlot = ResultSlot(callback);
   if (context.IsEmpty() || function.IsEmpty()) {
     return;
   }
@@ -146,10 +135,21 @@ void Run(Callback& callback, void** arguments, void* result) {
                      static_cast<int>(values.size()), values.data())
               .ToLocal(&returned) &&
           !callback.returnsVoid) {
-        ResultKeeper keeper(callback);
-        ValueSlot slot{};
-        WriteValue(context, state, *signature.result, &slot, returned, keeper);
-        StoreResult(*signature.result, slot, result);
+        // Native code may use what the result points at until the next call.
+        MemoryKeeper keeper(context, state);
+        const Type& type = *signature.result;
+        if (type.kind == TypeKind::kRecord) {
+          std::vector<uint64_t> record(type.size / sizeof(uint64_t) + 1);
+          WriteValue(context, state, type, record.data(), returned, keeper);
+          std::memcpy(result, record.data(), type.size);
+        } else {
+          ValueSlot slot{};
+          WriteValue(context, state, type, &slot, returned, keeper);
+          StoreResult(type, slot, result);
+        }
+        if (!keeper.root().IsEmpty()) {
+          SetKept(context, state, function, resultSlot, keeper.root());
+        }
       }
     } catch (const BadValue& error) {
       ThrowFromJs(context, isolate,
@@ -174,7 +174,12 @@ void Run(Callback& callback, void** arguments, void* result) {
 void Invoke(ffi_cif* cif, void* result, void** arguments, void* data) {
   Callback& callback = *static_cast<Callback*>(data);
   if (!callback.returnsVoid) {
-    std::memset(result, 0, std::max(cif->rtype->size, sizeof(ffi_arg)));
+    // libffi widens a scalar. For a struct this can be the caller's own memory,
+    // of just its size.
+    std::memset(result, 0,
+                cif->rtype->type == FFI_TYPE_STRUCT
+                    ? cif->rtype->size
+                    : std::max(cif->rtype->size, sizeof(ffi_arg)));
   }
   try {
     v8::Isolate* isolate = callback.isolate;
@@ -203,16 +208,16 @@ void Invoke(ffi_cif* cif, void* result, void** arguments, void* data) {
     }
     // Pointers among the arguments are copied as they are: what they point at
     // may be gone by the time the function runs.
-    std::vector<ValueSlot> values(cif->nargs);
+    std::vector<uint64_t> words(callback.interface.ArgumentWords());
     for (unsigned int i = 0; i < cif->nargs; i++) {
-      std::memcpy(&values[i], arguments[i], cif->arg_types[i]->size);
+      std::memcpy(&words[callback.interface.ArgumentWord(i)], arguments[i],
+                  cif->arg_types[i]->size);
     }
     callback.liveness->Post([callback = callback.shared_from_this(),
-                             values = std::move(values)]() mutable {
+                             words = std::move(words)]() mutable {
       std::vector<void*> pointers;
-      pointers.reserve(values.size());
-      for (ValueSlot& value : values) {
-        pointers.push_back(&value);
+      for (size_t i = 0; i < callback->signature.parameters.size(); i++) {
+        pointers.push_back(&words[callback->interface.ArgumentWord(i)]);
       }
       Run(*callback, pointers.data(), nullptr);
     });
@@ -296,6 +301,15 @@ Callback& CallbackFunction::For(const Signature& signature) {
       std::make_shared<Callback>(state, this, signature));
 }
 
+const Callback* CallbackFunction::WithCode(const void* code) const {
+  for (const std::shared_ptr<Callback>& callback : callbacks) {
+    if (callback->code == code) {
+      return callback.get();
+    }
+  }
+  return nullptr;
+}
+
 v8::Local<v8::Function> MakeFunctionReferenceConstructor(
     v8::Local<v8::Context> context) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
@@ -331,12 +345,17 @@ CallbackFunction* NewTemporaryCallback(NativeState& state,
   auto* data = new CallbackFunction;
   data->state = &state;
   data->function.Reset(state.isolate, function);
+  // Native calls nest, so the last one made is the first one retired.
+  data->temporaryNumber = ++state.temporaryCallbacks;
   state.callbackFunctions.insert(data);
   return data;
 }
 
 void RetireCallbacks(CallbackFunction* function) {
   NativeState& state = *function->state;
+  if (function->temporaryNumber != 0) {
+    state.temporaryCallbacks--;
+  }
   function->function.Reset();
   for (std::shared_ptr<Callback>& callback : function->callbacks) {
     callback->isClosed = true;

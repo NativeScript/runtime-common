@@ -57,7 +57,9 @@ struct Declaration {
   bool isUnsigned = false;
   // kSource.
   std::string_view source;
-  // Where the rest of the record starts; for the reader only.
+  // For the reader only: kRecord, and where the rest of the entry starts.
+  bool isUnion = false;
+  bool hasLayout = false;
   uint32_t body = 0;
 };
 
@@ -91,17 +93,21 @@ class MetadataFile {
   size_t ModuleCount() const { return modules_.count; }
   ModuleInfo Module(size_t index) const;
 
-  // The declaration's type, for kFunction and kVariable. The types and their
-  // names stay valid as long as both the arena and the file's bytes.
+  // The declaration's type, for kFunction, kVariable and kRecord. The types and
+  // their names stay valid as long as both the arena, which must be used for
+  // this file only, and the file's bytes.
   const Signature* ReadSignature(const Declaration& function,
                                  TypeArena* arena) const;
   const Type* ReadVariableType(const Declaration& variable,
                                TypeArena* arena) const;
 
+  const Type* ReadRecordType(const Declaration& record, TypeArena* arena) const;
+
   std::vector<EnumMember> ReadEnum(const Declaration& declaration) const;
 
  private:
   class Cursor;
+  class TypeReader;
 
   // An array of heap offsets.
   struct Table {
@@ -113,10 +119,6 @@ class MetadataFile {
   int32_t Entry(const Table& table, size_t index) const;
   std::string_view String(int32_t offset) const;
   Declaration ReadDeclaration(int32_t offset) const;
-  const Type* ReadType(Cursor& cursor, TypeArena* arena, int depth) const;
-  const Signature* ReadTypes(Cursor& cursor, size_t count, TypeArena* arena,
-                             int depth) const;
-  void SkipLayout(Cursor& cursor, size_t fields) const;
 
   const uint8_t* bytes_;
   size_t size_;

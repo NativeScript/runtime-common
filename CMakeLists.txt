@@ -105,8 +105,10 @@ set(NS_RUNTIME_COMMON_FFI_SOURCES
         src/native/Interop.cpp
         src/native/Library.cpp
         src/native/Marshal.cpp
+        src/native/Memory.cpp
         src/native/NativeState.cpp
         src/native/Pointer.cpp
+        src/native/Record.cpp
         src/native/Reference.cpp
 )
 
