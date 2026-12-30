@@ -12,100 +12,34 @@ namespace {
 
 using Info = v8::FunctionCallbackInfo<v8::Value>;
 
-ReferenceData* DataOf(v8::Local<v8::Object> object) {
-  return static_cast<ReferenceData*>(object->GetAlignedPointerFromInternalField(
-      kReferenceData, v8::kEmbedderDataTypeTagDefault));
-}
-
-v8::Local<v8::Value> Field(v8::Local<v8::Object> object, ReferenceField field) {
-  return object->GetInternalField(field).As<v8::Value>();
-}
-
-void Release(ReferenceData* data) {
-  data->object.Reset();
-  if (data->ownsMemory) {
-    std::free(data->address);
-  }
-  delete data;
-}
-
-void OnReferenceCollected(const v8::WeakCallbackInfo<ReferenceData>& info) {
-  ReferenceData* data = info.GetParameter();
-  data->state->references.erase(data);
-  Release(data);
-}
-
-ReferenceData* Initialize(NativeState& state, v8::Local<v8::Object> object) {
-  auto* data = new ReferenceData{&state};
-  object->SetAlignedPointerInInternalField(kReferenceData, data,
-                                           v8::kEmbedderDataTypeTagDefault);
-  data->object.Reset(state.isolate, object);
-  data->object.SetWeak(data, OnReferenceCollected,
-                       v8::WeakCallbackType::kParameter);
-  state.references.insert(data);
-  return data;
-}
-
-// What a value written to a reference's memory points at lives as long as the
-// reference, or until the same place is written again.
-class ReferenceKeeper final : public Keeper {
- public:
-  explicit ReferenceKeeper(ReferenceData& data) : data_(data) {}
-
-  char* String(void* slot, size_t bytes) override {
-    auto& string = data_.strings[slot];
-    string.reset(new char[bytes]);
-    return string.get();
-  }
-
-  void* Function(v8::Local<v8::Function>, const Signature&) override {
-    throw BadValue(
-        "a function stored in memory must be a FunctionReference, which JS "
-        "keeps for as long as native code may call it");
-  }
-
- private:
-  ReferenceData& data_;
-};
-
-void Write(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
-           ReferenceData& data, uint32_t index, v8::Local<v8::Value> value) {
-  ReferenceKeeper keeper(data);
-  char* address =
-      static_cast<char*>(data.address) + size_t{index} * data.type->size;
-  WriteMemory(context, *data.state, *data.type, address, value, keeper);
-  if (index == 0) {
-    object->SetInternalField(kReferenceKept, value);
-  }
+v8::Local<v8::Value> Held(v8::Local<v8::Object> object) {
+  return object->GetInternalField(kMemoryOwner).As<v8::Value>();
 }
 
 // Gives a reference memory of its own, holding `value`.
 void Allocate(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
-              ReferenceData& data, const Type& type,
-              v8::Local<v8::Value> value) {
+              MemoryData& data, const Type& type, v8::Local<v8::Value> value) {
   if (!HasMemoryForm(type)) {
-    throw BadValue(NoMemoryForm(type));
+    throw BadValue("the runtime can't read or write this type");
   }
-  void* memory = std::calloc(1, type.size);
-  if (memory == nullptr) {
-    throw BadValue("out of native memory", JsErrorType::kRangeError);
-  }
+  NativeState& state = *data.state;
+  void* memory = AllocateZeroed(type.size, type.alignment);
   data.type = &type;
   data.address = memory;
   data.ownsMemory = true;
   try {
-    Write(context, object, data, 0, value);
-  } catch (const BadValue&) {
+    MemoryKeeper keeper(context, state, object);
+    WriteMemory(context, state, type, memory, value, keeper);
+  } catch (const std::exception&) {
     // It stays the untyped reference it was.
     data.type = nullptr;
     data.address = nullptr;
     data.ownsMemory = false;
-    data.strings.clear();
     std::free(memory);
+    ForgetKept(context, state, object);
     throw;
   }
-  object->SetInternalField(kReferenceSource,
-                           v8::Undefined(data.state->isolate));
+  object->SetInternalField(kMemoryOwner, v8::Undefined(state.isolate));
 }
 
 void Construct(const Info& info) {
@@ -117,84 +51,78 @@ void Construct(const Info& info) {
     NativeState& state = RequireState(isolate);
     v8::Local<v8::Object> object = info.This();
     if (info.Length() < 2) {
-      Initialize(state, object);
-      object->SetInternalField(kReferenceSource, info[0]);
+      AttachMemory(state, object, nullptr, nullptr, false);
+      object->SetInternalField(kMemoryOwner, info[0]);
       return;
     }
-    const Type* type = TypeOf(isolate, state, info[0]);
+    v8::Local<v8::Context> context = isolate->GetCurrentContext();
+    const Type* type = TypeOf(context, state, info[0]);
     if (type == nullptr) {
       throw BadValue("Reference: expected a type, got " +
                      Describe(isolate, info[0]));
     }
-    if (type->size == 0) {
-      throw BadValue("Reference: void has no value to refer to");
+    if (!HasMemoryForm(*type)) {
+      throw BadValue("Reference: the type has no value to refer to");
     }
-    ReferenceData* data = Initialize(state, object);
+    MemoryData* data = AttachMemory(state, object, nullptr, nullptr, false);
     if (const PointerData* pointer = PointerOf(isolate, state, info[1])) {
       data->type = type;
       data->address = pointer->address;
-      object->SetInternalField(kReferenceSource, info[1]);
+      object->SetInternalField(kMemoryOwner,
+                               RootOf(state, info[1].As<v8::Object>()));
       return;
     }
     try {
-      Allocate(isolate->GetCurrentContext(), object, *data, *type, info[1]);
+      Allocate(context, object, *data, *type, info[1]);
     } catch (const BadValue& error) {
       throw BadValue(std::string("Reference: ") + error.what(), error.type());
     }
   });
 }
 
-// Reading a view at address 0 is a mistake JS can make easily, with a function
-// that answers NULL.
-void RequireReadable(const ReferenceData& data) {
+// The address of an element of a typed reference.
+void* ElementAddress(const MemoryData& data, uint32_t index) {
+  // JS makes this mistake easily, with a function that answers NULL.
   if (data.address == nullptr) {
     throw BadValue("Reference: it refers to the null pointer");
   }
   if (!HasMemoryForm(*data.type)) {
-    throw BadValue("Reference: " + NoMemoryForm(*data.type));
+    throw BadValue("Reference: the runtime can't read or write its type");
   }
+  return static_cast<char*>(data.address) + size_t{index} * data.type->size;
 }
 
-// What keeps the memory of a value inside this reference's.
-v8::Local<v8::Value> MemoryOwner(const ReferenceData& data,
-                                 v8::Local<v8::Object> object) {
-  return data.ownsMemory ? object.As<v8::Value>()
-                         : Field(object, kReferenceSource);
+void RequireIndex(const MemoryData& data, uint32_t index) {
+  if (index > 0 && (data.type == nullptr || data.ownsMemory)) {
+    throw BadValue("Reference: it holds one value; index " +
+                       std::to_string(index) + " is outside it",
+                   JsErrorType::kRangeError);
+  }
 }
 
 v8::Local<v8::Value> Get(v8::Local<v8::Context> context,
                          v8::Local<v8::Object> object, uint32_t index) {
-  ReferenceData* data = DataOf(object);
-  if (index > 0 && (data->type == nullptr || data->ownsMemory)) {
-    throw BadValue("Reference: it holds one value; index " +
-                       std::to_string(index) + " is outside it",
-                   JsErrorType::kRangeError);
-  }
+  MemoryData* data = MemoryDataOf(object);
+  RequireIndex(*data, index);
   if (data->type == nullptr) {
-    return Field(object, kReferenceSource);
+    return Held(object);
   }
-  RequireReadable(*data);
-  return ReadMemory(
-      context, *data->state, *data->type,
-      static_cast<char*>(data->address) + size_t{index} * data->type->size,
-      MemoryOwner(*data, object));
+  return ReadMemory(context, *data->state, *data->type,
+                    ElementAddress(*data, index), RootOf(*data->state, object));
 }
 
 void Set(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
          uint32_t index, v8::Local<v8::Value> value) {
-  ReferenceData* data = DataOf(object);
-  if (index > 0 && (data->type == nullptr || data->ownsMemory)) {
-    throw BadValue("Reference: it holds one value; index " +
-                       std::to_string(index) + " is outside it",
-                   JsErrorType::kRangeError);
-  }
+  MemoryData* data = MemoryDataOf(object);
+  RequireIndex(*data, index);
   if (data->type == nullptr) {
-    object->SetInternalField(kReferenceSource, value);
+    object->SetInternalField(kMemoryOwner, value);
     return;
   }
-  RequireReadable(*data);
+  void* address = ElementAddress(*data, index);
   try {
-    Write(context, object, *data, index, value);
+    AssignMemory(context, *data->state, RootOf(*data->state, object),
+                 *data->type, address, value);
   } catch (const BadValue& error) {
     throw BadValue(std::string("Reference: ") + error.what(), error.type());
   }
@@ -236,8 +164,9 @@ v8::Intercepted SetIndex(uint32_t index, v8::Local<v8::Value> value,
 
 void ToString(const Info& info) {
   char buffer[48];
-  std::snprintf(buffer, sizeof(buffer), "<Reference: 0x%" PRIxPTR ">",
-                reinterpret_cast<uintptr_t>(DataOf(info.This())->address));
+  std::snprintf(
+      buffer, sizeof(buffer), "<Reference: 0x%" PRIxPTR ">",
+      reinterpret_cast<uintptr_t>(MemoryDataOf(info.This())->address));
   info.GetReturnValue().Set(ToV8String(info.GetIsolate(), buffer));
 }
 
@@ -250,7 +179,7 @@ bool HeldAddress(v8::Local<v8::Context> context, NativeState& state,
     *address = pointer->address;
     return true;
   }
-  if (ReferenceData* reference = ReferenceOf(isolate, state, value)) {
+  if (MemoryData* reference = ReferenceOf(isolate, state, value)) {
     // A chain of untyped references may be a loop.
     if (reference->type == nullptr) {
       return false;
@@ -259,7 +188,24 @@ bool HeldAddress(v8::Local<v8::Context> context, NativeState& state,
         ReferenceAddress(context, *reference, value.As<v8::Object>(), element);
     return true;
   }
+  if (const MemoryData* record = RecordOf(state, &value)) {
+    *address = RecordAddress(*record, element);
+    return true;
+  }
   return BufferAddress(value, address);
+}
+
+v8::Local<v8::Object> NewInstance(v8::Local<v8::Context> context,
+                                  NativeState& state) {
+  v8::Local<v8::Object> object;
+  // Not a construct call: Construct does not run.
+  if (!state.referenceTemplate.Get(state.isolate)
+           ->InstanceTemplate()
+           ->NewInstance(context)
+           .ToLocal(&object)) {
+    throw Terminated();
+  }
+  return object;
 }
 
 }  // namespace
@@ -289,49 +235,58 @@ v8::Local<v8::Object> NewReferenceView(v8::Local<v8::Context> context,
                                        NativeState& state, const Type& type,
                                        void* address,
                                        v8::Local<v8::Value> owner) {
-  v8::Local<v8::Object> object;
-  // Not a construct call: Construct does not run.
-  if (!state.referenceTemplate.Get(state.isolate)
-           ->InstanceTemplate()
-           ->NewInstance(context)
-           .ToLocal(&object)) {
-    throw Terminated();
-  }
-  ReferenceData* data = Initialize(state, object);
-  data->type = &type;
-  data->address = address;
+  v8::Local<v8::Object> object = NewInstance(context, state);
+  AttachMemory(state, object, &type, address, false);
   if (!owner.IsEmpty()) {
-    object->SetInternalField(kReferenceSource, owner);
+    object->SetInternalField(kMemoryOwner, owner);
   }
   return object;
 }
 
-ReferenceData* ReferenceOf(v8::Isolate* isolate, NativeState& state,
-                           v8::Local<v8::Value> value) {
+v8::Local<v8::Object> NewOwningReference(v8::Local<v8::Context> context,
+                                         NativeState& state, const Type& type) {
+  v8::Local<v8::Object> object = NewInstance(context, state);
+  AttachMemory(state, object, &type, AllocateZeroed(type.size, type.alignment),
+               true);
+  return object;
+}
+
+MemoryData* ReferenceOf(v8::Isolate* isolate, NativeState& state,
+                        v8::Local<v8::Value> value) {
   return state.referenceTemplate.Get(isolate)->HasInstance(value)
-             ? DataOf(value.As<v8::Object>())
+             ? MemoryDataOf(value.As<v8::Object>())
              : nullptr;
 }
 
-void* ReferenceAddress(v8::Local<v8::Context> context, ReferenceData& reference,
+void* ReferenceAddress(v8::Local<v8::Context> context, MemoryData& reference,
                        v8::Local<v8::Object> object, const Type& element) {
   if (reference.type == nullptr) {
+    NativeState& state = *reference.state;
+    v8::Local<v8::Value> held = Held(object);
+    // A struct has the memory already.
+    if (element.kind == TypeKind::kRecord) {
+      if (const MemoryData* record = RecordOf(state, &held)) {
+        return RecordAddress(*record, element);
+      }
+    }
     if (HasMemoryForm(element)) {
-      Allocate(context, object, reference, element,
-               Field(object, kReferenceSource));
+      Allocate(context, object, reference, element, held);
       return reference.address;
     }
     void* address;
-    if (HeldAddress(context, *reference.state, Field(object, kReferenceSource),
-                    element, &address)) {
+    if (HeldAddress(context, state, held, element, &address)) {
       return address;
     }
     throw BadValue(
         "a Reference without a type can't tell how much memory it needs here; "
         "create it with one, as in new Reference(interop.types.int32, 0)");
   }
+  if (reference.type->kind == TypeKind::kRecord) {
+    return RecordAddress(reference, element);
+  }
   const size_t size = reference.type->size;
-  if (element.size == 0 || size == 0 || element.size == size) {
+  if (element.kind == TypeKind::kUnsupported || element.size == 0 ||
+      size == 0 || element.size == size) {
     return reference.address;
   }
   throw BadValue("a Reference to a value of " + std::to_string(size) +
@@ -342,26 +297,22 @@ void* ReferenceAddress(v8::Local<v8::Context> context, ReferenceData& reference,
 }
 
 v8::Local<v8::Value> ReferenceHandle(v8::Local<v8::Context> context,
-                                     ReferenceData& reference,
+                                     MemoryData& reference,
                                      v8::Local<v8::Object> object) {
+  NativeState& state = *reference.state;
   if (reference.type != nullptr) {
-    return NewPointer(context, *reference.state, reference.address,
-                      MemoryOwner(reference, object));
+    return NewPointer(
+        context, state, reference.address,
+        reference.ownsMemory ? object.As<v8::Value>() : Held(object));
   }
-  v8::Local<v8::Value> held = Field(object, kReferenceSource);
+  v8::Local<v8::Value> held = Held(object);
   void* address;
-  if (!HeldAddress(context, *reference.state, held,
-                   *SimpleType(TypeKind::kVoid), &address)) {
+  if (!HeldAddress(context, state, held, *SimpleType(TypeKind::kVoid),
+                   &address)) {
     return {};
   }
-  return NewPointer(context, *reference.state, address, held);
-}
-
-void ReleaseReferences(NativeState& state) {
-  for (ReferenceData* data : state.references) {
-    Release(data);
-  }
-  state.references.clear();
+  return NewPointer(context, state, address,
+                    RootOf(state, held.As<v8::Object>()));
 }
 
 }  // namespace nativescript::common::native

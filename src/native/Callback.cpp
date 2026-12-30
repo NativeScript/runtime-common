@@ -14,26 +14,6 @@ namespace {
 
 constexpr size_t kRetiredCallbacks = 256;
 
-// Keeps what a callback's result points at until its next call.
-class ResultKeeper final : public Keeper {
- public:
-  explicit ResultKeeper(Callback& callback) : callback_(callback) {}
-
-  char* String(void*, size_t bytes) override {
-    callback_.returnedString.reset(new char[bytes]);
-    return callback_.returnedString.get();
-  }
-
-  void* Function(v8::Local<v8::Function>, const Signature&) override {
-    throw BadValue(
-        "a function given to native code must be a FunctionReference, which "
-        "JS keeps for as long as native code may call it");
-  }
-
- private:
-  Callback& callback_;
-};
-
 // libffi wants an integer narrower than a register as a whole one.
 void StoreResult(const Type& type, const ValueSlot& value, void* result) {
   ffi_arg widened = 0;
@@ -146,10 +126,24 @@ void Run(Callback& callback, void** arguments, void* result) {
                      static_cast<int>(values.size()), values.data())
               .ToLocal(&returned) &&
           !callback.returnsVoid) {
-        ResultKeeper keeper(callback);
-        ValueSlot slot{};
-        WriteValue(context, state, *signature.result, &slot, returned, keeper);
-        StoreResult(*signature.result, slot, result);
+        // Native code may use what the result points at until the next call.
+        MemoryKeeper keeper(context, state);
+        const Type& type = *signature.result;
+        if (type.kind == TypeKind::kRecord) {
+          std::vector<uint64_t> record(type.size / sizeof(uint64_t) + 1);
+          WriteValue(context, state, type, record.data(), returned, keeper);
+          std::memcpy(result, record.data(), type.size);
+        } else {
+          ValueSlot slot{};
+          WriteValue(context, state, type, &slot, returned, keeper);
+          StoreResult(type, slot, result);
+        }
+        if (!keeper.root().IsEmpty()) {
+          function
+              ->SetPrivate(context, state.returnedKey.Get(isolate),
+                           keeper.root())
+              .Check();
+        }
       }
     } catch (const BadValue& error) {
       ThrowFromJs(context, isolate,
@@ -203,16 +197,16 @@ void Invoke(ffi_cif* cif, void* result, void** arguments, void* data) {
     }
     // Pointers among the arguments are copied as they are: what they point at
     // may be gone by the time the function runs.
-    std::vector<ValueSlot> values(cif->nargs);
+    std::vector<uint64_t> words(callback.interface.ArgumentWords());
     for (unsigned int i = 0; i < cif->nargs; i++) {
-      std::memcpy(&values[i], arguments[i], cif->arg_types[i]->size);
+      std::memcpy(&words[callback.interface.ArgumentWord(i)], arguments[i],
+                  cif->arg_types[i]->size);
     }
     callback.liveness->Post([callback = callback.shared_from_this(),
-                             values = std::move(values)]() mutable {
+                             words = std::move(words)]() mutable {
       std::vector<void*> pointers;
-      pointers.reserve(values.size());
-      for (ValueSlot& value : values) {
-        pointers.push_back(&value);
+      for (size_t i = 0; i < callback->signature.parameters.size(); i++) {
+        pointers.push_back(&words[callback->interface.ArgumentWord(i)]);
       }
       Run(*callback, pointers.data(), nullptr);
     });

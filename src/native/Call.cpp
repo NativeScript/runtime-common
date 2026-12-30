@@ -1,4 +1,6 @@
 #include <array>
+#include <cstddef>
+#include <cstdlib>
 #include <vector>
 
 #include "native/NativeState.h"
@@ -19,12 +21,14 @@ class CallKeeper final : public Keeper {
   }
 
   char* String(void*, size_t bytes) override {
-    if (bytes <= inline_.size() - used_) {
-      char* result = inline_.data() + used_;
-      used_ += bytes;
-      return result;
-    }
-    return strings_.emplace_back(new char[bytes]).get();
+    return static_cast<char*>(Allocate(bytes, 1));
+  }
+
+  void* Snapshot(void*, const Type& type, v8::Local<v8::Value> value) override {
+    void* memory = Allocate(type.size, type.alignment);
+    WriteMemory(v8::Isolate::GetCurrent()->GetCurrentContext(), state_, type,
+                memory, value, *this);
+    return memory;
   }
 
   void* Function(v8::Local<v8::Function> function,
@@ -35,10 +39,24 @@ class CallKeeper final : public Keeper {
   }
 
  private:
+  struct Free {
+    void operator()(void* memory) const { std::free(memory); }
+  };
+
+  void* Allocate(size_t size, size_t alignment) {
+    const size_t start = (used_ + alignment - 1) / alignment * alignment;
+    if (alignment <= alignof(std::max_align_t) && start <= inline_.size() &&
+        size <= inline_.size() - start) {
+      used_ = start + size;
+      return inline_.data() + start;
+    }
+    return more_.emplace_back(AllocateZeroed(size, alignment)).get();
+  }
+
   NativeState& state_;
-  std::array<char, 256> inline_;
+  alignas(std::max_align_t) std::array<char, 256> inline_;
   size_t used_ = 0;
-  std::vector<std::unique_ptr<char[]>> strings_;
+  std::vector<std::unique_ptr<void, Free>> more_;
   std::vector<CallbackFunction*> functions_;
 };
 
@@ -55,25 +73,27 @@ void Call(const v8::FunctionCallbackInfo<v8::Value>& info) {
     const std::vector<const Type*>& types = function.signature.parameters;
     const size_t count = types.size();
 
-    ValueSlot inlineSlots[kInlineArguments];
+    uint64_t inlineWords[kInlineArguments];
     void* inlinePointers[kInlineArguments];
-    std::vector<ValueSlot> moreSlots;
+    std::vector<uint64_t> moreWords;
     std::vector<void*> morePointers;
-    ValueSlot* slots = inlineSlots;
+    uint64_t* words = inlineWords;
     void** pointers = inlinePointers;
+    if (function.interface.ArgumentWords() > kInlineArguments) {
+      moreWords.resize(function.interface.ArgumentWords());
+      words = moreWords.data();
+    }
     if (count > kInlineArguments) {
-      moreSlots.resize(count);
       morePointers.resize(count);
-      slots = moreSlots.data();
       pointers = morePointers.data();
     }
 
     CallKeeper keeper(state);
     for (size_t i = 0; i < count; i++) {
-      pointers[i] = &slots[i];
+      pointers[i] = words + function.interface.ArgumentWord(i);
       try {
         // A missing argument reads as undefined.
-        WriteValue(context, state, *types[i], &slots[i],
+        WriteValue(context, state, *types[i], pointers[i],
                    info[static_cast<int>(i)], keeper);
       } catch (const BadValue& error) {
         throw BadValue(
@@ -83,18 +103,26 @@ void Call(const v8::FunctionCallbackInfo<v8::Value>& info) {
       }
     }
 
-    ValueSlot result{};
+    const Type& resultType = *function.signature.result;
+    ValueSlot slot{};
+    void* result = &slot;
+    v8::Local<v8::Object> record;
+    if (resultType.kind == TypeKind::kRecord) {
+      record = NewRecord(context, state, resultType);
+      result = MemoryDataOf(record)->address;
+    }
     {
       CallFrame frame(&state);
-      ffi_call(function.interface.cif(), FFI_FN(function.address), &result,
+      ffi_call(function.interface.cif(), FFI_FN(function.address), result,
                pointers);
       if (frame.Rethrow(isolate)) {
         return;
       }
     }
-    if (function.signature.result->kind != TypeKind::kVoid) {
-      info.GetReturnValue().Set(
-          ReadValue(context, state, *function.signature.result, &result));
+    if (!record.IsEmpty()) {
+      info.GetReturnValue().Set(record);
+    } else if (resultType.kind != TypeKind::kVoid) {
+      info.GetReturnValue().Set(ReadValue(context, state, resultType, result));
     }
   });
 }

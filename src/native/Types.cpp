@@ -132,14 +132,18 @@ const char* CallProblem(const Type& type) {
   if (type.kind != TypeKind::kRecord) {
     return type.kind == TypeKind::kUnsupported ? ValueProblem(type) : nullptr;
   }
-  if (type.size == 0) {
-    return "passes an empty struct by value, which the runtime can't";
+  // Without a named field in the first 8 bytes, which some ABIs pass on their
+  // own, the metadata does not say what is there.
+  const std::vector<Field>& fields = type.record->fields;
+  if (std::none_of(fields.begin(), fields.end(),
+                   [](const Field& field) { return field.offset < 8; })) {
+    return "passes an empty or padded struct by value, which the runtime can't";
   }
   // Some ABIs look at the alignment the fields give a struct and some at the
   // one it has. The metadata does not say whether an attribute on the struct or
   // one on a field made them differ.
   size_t alignment = 1;
-  for (const Field& field : type.record->fields) {
+  for (const Field& field : fields) {
     alignment = std::max(alignment, field.type->alignment);
   }
   if (type.alignment > alignment || type.alignment > 8) {

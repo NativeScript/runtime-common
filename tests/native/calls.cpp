@@ -140,6 +140,91 @@ int grid[2][3] = {{1, 2, 3}, {4, 5, 6}};
 const char* label = "first";
 operation current_operation = Add;
 
+#define SHAPE(type)                                                            \
+  type pick_##type(int8_t a, type first, double b, type second, int64_t c,     \
+                   int which, sentinels* seen) {                               \
+    *seen = {a, b, c};                                                         \
+    return which == 0 ? first : second;                                        \
+  }                                                                            \
+  type late_##type(int64_t i1, int64_t i2, int64_t i3, int64_t i4, int64_t i5, \
+                   double d1, double d2, double d3, double d4, double d5,      \
+                   double d6, type first, type second, type third, int8_t a,   \
+                   double b, int64_t c, int which, sentinels* seen) {          \
+    *seen = {a, b + d1 + d2 + d3 + d4 + d5 + d6, c + i1 + i2 + i3 + i4 + i5};  \
+    return which == 0 ? first : which == 1 ? second : third;                   \
+  }                                                                            \
+  type call_##type(type (*function)(int8_t, type, double, type, int64_t),      \
+                   type first, type second) {                                  \
+    return function(-1, first, 2.5, second, int64_t{1} << 40);                 \
+  }
+EACH_SHAPE(SHAPE)
+#undef SHAPE
+
+int total_age(const person* first) {
+  int total = 0;
+  for (; first != nullptr; first = first->next) {
+    total += first->age;
+  }
+  return total;
+}
+size_t name_length(person value) { return std::strlen(value.name); }
+int combined(const person* value, int left, int right) {
+  return value->combine(left, right);
+}
+person make_person(const char* name, int age) {
+  static std::string kept;
+  kept = name;
+  person result = {};
+  result.name = kept.c_str();
+  result.age = age;
+  result.weights[1] = 0.5;
+  result.places[1].x = 7;
+  return result;
+}
+person* find_person(int age) {
+  static person found = {};
+  found.name = "found";
+  found.age = age;
+  return age < 0 ? nullptr : &found;
+}
+void rename_person(person* value, const char* name) { value->name = name; }
+
+void move_point(point* value, int dx) { value->x += dx; }
+double sum_points(const point* points, size_t count) {
+  double total = 0;
+  for (size_t i = 0; i < count; i++) {
+    total += points[i].x + points[i].y;
+  }
+  return total;
+}
+void get_point(point* out) { *out = {8, 9.5}; }
+point home = {1, 2};
+person nobody = {};
+point corners[2] = {{1, 2}, {3, 4}};
+size_t returned_name_length(person (*make)(int)) {
+  const char* name = make(1).name;
+  return name == nullptr ? 0 : std::strlen(name);
+}
+size_t later_name_length(person (*make)(int), void (*meanwhile)(void)) {
+  const person made = make(1);
+  meanwhile();
+  return std::strlen(made.name) + std::strlen(made.next->name);
+}
+int returned_point_x(const point* (*get)(void)) { return get()->x; }
+void visit_on_thread(void (*visit)(point, bytes_40), point value,
+                     bytes_40 bytes) {
+  std::thread(visit, value, bytes).join();
+}
+
+int sum_counted(const struct counted* value) {
+  return sum(value->values, static_cast<size_t>(value->count));
+}
+int take_counted(struct counted value) { return value.count; }
+int take_over_aligned(over_aligned value) { return value.a; }
+int read_over_aligned(const over_aligned* value) {
+  return reinterpret_cast<uintptr_t>(value) % 16 == 0 ? value->a : -1;
+}
+
 #pragma GCC visibility pop
 
 }  // extern "C"

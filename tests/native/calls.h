@@ -91,6 +91,218 @@ extern int grid[2][3];
 extern const char* label;
 extern operation current_operation;
 
+// Structs of every way to be passed by value. Each gets the functions of SHAPE.
+typedef struct {
+  uint8_t v[1];
+} bytes_1;
+typedef struct {
+  uint8_t v[2];
+} bytes_2;
+typedef struct {
+  uint8_t v[3];
+} bytes_3;
+typedef struct {
+  uint8_t v[4];
+} bytes_4;
+typedef struct {
+  uint8_t v[5];
+} bytes_5;
+typedef struct {
+  uint8_t v[7];
+} bytes_7;
+typedef struct {
+  uint8_t v[8];
+} bytes_8;
+typedef struct {
+  uint8_t v[9];
+} bytes_9;
+typedef struct {
+  uint8_t v[12];
+} bytes_12;
+typedef struct {
+  uint8_t v[15];
+} bytes_15;
+typedef struct {
+  uint8_t v[16];
+} bytes_16;
+typedef struct {
+  uint8_t v[17];
+} bytes_17;
+typedef struct {
+  uint8_t v[40];
+} bytes_40;
+typedef struct {
+  int32_t a, b, c;
+} ints_3;
+typedef struct {
+  int64_t a;
+} long_1;
+typedef struct {
+  int64_t a, b;
+} longs_2;
+typedef struct {
+  float a;
+} float_1;
+typedef struct {
+  float a, b;
+} floats_2;
+typedef struct {
+  float a, b, c;
+} floats_3;
+typedef struct {
+  float v[4];
+} floats_4;
+typedef struct {
+  float v[5];
+} floats_5;
+typedef struct {
+  double a;
+} double_1;
+typedef struct {
+  double a, b;
+} doubles_2;
+typedef struct {
+  double v[4];
+} doubles_4;
+typedef struct {
+  floats_2 from, to;
+} nested_floats;
+typedef struct {
+  float a;
+  int b;
+} float_int;
+typedef struct {
+  float a, b;
+  double c;
+} floats_double;
+typedef struct {
+  double a;
+  int64_t b;
+} double_long;
+typedef struct {
+  int64_t a;
+  float b;
+} long_float;
+typedef struct {
+  point a;
+  uint16_t b;
+} nested_point;
+typedef union {
+  int32_t i;
+  float f;
+} number;
+typedef union {
+  float a;
+  float v[2];
+} float_union;
+typedef union {
+  int64_t i;
+  double d;
+} wide_number;
+typedef struct {
+  uint8_t tag;
+  double value;
+} __attribute__((packed)) packed_double;
+typedef struct {
+  uint8_t a;
+  uint32_t b;
+  float c;
+} __attribute__((packed)) packed_ints;
+typedef struct {
+  unsigned a : 3;
+  int b : 5;
+  unsigned c : 20;
+  bool d : 1;
+  uint64_t e : 40;
+} flags;
+typedef struct {
+  int kind;
+  union {
+    int i;
+    double d;
+  };
+} variant;
+typedef struct {
+  const char* name;
+  void* data;
+} pointers;
+
+typedef struct {
+  int8_t a;
+  double b;
+  int64_t c;
+} sentinels;
+
+// clang-format off
+#define EACH_SHAPE(SHAPE) \
+  SHAPE(bytes_1) SHAPE(bytes_2) SHAPE(bytes_3) SHAPE(bytes_4) SHAPE(bytes_5) \
+  SHAPE(bytes_7) SHAPE(bytes_8) SHAPE(bytes_9) SHAPE(bytes_12) \
+  SHAPE(bytes_15) SHAPE(bytes_16) SHAPE(bytes_17) SHAPE(bytes_40) \
+  SHAPE(ints_3) SHAPE(long_1) SHAPE(longs_2) SHAPE(float_1) SHAPE(floats_2) \
+  SHAPE(floats_3) SHAPE(floats_4) SHAPE(floats_5) SHAPE(double_1) \
+  SHAPE(doubles_2) SHAPE(doubles_4) SHAPE(nested_floats) SHAPE(float_int) \
+  SHAPE(floats_double) SHAPE(double_long) SHAPE(long_float) \
+  SHAPE(nested_point) SHAPE(number) SHAPE(float_union) SHAPE(wide_number) \
+  SHAPE(packed_double) SHAPE(packed_ints) SHAPE(flags) SHAPE(variant) \
+  SHAPE(pointers) SHAPE(point)
+// clang-format on
+
+// pick: between other arguments. late: when some registers are left and not
+// enough for all three. call: through a function pointer.
+#define SHAPE(type)                                                            \
+  enum { SIZE_##type = sizeof(type) };                                         \
+  type pick_##type(int8_t a, type first, double b, type second, int64_t c,     \
+                   int which, sentinels* seen);                                \
+  type late_##type(int64_t i1, int64_t i2, int64_t i3, int64_t i4, int64_t i5, \
+                   double d1, double d2, double d3, double d4, double d5,      \
+                   double d6, type first, type second, type third, int8_t a,   \
+                   double b, int64_t c, int which, sentinels* seen);           \
+  type call_##type(type (*function)(int8_t a, type first, double b,            \
+                                    type second, int64_t c),                   \
+                   type first, type second);
+EACH_SHAPE(SHAPE)
+#undef SHAPE
+
+typedef struct person {
+  const char* name;
+  int age;
+  struct person* next;
+  operation combine;
+  const int* scores;
+  double weights[3];
+  point places[2];
+} person;
+int total_age(const person* first);
+size_t name_length(person value);
+int combined(const person* value, int left, int right);
+person make_person(const char* name, int age);
+person* find_person(int age);
+void rename_person(person* value, const char* name);
+
+void move_point(point* value, int dx);
+double sum_points(const point* points, size_t count);
+void get_point(point* out);
+extern point home;
+extern person nobody;
+extern point corners[2];
+size_t returned_name_length(person (*make)(int age));
+size_t later_name_length(person (*make)(int age), void (*meanwhile)(void));
+int returned_point_x(const point* (*get)(void));
+void visit_on_thread(void (*visit)(point value, bytes_40 bytes), point value,
+                     bytes_40 bytes);
+
+struct counted {
+  int count;
+  int values[];
+};
+int sum_counted(const struct counted* value);
+int take_counted(struct counted value);
+typedef struct {
+  int a;
+} __attribute__((aligned(16))) over_aligned;
+int take_over_aligned(over_aligned value);
+int read_over_aligned(const over_aligned* value);
+
 // Declared and not defined.
 int missing_function(void);
 extern int missing_variable;

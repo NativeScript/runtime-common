@@ -38,8 +38,7 @@ void ReadAsType(const Info& info) {
     void* address;
     if (const PointerData* pointer = PointerOf(isolate, state, info[0])) {
       address = pointer->address;
-    } else if (ReferenceData* reference =
-                   ReferenceOf(isolate, state, info[0])) {
+    } else if (MemoryData* reference = ReferenceOf(isolate, state, info[0])) {
       address = ReferenceAddress(context, *reference, info[0].As<v8::Object>(),
                                  *type);
     } else {
@@ -50,7 +49,8 @@ void ReadAsType(const Info& info) {
       throw BadValue("can't read a value at the null pointer");
     }
     info.GetReturnValue().Set(
-        ReadMemory(context, state, *type, address, info[0]));
+        ReadMemory(context, state, *type, address,
+                   RootOf(state, info[0].As<v8::Object>())));
   });
 }
 
@@ -60,9 +60,13 @@ void SizeOf(const Info& info) {
     NativeState& state = RequireState(isolate);
     v8::Local<v8::Context> context = isolate->GetCurrentContext();
     v8::Local<v8::Value> value = info[0];
-    if (const Type* type = TypeOf(isolate, state, value);
-        type != nullptr && type->size > 0) {
+    if (const Type* type = TypeOf(context, state, value);
+        type != nullptr && type->kind != TypeKind::kVoid) {
       info.GetReturnValue().Set(static_cast<double>(type->size));
+      return;
+    }
+    if (const MemoryData* record = RecordOf(state, &value)) {
+      info.GetReturnValue().Set(static_cast<double>(record->type->size));
       return;
     }
     const auto isConstructor = [&](v8::Global<v8::FunctionTemplate>& ctor) {
@@ -145,15 +149,22 @@ void HandleOf(const Info& info) {
     }
     v8::Local<v8::Value> handle;
     void* address;
-    if (ReferenceData* reference = ReferenceOf(isolate, state, value)) {
+    if (MemoryData* reference = ReferenceOf(isolate, state, value)) {
       handle = ReferenceHandle(context, *reference, value.As<v8::Object>());
+    } else if (const MemoryData* record = RecordOf(state, &value)) {
+      handle =
+          NewPointer(context, state, record->address,
+                     record->ownsMemory ? value
+                                        : value.As<v8::Object>()
+                                              ->GetInternalField(kMemoryOwner)
+                                              .As<v8::Value>());
     } else if (const NativeFunction* function =
                    NativeFunctionOf(context, state, value)) {
       handle = NewPointer(context, state, function->address);
-    } else if (const CallbackFunction* function =
+    } else if (const CallbackFunction* callback =
                    CallbackFunctionOf(context, state, value)) {
-      if (!function->callbacks.empty()) {
-        handle = NewPointer(context, state, function->callbacks.front()->code,
+      if (!callback->callbacks.empty()) {
+        handle = NewPointer(context, state, callback->callbacks.front()->code,
                             value);
       }
     } else if (BufferAddress(value, &address)) {
@@ -177,8 +188,7 @@ void StringFromCString(const Info& info) {
     const char* bytes;
     if (const PointerData* pointer = PointerOf(isolate, state, info[0])) {
       bytes = static_cast<const char*>(pointer->address);
-    } else if (ReferenceData* reference =
-                   ReferenceOf(isolate, state, info[0])) {
+    } else if (MemoryData* reference = ReferenceOf(isolate, state, info[0])) {
       bytes = static_cast<const char*>(ReferenceAddress(
           isolate->GetCurrentContext(), *reference, info[0].As<v8::Object>(),
           *SimpleType(TypeKind::kUint8)));
@@ -278,18 +288,22 @@ v8::Local<v8::Object> MakeTypes(v8::Local<v8::Context> context,
 }  // namespace
 
 v8::Local<v8::FunctionTemplate> MakeTypeTemplate(v8::Isolate* isolate) {
-  v8::Local<v8::FunctionTemplate> result = v8::FunctionTemplate::New(isolate);
+  v8::Local<v8::FunctionTemplate> result = v8::FunctionTemplate::New(
+      isolate, [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+        JsError("Illegal constructor", JsErrorType::kTypeError)
+            .ThrowToV8(info.GetIsolate());
+      });
   result->SetClassName(ToV8String(isolate, "Type"));
   result->InstanceTemplate()->SetInternalFieldCount(kTypeFields);
   result->InstanceTemplate()->SetCallAsFunctionHandler(ReadAsType);
   return result;
 }
 
-const Type* TypeOf(v8::Isolate* isolate, NativeState& state,
+const Type* TypeOf(v8::Local<v8::Context> context, NativeState& state,
                    v8::Local<v8::Value> value) {
-  return state.typeTemplate.Get(isolate)->HasInstance(value)
+  return state.typeTemplate.Get(state.isolate)->HasInstance(value)
              ? TypeDataOf(value.As<v8::Object>())
-             : nullptr;
+             : ConstructedType(context, state, value);
 }
 
 bool InstallInterop(v8::Local<v8::Context> context,

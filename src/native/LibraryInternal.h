@@ -29,6 +29,7 @@ class Library {
   // Decoded once: views and functions keep these types.
   const Signature* SignatureOf(const Declaration& function);
   const Type* TypeOfVariable(const Declaration& variable);
+  const Type* TypeOfRecord(const Declaration& record);
   // Null, with `reason` set, when no library of the declaration's module
   // exports it.
   void* Address(const Declaration& declaration, std::string* reason);
