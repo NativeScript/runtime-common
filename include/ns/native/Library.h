@@ -14,7 +14,7 @@ class Library;
 
 // The library described by the metadata file at `path`; the same object for
 // the same path. Null when there is no such file, or when it describes another
-// module than `module` ("shared/sqlite3"). Throws JsError when the file cannot
+// module than `module` ("android/sqlite3"). Throws JsError when the file cannot
 // be used. Isolate thread.
 Library* OpenLibrary(v8::Isolate* isolate, const std::string& path,
                      std::string_view module);

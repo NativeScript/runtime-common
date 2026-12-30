@@ -15,7 +15,7 @@ for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7a-linux-androideabi
             x86:i686-linux-android x86_64:x86_64-linux-android; do
   abi=${pair%%:*}
   for library in fixture calls; do
-    "$generator" generate --module "shared/$library" \
+    "$generator" generate --module "android/$library" \
       --library "lib$library.so" --libclang "$libclang" \
       --target "${pair#*:}35" --header "$library.h" \
       --output "$library-$abi.bin" -- --sysroot="${prebuilt[0]}/sysroot" \

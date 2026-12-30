@@ -58,7 +58,7 @@ std::string ReadFile(const std::string& path) {
 }
 
 native::Library* OpenCalls(v8::Isolate* isolate) {
-  return native::OpenLibrary(isolate, kMetadata, "shared/calls");
+  return native::OpenLibrary(isolate, kMetadata, "android/calls");
 }
 
 // A stand-in for ns:native's resolve(), for a name that is absent.
@@ -140,10 +140,10 @@ void InstallGlobals(v8::Isolate* isolate, v8::Local<v8::Context> context) {
             v8::Function::New(context, Resolve).ToLocalChecked())
       .Check();
   V8HOST_CHECK(
-      native::OpenLibrary(isolate, kMetadata, "android/calls") == nullptr,
+      native::OpenLibrary(isolate, kMetadata, "android/fixture") == nullptr,
       "another module's file");
   V8HOST_CHECK(
-      native::OpenLibrary(isolate, kMetadata + "x", "shared/calls") == nullptr,
+      native::OpenLibrary(isolate, kMetadata + "x", "android/calls") == nullptr,
       "no file");
 }
 
