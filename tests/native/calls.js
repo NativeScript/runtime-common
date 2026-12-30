@@ -164,6 +164,21 @@ module.exports = function (lib, interop, t) {
     t.equal(lib.string_through(text), -1);
   };
 
+  cases["memory that a pointer read from a reference points to"] = () => {
+    const read = () => {
+      const text = new Reference(interop.alloc(16));
+      t.equal(lib.string_through(text), 0);
+      return text.value;
+    };
+    const values = [];
+    for (let i = 0; i < 50; i++) values.push(read());
+    t.gc();
+    for (const value of values) {
+      value[0] = 90;
+      t.equal(value[0], 90);
+    }
+  };
+
   cases["memory arguments"] = () => {
     const values = new Int32Array([1, 2, 3, 4]);
     t.equal(lib.sum(values, 4), 10);

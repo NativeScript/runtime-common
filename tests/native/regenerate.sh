@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # Usage: regenerate.sh <metadata-generator> <libclang> <NDK>
 #
-cd "$(dirname "$0")"
+folder=$(dirname "$0")
 generator=$1 libclang=$2 ndk=$3
 prebuilt=("$ndk"/toolchains/llvm/prebuilt/*)
 resources=("${prebuilt[0]}"/lib/clang/*)
@@ -18,8 +18,9 @@ for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7a-linux-androideabi
     "$generator" generate --module "android/$library" \
       --library "lib$library.so" --libclang "$libclang" \
       --target "${pair#*:}35" --header "$library.h" \
-      --output "$library-$abi.bin" -- --sysroot="${prebuilt[0]}/sysroot" \
-      -resource-dir "${resources[0]}" -I.
+      --output "$folder/$library-$abi.bin" -- --sysroot="${prebuilt[0]}/sysroot" \
+      -resource-dir "${resources[0]}" -I"$folder"
   done
-  "$generator" describe "fixture-$abi.bin" > "fixture-$abi.txt"
+  "$generator" describe "$folder/fixture-$abi.bin" > \
+    "$folder/fixture-$abi.txt"
 done
