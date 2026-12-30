@@ -215,10 +215,6 @@ void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
     return;
   }
   v8::Local<v8::ArrayBuffer> buffer = value.As<v8::ArrayBuffer>();
-  if (buffer->IsResizableByUserJavaScript()) {
-    throw BadValue(
-        "a resizable ArrayBuffer can only be passed for the length of a call");
-  }
   v8::Local<v8::Private> key = state.pinnedKey.Get(state.isolate);
   const v8::Maybe<bool> isPinned = buffer->HasPrivate(context, key);
   if (isPinned.IsNothing() ||

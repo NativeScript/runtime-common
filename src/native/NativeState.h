@@ -300,7 +300,7 @@ void HoldKept(v8::Local<v8::Context> context, NativeState& state,
               const void* address);
 // Makes the memory of `value`, if that is an ArrayBuffer, live as long as the
 // object, even when JS transfers the buffer. To call before anything but a call
-// in progress has its address. Throws BadValue for a buffer JS can shrink.
+// in progress has its address.
 void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
                v8::Local<v8::Value> value);
 // The root of the memory `address`, just read from a slot, is in, given what
@@ -453,7 +453,7 @@ v8::Local<v8::Value> ReadField(v8::Local<v8::Context> context,
                                NativeState& state, const Field& field,
                                void* record, v8::Local<v8::Object> root);
 // The memory of an ArrayBuffer, a SharedArrayBuffer or a view of one. False
-// when `value` is none of them.
+// when `value` is none of them. Throws BadValue for a buffer JS can shrink.
 bool BufferAddress(v8::Local<v8::Value> value, void** address);
 // "a number", "a function", … for an error message.
 std::string Describe(v8::Isolate* isolate, v8::Local<v8::Value> value);

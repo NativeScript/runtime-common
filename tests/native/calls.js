@@ -875,10 +875,10 @@ module.exports = function (lib, interop, t) {
     t.equal(target.a.x, 6);
     t.equal(nested.a.x, 0);
     const resizable = new ArrayBuffer(64, { maxByteLength: 128 });
-    for (const use of [() => point(resizable), () => interop.handleof(resizable), () => (p.scores = resizable)]) {
+    for (const use of [() => point(resizable), () => interop.handleof(resizable), () => (p.scores = resizable), () => lib.sum(resizable, 4), () => lib.sum(new Int32Array(resizable), 4), () => lib.name_length({ name: resizable })]) {
       t.throws(use, TypeError, /resizable/);
     }
-    t.equal(lib.sum(resizable, 4), 0);
+    t.equal(lib.sum(resizable.slice(), 4), 0);
   };
 
   cases["a pointer that native code replaces"] = () => {

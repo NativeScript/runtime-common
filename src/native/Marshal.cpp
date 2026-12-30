@@ -275,6 +275,17 @@ bool IsArrayOf(v8::Local<v8::Value> value, TypeKind element) {
   }
 }
 
+// Memory that JS can give back to the system at any time, even during a call,
+// is not for native code.
+void* FixedAddress(v8::Local<v8::ArrayBuffer> buffer) {
+  if (buffer->IsResizableByUserJavaScript()) {
+    throw BadValue(
+        "a resizable ArrayBuffer has no lasting memory for native code; copy "
+        "it, as in buffer.slice()");
+  }
+  return buffer->Data();
+}
+
 void WriteBitfield(v8::Local<v8::Context> context, NativeState& state,
                    const Field& field, void* record, v8::Local<v8::Value> value,
                    Keeper& keeper) {
@@ -426,12 +437,12 @@ const void* CopySource(NativeState& state, const Type& type,
 
 bool BufferAddress(v8::Local<v8::Value> value, void** address) {
   if (value->IsArrayBuffer()) {
-    *address = value.As<v8::ArrayBuffer>()->Data();
+    *address = FixedAddress(value.As<v8::ArrayBuffer>());
   } else if (value->IsArrayBufferView()) {
     auto view = value.As<v8::ArrayBufferView>();
     // A small typed array lives in V8's heap, where it moves, until its buffer
     // is asked for.
-    void* data = view->Buffer()->Data();
+    void* data = FixedAddress(view->Buffer());
     *address = data == nullptr ? nullptr
                                : static_cast<char*>(data) + view->ByteOffset();
   } else if (value->IsSharedArrayBuffer()) {
