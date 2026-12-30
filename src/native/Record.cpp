@@ -199,7 +199,8 @@ void Construct(const Info& info) {
   });
 }
 
-// Field by field, because the bytes between them can be anything.
+// Field by field, because the bytes between them can be anything. All of a
+// union's, because nothing says which one it holds.
 bool AreEqual(const Type& type, const void* left, const void* right) {
   const auto* a = static_cast<const char*>(left);
   const auto* b = static_cast<const char*>(right);
@@ -217,7 +218,7 @@ bool AreEqual(const Type& type, const void* left, const void* right) {
     }
     return true;
   }
-  if (type.kind != TypeKind::kRecord || type.record->isUnion) {
+  if (type.kind != TypeKind::kRecord) {
     return std::memcmp(a, b, type.size) == 0;
   }
   for (const Field& field : type.record->fields) {

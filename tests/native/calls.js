@@ -501,6 +501,13 @@ module.exports = function (lib, interop, t) {
     lib.fill(dirty, 0xff, interop.sizeof(point));
     Object.assign(point(dirty), { x: 1, y: 2 });
     t.equal(point.equals(point(dirty), { x: 1, y: 2 }), true);
+    const { point_union } = lib;
+    const dirtyUnion = interop.alloc(interop.sizeof(point_union));
+    lib.fill(dirtyUnion, 0xff, interop.sizeof(point_union));
+    Object.assign(point_union(dirtyUnion).p, { x: 1, y: 2 });
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 1, y: 2 } }), true);
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 1, y: 3 } }), false);
+    t.equal(point_union.equals(point_union(dirtyUnion), { p: { x: 2, y: 2 } }), false);
   };
 
   cases["nested structs and arrays"] = () => {
@@ -948,6 +955,24 @@ module.exports = function (lib, interop, t) {
     t.equal(lib.call_int64((v) => -v, 2n ** 60n), -(2n ** 60n));
     t.equal(lib.returned_length((i) => "x".repeat(i), 300), 300);
     t.equal(lib.returned_length(() => null, 1), 0);
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) lib.returned_length(() => "y".repeat(j), 0);
+      }
+    };
+    const name = (i) => "x".repeat(i * 300);
+    t.equal(lib.first_returned_length(name, name, churn), 300);
+    let nested = 0;
+    const nesting = (i) => {
+      if (i === 2 && nested === 0) {
+        nested = 1;
+        nested = lib.first_returned_length(nesting, nesting, churn);
+      }
+      return "x".repeat(i * 300);
+    };
+    t.equal(lib.first_returned_length(nesting, nesting, churn), 300);
+    t.equal(nested, 300);
     t.equal(lib.apply(() => {}, 1, 1), 0);
   };
 

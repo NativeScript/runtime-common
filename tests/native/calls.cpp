@@ -125,6 +125,14 @@ size_t returned_length(const char* (*name)(int), int index) {
   const char* text = name(index);
   return text == nullptr ? 0 : std::strlen(text);
 }
+size_t first_returned_length(const char* (*first)(int),
+                             const char* (*second)(int),
+                             void (*meanwhile)(void)) {
+  const char* text = first(1);
+  second(2);
+  meanwhile();
+  return std::strlen(text);
+}
 int8_t call_int8(int8_t (*function)(uint8_t), uint8_t value) {
   return function(value);
 }

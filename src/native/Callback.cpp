@@ -82,6 +82,14 @@ class OutOfFrame {
   CallFrame* const frame_;
 };
 
+// Where the JS function keeps what a callback's last result points at (see
+// SetKept). Two callbacks of one function have a result each. The numbers of
+// temporary ones are used again, so a function doesn't gather results.
+const void* ResultSlot(const Callback& callback) {
+  const uintptr_t number = callback.function->temporaryNumber;
+  return number != 0 ? reinterpret_cast<const void*>(number) : &callback;
+}
+
 // Calls the JS function. The isolate is locked and entered by this thread.
 void Run(Callback& callback, void** arguments, void* result) {
   // Read again: it may have been closed since the call was posted.
@@ -104,6 +112,7 @@ void Run(Callback& callback, void** arguments, void* result) {
   v8::HandleScope scope(isolate);
   v8::Local<v8::Context> context = platform::MainContext(isolate);
   v8::Local<v8::Function> function = callback.function->function.Get(isolate);
+  const void* resultSlot = ResultSlot(callback);
   if (context.IsEmpty() || function.IsEmpty()) {
     return;
   }
@@ -139,10 +148,7 @@ void Run(Callback& callback, void** arguments, void* result) {
           StoreResult(type, slot, result);
         }
         if (!keeper.root().IsEmpty()) {
-          function
-              ->SetPrivate(context, state.returnedKey.Get(isolate),
-                           keeper.root())
-              .Check();
+          SetKept(context, state, function, resultSlot, keeper.root());
         }
       }
     } catch (const BadValue& error) {
@@ -330,12 +336,17 @@ CallbackFunction* NewTemporaryCallback(NativeState& state,
   auto* data = new CallbackFunction;
   data->state = &state;
   data->function.Reset(state.isolate, function);
+  // Native calls nest, so the last one made is the first one retired.
+  data->temporaryNumber = ++state.temporaryCallbacks;
   state.callbackFunctions.insert(data);
   return data;
 }
 
 void RetireCallbacks(CallbackFunction* function) {
   NativeState& state = *function->state;
+  if (function->temporaryNumber != 0) {
+    state.temporaryCallbacks--;
+  }
   function->function.Reset();
   for (std::shared_ptr<Callback>& callback : function->callbacks) {
     callback->isClosed = true;

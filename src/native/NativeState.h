@@ -163,6 +163,9 @@ struct CallbackFunction {
   // of one call.
   v8::Global<v8::Function> function;
   std::vector<std::shared_ptr<Callback>> callbacks;
+  // Not 0 for a function passed for the length of one call: no two of those
+  // that exist at the same time have the same.
+  uintptr_t temporaryNumber = 0;
 
   Callback& For(const Signature& signature);
 };
@@ -212,8 +215,6 @@ struct NativeState {
   v8::Global<v8::Private> recordTypeKey;
   // On the object that memory belongs to: see SetKept.
   v8::Global<v8::Private> keptKey;
-  // On a JS function: an object with what its last result points at.
-  v8::Global<v8::Private> returnedKey;
   // On an ArrayBuffer: see PinBuffer.
   v8::Global<v8::Private> pinnedKey;
 
@@ -223,6 +224,8 @@ struct NativeState {
   std::unordered_map<const Record*, RecordClass> recordClasses;
 
   std::unordered_set<CallbackFunction*> callbackFunctions;
+  // Those of NewTemporaryCallback among them.
+  uintptr_t temporaryCallbacks = 0;
   // Callbacks whose function is gone, oldest first. C has no way to say that
   // it is done with one, so they outlive it for a while and answer a late call
   // with a log line.

@@ -74,6 +74,9 @@ int apply_twice(operation first, operation second, int value);
 void each(const int* values, size_t count,
           void (*visit)(int value, void* context), void* context);
 size_t returned_length(const char* (*name)(int index), int index);
+size_t first_returned_length(const char* (*first)(int index),
+                             const char* (*second)(int index),
+                             void (*meanwhile)(void));
 int8_t call_int8(int8_t (*function)(uint8_t value), uint8_t value);
 float call_float(float (*function)(float value), float value);
 bool call_bool(bool (*function)(bool value), bool value);
@@ -199,6 +202,10 @@ typedef union {
   int64_t i;
   double d;
 } wide_number;
+typedef union {
+  point p;
+  int32_t i;
+} point_union;
 typedef struct {
   uint8_t tag;
   double value;
