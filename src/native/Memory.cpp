@@ -189,11 +189,24 @@ v8::Local<v8::Value> KeptAt(v8::Local<v8::Context> context, NativeState& state,
 
 void MoveKept(v8::Local<v8::Context> context, NativeState& state,
               v8::Local<v8::Object> from, v8::Local<v8::Object> to) {
-  if (to->SetPrivate(context, state.keptKey.Get(state.isolate),
-                     KeptMap(context, state, from))
+  const v8::Local<v8::Map> map = KeptMap(context, state, from);
+  if (!map.IsEmpty() &&
+      to->SetPrivate(context, state.keptKey.Get(state.isolate), map)
           .IsNothing()) {
     throw Terminated();
   }
+}
+
+void HoldKept(v8::Local<v8::Context> context, NativeState& state,
+              const Type& type, v8::Local<v8::Object> root,
+              const void* address) {
+  if (!HoldsAddress(type) || KeptMap(context, state, root).IsEmpty()) {
+    return;
+  }
+  ForEachPointer(type, 0, [&](size_t offset) {
+    (void)KeptAt(context, state, root,
+                 static_cast<const char*>(address) + offset);
+  });
 }
 
 void PinBuffer(v8::Local<v8::Context> context, NativeState& state,

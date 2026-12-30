@@ -105,27 +105,27 @@ void StoreInteger(v8::Isolate* isolate, void* slot,
 }
 
 // The address of a value that stands for memory: a Pointer, a Reference or a
-// buffer.
+// buffer. `value` becomes the object whose memory it is.
 bool ToMemoryAddress(v8::Local<v8::Context> context, NativeState& state,
-                     v8::Local<v8::Value> value, const Type& element,
+                     v8::Local<v8::Value>* value, const Type& element,
                      void** address) {
-  if (!value->IsObject()) {
+  if (!(*value)->IsObject()) {
     return false;
   }
-  if (const PointerData* pointer = PointerOf(state.isolate, state, value)) {
+  if (const PointerData* pointer = PointerOf(state.isolate, state, *value)) {
     *address = pointer->address;
     return true;
   }
-  if (MemoryData* reference = ReferenceOf(state.isolate, state, value)) {
-    *address =
-        ReferenceAddress(context, *reference, value.As<v8::Object>(), element);
+  if (MemoryData* reference = ReferenceOf(state.isolate, state, *value)) {
+    *address = ReferenceAddress(context, *reference, value->As<v8::Object>(),
+                                element, value);
     return true;
   }
-  if (const MemoryData* record = RecordOf(state, &value)) {
+  if (const MemoryData* record = RecordOf(state, value)) {
     *address = RecordAddress(*record, element);
     return true;
   }
-  return BufferAddress(value, address);
+  return BufferAddress(*value, address);
 }
 
 // Whether `value` can only be an object with the fields of a struct. Memory is
@@ -527,7 +527,7 @@ void WriteValue(v8::Local<v8::Context> context, NativeState& state,
       void* address;
       if (value->IsString()) {
         address = CopyString(isolate, value.As<v8::String>(), slot, keeper);
-      } else if (!ToMemoryAddress(context, state, value,
+      } else if (!ToMemoryAddress(context, state, &value,
                                   *SimpleType(TypeKind::kUint8), &address)) {
         Reject(isolate, "a string or a pointer", value);
       } else {
@@ -546,7 +546,7 @@ void WriteValue(v8::Local<v8::Context> context, NativeState& state,
         Store(slot, keeper.Snapshot(slot, *type.element, value));
         return;
       }
-      if (!ToMemoryAddress(context, state, value, *type.element, &address) &&
+      if (!ToMemoryAddress(context, state, &value, *type.element, &address) &&
           !(type.element->kind == TypeKind::kVoid &&
             ToCodeAddress(context, state, value, &address))) {
         Reject(isolate,

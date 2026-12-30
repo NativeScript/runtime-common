@@ -32,7 +32,7 @@ void Allocate(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
   if (data.type != nullptr) {
     return;
   }
-  if (keeper.HasKept()) {
+  if (!keeper.root().IsEmpty()) {
     MoveKept(context, state, keeper.root(), object);
   }
   data.type = &type;
@@ -94,6 +94,12 @@ void* ElementAddress(const MemoryData& data, uint32_t index) {
 void RequireIndex(const MemoryData& data, uint32_t index) {
   if (index > 0 && (data.type == nullptr || data.ownsMemory)) {
     throw BadValue("Reference: it holds one value; index " +
+                       std::to_string(index) + " is outside it",
+                   JsErrorType::kRangeError);
+  }
+  if (data.length != 0 && index >= data.length) {
+    throw BadValue("Reference: it is an array of " +
+                       std::to_string(data.length) + " values; index " +
                        std::to_string(index) + " is outside it",
                    JsErrorType::kRangeError);
   }
@@ -259,13 +265,17 @@ MemoryData* ReferenceOf(v8::Isolate* isolate, NativeState& state,
 }
 
 void* ReferenceAddress(v8::Local<v8::Context> context, MemoryData& reference,
-                       v8::Local<v8::Object> object, const Type& element) {
+                       v8::Local<v8::Object> object, const Type& element,
+                       v8::Local<v8::Value>* holder) {
   if (reference.type == nullptr) {
     NativeState& state = *reference.state;
     v8::Local<v8::Value> held = Held(object);
     // A struct has the memory already.
     if (element.kind == TypeKind::kRecord) {
       if (const MemoryData* record = RecordOf(state, &held)) {
+        if (holder != nullptr) {
+          *holder = held;
+        }
         return RecordAddress(*record, element);
       }
     }
@@ -275,6 +285,9 @@ void* ReferenceAddress(v8::Local<v8::Context> context, MemoryData& reference,
     }
     void* address;
     if (HeldAddress(context, state, held, element, &address)) {
+      if (holder != nullptr) {
+        *holder = held;
+      }
       return address;
     }
     throw BadValue(

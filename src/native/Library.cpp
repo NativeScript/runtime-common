@@ -191,7 +191,13 @@ Member ReadMember(v8::Local<v8::Context> context, NativeState& state,
       if (address == nullptr) {
         return Missing(MemberStatus::kNoSymbol, std::move(reason));
       }
-      return Found(ReadMemory(context, state, *type, address, {}), false);
+      if (state.variablesRoot.IsEmpty()) {
+        state.variablesRoot.Reset(state.isolate,
+                                  v8::Object::New(state.isolate));
+      }
+      return Found(ReadMemory(context, state, *type, address,
+                              state.variablesRoot.Get(state.isolate)),
+                   false);
     }
     case DeclarationKind::kInteger:
       return Found(IntegerValue(state.isolate, declaration.integer,

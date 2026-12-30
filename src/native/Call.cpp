@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdlib>
+#include <memory>
 #include <vector>
 
 #include "native/NativeState.h"
@@ -38,6 +39,30 @@ class CallKeeper final : public Keeper {
     return temporary->For(signature).code;
   }
 
+  // Its handle keeps `value`, but JS that runs before the native code is done
+  // can transfer a buffer.
+  void Keep(void*, v8::Local<v8::Value> value) override {
+    if (value->IsArrayBufferView()) {
+      value = value.As<v8::ArrayBufferView>()->Buffer();
+    }
+    if (!value->IsArrayBuffer()) {
+      return;
+    }
+    std::shared_ptr<v8::BackingStore> store =
+        value.As<v8::ArrayBuffer>()->GetBackingStore();
+    if (buffer_ == nullptr) {
+      buffer_ = std::move(store);
+    } else {
+      moreBuffers_.push_back(std::move(store));
+    }
+  }
+
+  void Copied(void*, const Type& type, v8::Local<v8::Object> holder,
+              const void* from) override {
+    HoldKept(v8::Isolate::GetCurrent()->GetCurrentContext(), state_, type,
+             RootOf(state_, holder), from);
+  }
+
  private:
   struct Free {
     void operator()(void* memory) const { std::free(memory); }
@@ -58,6 +83,8 @@ class CallKeeper final : public Keeper {
   size_t used_ = 0;
   std::vector<std::unique_ptr<void, Free>> more_;
   std::vector<CallbackFunction*> functions_;
+  std::shared_ptr<v8::BackingStore> buffer_;
+  std::vector<std::shared_ptr<v8::BackingStore>> moreBuffers_;
 };
 
 constexpr size_t kInlineArguments = 16;

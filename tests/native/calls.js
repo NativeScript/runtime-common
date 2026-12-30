@@ -322,6 +322,7 @@ module.exports = function (lib, interop, t) {
     longs_2: [{ a: 1, b: -5000000000 }, { a: 6000000000, b: 4 }],
     float_1: [{ a: 1.5 }, { a: -2.5 }],
     floats_2: [{ a: 1.5, b: 2.5 }, { a: 3.5, b: 4.5 }],
+    float_and_none: [{ a: 1.5 }, { a: -2.5 }],
     floats_3: [{ a: 1.5, b: 2.5, c: 3.5 }, { a: 4.5, b: 5.5, c: 6.5 }],
     floats_4: [{ v: [1, 2, 3, 4] }, { v: [5, 6, 7, 8] }],
     floats_5: [{ v: [1, 2, 3, 4, 5] }, { v: [6, 7, 8, 9, 10] }],
@@ -701,14 +702,20 @@ module.exports = function (lib, interop, t) {
       list[0] = list[1];
       list[1] = null;
     })();
-    const holder = new Reference(person, make());
+    const holder = (() => new Reference(person, make()))();
+    const untyped = (() => {
+      const reference = new Reference(make());
+      const p = new person({ next: reference });
+      reference.value = make();
+      return p;
+    })();
     const name = (() => make().name)();
     const next = (() => make().next)();
     const handle = (() => interop.handleof(make()))();
     churn();
     const fromPointer = (() => new person(interop.handleof(make())))();
     churn();
-    for (const p of [copy, list[0], holder.value, person(handle), fromPointer]) {
+    for (const p of [copy, list[0], holder.value, untyped.next.value, person(handle), fromPointer]) {
       t.equal(interop.stringFromCString(p.name), "a name to keep");
       t.equal(interop.stringFromCString(p.next.value.name), "another one");
       t.equal(p.scores[999], 3);
@@ -735,7 +742,21 @@ module.exports = function (lib, interop, t) {
     nobody.name = "somebody";
     t.gc();
     t.equal(interop.stringFromCString(lib.nobody.name), "somebody");
-    nobody.name = null;
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) new lib.person({ name: "x".repeat(300 + j) });
+      }
+    };
+    (() => {
+      lib.nobody.name = "n".repeat(300);
+      lib.nobody.next = { name: "m".repeat(300) };
+    })();
+    churn();
+    t.equal(interop.stringFromCString(lib.nobody.name), "n".repeat(300));
+    t.equal(interop.stringFromCString(lib.nobody.next.value.name), "m".repeat(300));
+    lib.nobody.name = null;
+    lib.nobody.next = null;
   };
 
   cases["structs a function gives to native code"] = () => {
@@ -761,6 +782,45 @@ module.exports = function (lib, interop, t) {
     }, { x: 1, y: 2 }, {});
     t.gc();
     t.equal(kept.y, 2);
+  };
+
+  cases["what a struct points at when JS changes it during a call"] = () => {
+    const churn = () => {
+      for (let i = 0; i < 3; i++) {
+        t.gc();
+        for (let j = 0; j < 50; j++) new lib.person({ name: "x".repeat(300 + j) });
+      }
+    };
+    const p = (() => new lib.pointers({ name: "n".repeat(300) }))();
+    let name;
+    lib.call_pointers((a, value) => {
+      p.name = null;
+      churn();
+      name = interop.stringFromCString(value.name);
+    }, p, {});
+    t.equal(name, "n".repeat(300));
+    const buffer = new ArrayBuffer(4096);
+    new Uint8Array(buffer).fill(97, 0, 300);
+    const literal = {
+      name: buffer,
+      get age() {
+        buffer.transfer(1 << 20);
+        churn();
+        return 1;
+      },
+    };
+    t.equal(lib.name_length(literal), 300);
+    const bytes = new Uint8Array(4096).fill(97, 0, 200);
+    let last;
+    lib.call_pointers((a, value) => {
+      last = new Reference(types.uint8, value.data)[199];
+    }, { data: new Reference(bytes) }, {
+      get name() {
+        bytes.buffer.transfer(1 << 20);
+        churn();
+      },
+    });
+    t.equal(last, 97);
   };
 
   cases["a struct a function returns fills no more than its size"] = () => {
@@ -855,6 +915,13 @@ module.exports = function (lib, interop, t) {
     a.four = new lib.arrays({ four: [7, 8, 9, 10] }).four;
     t.equal(a.four[3], 10);
     t.equal(a.two[1], 2);
+    t.throws(() => {
+      a.two[2] = 5;
+    }, RangeError, /2 values.*index 2/);
+    t.throws(() => a.two[2], RangeError, /2 values.*index 2/);
+    t.throws(() => lib.primes[5], RangeError, /5 values/);
+    t.equal(a.four[0], 7);
+    t.equal(new Reference(types.int32, interop.handleof(a.two))[2], 7);
   };
 
   cases["structs from another thread"] = async () => {
@@ -870,7 +937,7 @@ module.exports = function (lib, interop, t) {
   };
 
   cases["structs that can't be passed by value"] = () => {
-    for (const [name, pattern] of [["take_counted", /flexible array/], ["take_over_aligned", /alignment/], ["take_no_bytes", /empty/]]) {
+    for (const [name, pattern] of [["take_counted", /flexible array/], ["take_over_aligned", /alignment/], ["take_no_bytes", /empty/], ["take_padded", /padded/]]) {
       t.equal(lib[name], undefined);
       t.throws(() => t.resolve(name), Error, pattern);
     }
@@ -933,6 +1000,9 @@ module.exports = function (lib, interop, t) {
     t.equal(code instanceof Pointer, true);
     t.equal(lib.apply(code, 5, 3), 2);
     t.equal(lib.echo_pointer(reference), code);
+    const visit = new FunctionReference((f) => f.value(2.25) * 100);
+    t.equal(lib.visit_int_function(visit), 400);
+    t.equal(lib.visit_double_function(visit), 450);
     // C removes a listener by comparing it.
     t.equal(lib.are_same_function(reference, reference), true);
     t.equal(lib.are_same_function(reference, code), true);

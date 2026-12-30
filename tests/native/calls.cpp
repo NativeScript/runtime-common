@@ -139,6 +139,14 @@ int8_t call_int8(int8_t (*function)(uint8_t), uint8_t value) {
 float call_float(float (*function)(float), float value) {
   return function(value);
 }
+int visit_int_function(int (*visit)(const int_function*)) {
+  const int_function twice = [](int value) { return value * 2; };
+  return visit(&twice);
+}
+int visit_double_function(int (*visit)(const double_function*)) {
+  const double_function twice = [](double value) { return value * 2; };
+  return visit(&twice);
+}
 bool call_bool(bool (*function)(bool), bool value) { return function(value); }
 int64_t call_int64(int64_t (*function)(uint64_t), uint64_t value) {
   return function(value);
@@ -247,6 +255,7 @@ int sum_counted(const struct counted* value) {
 }
 int take_counted(struct counted value) { return value.count; }
 int take_over_aligned(over_aligned value) { return value.a; }
+double take_padded(padded value) { return value.value.d; }
 int read_over_aligned(const over_aligned* value) {
   return reinterpret_cast<uintptr_t>(value) % 16 == 0 ? value->a : -1;
 }

@@ -69,11 +69,21 @@ constexpr std::array<Type, kSimpleTypes> MakeSimpleTypes() {
 
 constexpr std::array<Type, kSimpleTypes> kTypes = MakeSimpleTypes();
 
-// Where a type is, which bounds the comparison: a struct can lead back to
-// itself through a pointer, or through a function pointer that takes it.
-enum class Within { kSignature, kPointer, kRecord };
+// The structs being compared, innermost first. One can lead back to itself,
+// through a function pointer that takes it.
+struct Comparison {
+  const Record* left;
+  const Record* right;
+  const Comparison* outer;
+};
 
-bool IsSameType(const Type* left, const Type* right, Within within) {
+bool IsSameSignature(const Signature& left, const Signature& right,
+                     const Comparison* outer);
+bool IsSameRecord(const Type& left, const Type& right, const Comparison* outer);
+
+// A struct that something points at, directly or not, is compared by name.
+bool IsSameType(const Type* left, const Type* right, bool isPointedAt,
+                const Comparison* outer) {
   if (left == right) {
     return true;
   }
@@ -81,23 +91,68 @@ bool IsSameType(const Type* left, const Type* right, Within within) {
     return false;
   }
   if (left->kind == TypeKind::kRecord) {
-    return within == Within::kPointer
-               ? left->record->name == right->record->name
-               : IsSameRecord(*left, *right);
+    return isPointedAt ? left->record->name == right->record->name
+                       : IsSameRecord(*left, *right, outer);
   }
   if (left->size != right->size || left->length != right->length ||
-      !IsSameType(
-          left->element, right->element,
-          left->kind == TypeKind::kPointer ? Within::kPointer : within)) {
+      !IsSameType(left->element, right->element,
+                  isPointedAt || left->kind == TypeKind::kPointer, outer)) {
     return false;
   }
-  if (left->signature == nullptr) {
+  return left->signature == nullptr ||
+         IsSameSignature(*left->signature, *right->signature, outer);
+}
+
+bool IsSameRecord(const Type& left, const Type& right,
+                  const Comparison* outer) {
+  if (&left == &right || left.record == right.record) {
     return true;
   }
-  return within == Within::kSignature
-             ? IsSameSignature(*left->signature, *right->signature)
-             : left->signature->parameters.size() ==
-                   right->signature->parameters.size();
+  const Record& a = *left.record;
+  const Record& b = *right.record;
+  for (const Comparison* at = outer; at != nullptr; at = at->outer) {
+    if (at->left == &a && at->right == &b) {
+      return true;
+    }
+  }
+  const Comparison comparison = {&a, &b, outer};
+  return left.size == right.size && left.alignment == right.alignment &&
+         a.name == b.name && a.isUnion == b.isUnion &&
+         std::equal(a.fields.begin(), a.fields.end(), b.fields.begin(),
+                    b.fields.end(), [&](const Field& a, const Field& b) {
+                      return a.name == b.name && a.offset == b.offset &&
+                             a.bitWidth == b.bitWidth &&
+                             a.bitOffset == b.bitOffset &&
+                             IsSameType(a.type, b.type, false, &comparison);
+                    });
+}
+
+bool IsSameSignature(const Signature& left, const Signature& right,
+                     const Comparison* outer) {
+  if (&left == &right) {
+    return true;
+  }
+  return IsSameType(left.result, right.result, false, outer) &&
+         std::equal(left.parameters.begin(), left.parameters.end(),
+                    right.parameters.begin(), right.parameters.end(),
+                    [&](const Type* a, const Type* b) {
+                      return IsSameType(a, b, false, outer);
+                    });
+}
+
+// Whether a value of `type` at `offset` has anything in the first 8 bytes.
+bool StartsBeforeEight(const Type& type, size_t offset) {
+  if (type.kind == TypeKind::kArray) {
+    return type.length > 0 && StartsBeforeEight(*type.element, offset);
+  }
+  if (type.kind != TypeKind::kRecord) {
+    return offset < 8;
+  }
+  return std::any_of(type.record->fields.begin(), type.record->fields.end(),
+                     [&](const Field& field) {
+                       return StartsBeforeEight(*field.type,
+                                                offset + field.offset);
+                     });
 }
 
 // Why a record with the field can't be passed by value.
@@ -135,9 +190,7 @@ const char* CallProblem(const Type& type) {
   // Without a named field in the first 8 bytes, which some ABIs pass on their
   // own, the metadata does not say what is there.
   const std::vector<Field>& fields = type.record->fields;
-  if (type.size == 0 ||
-      std::none_of(fields.begin(), fields.end(),
-                   [](const Field& field) { return field.offset < 8; })) {
+  if (type.size == 0 || !StartsBeforeEight(type, 0)) {
     return "passes an empty or padded struct by value, which the runtime can't";
   }
   // Some ABIs look at the alignment the fields give a struct and some at the
@@ -170,37 +223,11 @@ const char* CallProblem(const Signature& signature) {
 }
 
 bool IsSameRecord(const Type& left, const Type& right) {
-  if (&left == &right || left.record == right.record) {
-    return true;
-  }
-  const Record& a = *left.record;
-  const Record& b = *right.record;
-  return left.size == right.size && left.alignment == right.alignment &&
-         a.name == b.name && a.isUnion == b.isUnion &&
-         std::equal(a.fields.begin(), a.fields.end(), b.fields.begin(),
-                    b.fields.end(), [](const Field& a, const Field& b) {
-                      return a.name == b.name && a.offset == b.offset &&
-                             a.bitWidth == b.bitWidth &&
-                             a.bitOffset == b.bitOffset &&
-                             IsSameType(a.type, b.type, Within::kRecord);
-                    });
+  return IsSameRecord(left, right, nullptr);
 }
 
 bool IsSameSignature(const Signature& left, const Signature& right) {
-  if (&left == &right) {
-    return true;
-  }
-  if (left.parameters.size() != right.parameters.size() ||
-      !IsSameType(left.result, right.result, Within::kSignature)) {
-    return false;
-  }
-  for (size_t i = 0; i < left.parameters.size(); i++) {
-    if (!IsSameType(left.parameters[i], right.parameters[i],
-                    Within::kSignature)) {
-      return false;
-    }
-  }
-  return true;
+  return IsSameSignature(left, right, nullptr);
 }
 
 }  // namespace nativescript::common::native

@@ -80,6 +80,10 @@ size_t first_returned_length(const char* (*first)(int index),
 int8_t call_int8(int8_t (*function)(uint8_t value), uint8_t value);
 float call_float(float (*function)(float value), float value);
 bool call_bool(bool (*function)(bool value), bool value);
+typedef int (*int_function)(int value);
+typedef double (*double_function)(double value);
+int visit_int_function(int (*visit)(const int_function* function));
+int visit_double_function(int (*visit)(const double_function* function));
 int64_t call_int64(int64_t (*function)(uint64_t value), uint64_t value);
 
 void set_listener(void (*listener)(int event, const char* name));
@@ -149,6 +153,11 @@ typedef struct {
 typedef struct {
   float a, b;
 } floats_2;
+// Not a struct of floats alone to arm64's ABI.
+typedef struct {
+  float a;
+  int none[0];
+} float_and_none;
 typedef struct {
   float a, b, c;
 } floats_3;
@@ -246,7 +255,7 @@ typedef struct {
   SHAPE(bytes_7) SHAPE(bytes_8) SHAPE(bytes_9) SHAPE(bytes_12) \
   SHAPE(bytes_15) SHAPE(bytes_16) SHAPE(bytes_17) SHAPE(bytes_40) \
   SHAPE(ints_3) SHAPE(long_1) SHAPE(longs_2) SHAPE(float_1) SHAPE(floats_2) \
-  SHAPE(floats_3) SHAPE(floats_4) SHAPE(floats_5) SHAPE(double_1) \
+  SHAPE(float_and_none) SHAPE(floats_3) SHAPE(floats_4) SHAPE(floats_5) SHAPE(double_1) \
   SHAPE(doubles_2) SHAPE(doubles_4) SHAPE(nested_floats) SHAPE(float_int) \
   SHAPE(floats_double) SHAPE(double_long) SHAPE(long_float) \
   SHAPE(nested_point) SHAPE(number) SHAPE(float_union) SHAPE(wide_number) \
@@ -331,6 +340,13 @@ typedef struct {
   int a;
 } __attribute__((aligned(16))) over_aligned;
 int take_over_aligned(over_aligned value);
+typedef struct {
+  struct {
+    unsigned long long : 64;
+    double d;
+  } value;
+} padded;
+double take_padded(padded value);
 int read_over_aligned(const over_aligned* value);
 
 // Declared and not defined.

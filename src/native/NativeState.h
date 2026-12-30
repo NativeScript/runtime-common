@@ -218,6 +218,9 @@ struct NativeState {
   // On an ArrayBuffer: see PinBuffer.
   v8::Global<v8::Private> pinnedKey;
 
+  // The root (see SetKept) of every library's variables.
+  v8::Global<v8::Object> variablesRoot;
+
   // Pointers are interned: the live object of an address.
   std::unordered_map<void*, PointerData*> pointers;
   std::unordered_set<MemoryData*> memories;
@@ -290,6 +293,11 @@ v8::Local<v8::Value> KeptAt(v8::Local<v8::Context> context, NativeState& state,
 // Hands what `from` keeps to `to`, which keeps nothing yet.
 void MoveKept(v8::Local<v8::Context> context, NativeState& state,
               v8::Local<v8::Object> from, v8::Local<v8::Object> to);
+// Keeps what the pointers in the value at `address`, in memory of `root`, point
+// at for as long as the caller's handle scope.
+void HoldKept(v8::Local<v8::Context> context, NativeState& state,
+              const Type& type, v8::Local<v8::Object> root,
+              const void* address);
 // Makes the memory of `value`, if that is an ArrayBuffer, live as long as the
 // object, even when JS transfers the buffer. To call before anything but a call
 // in progress has its address. Throws BadValue for a buffer JS can shrink.
@@ -323,9 +331,12 @@ v8::Local<v8::Object> NewOwningReference(v8::Local<v8::Context> context,
 MemoryData* ReferenceOf(v8::Isolate* isolate, NativeState& state,
                         v8::Local<v8::Value> value);
 // The address of the reference's memory for a parameter that points to
-// `element`; a reference without a type takes that one.
+// `element`; a reference without a type takes that one, unless it holds
+// something with memory already. `holder`, when given, becomes the object whose
+// memory it is, as JS can make the reference hold another.
 void* ReferenceAddress(v8::Local<v8::Context> context, MemoryData& reference,
-                       v8::Local<v8::Object> object, const Type& element);
+                       v8::Local<v8::Object> object, const Type& element,
+                       v8::Local<v8::Value>* holder = nullptr);
 // The address `handleof` answers with, as a Pointer; empty when the reference
 // has none yet.
 v8::Local<v8::Value> ReferenceHandle(v8::Local<v8::Context> context,
@@ -369,7 +380,7 @@ class Keeper {
   // Throws BadValue where nothing would keep it.
   virtual void* Function(v8::Local<v8::Function> function,
                          const Signature& signature) = 0;
-  // The address stored at `slot` is that of `value`.
+  // The address stored at `slot` is in memory of `value`, or its code.
   virtual void Keep(void*, v8::Local<v8::Value>) {}
   // The value at `slot` is a copy of the one at `from`, in memory of `holder`.
   virtual void Copied(void*, const Type&, v8::Local<v8::Object>, const void*) {}
