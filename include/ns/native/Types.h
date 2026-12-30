@@ -88,6 +88,10 @@ bool IsCallable(const Type& type);
 // Whether every parameter and the result are.
 bool IsCallable(const Signature& signature);
 
+// Whether two functions are called the same way, so that one callback can serve
+// both: each occurrence of a type in a header is decoded on its own.
+bool IsSameSignature(const Signature& left, const Signature& right);
+
 }  // namespace nativescript::common::native
 
 #endif  // NATIVESCRIPT_COMMON_NATIVE_TYPES_H_

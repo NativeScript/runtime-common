@@ -298,6 +298,8 @@ void ReadEverything(const std::vector<uint8_t>& bytes, const DataModel& model) {
           file.ReadSignature(declaration, &arena);
         } else if (declaration.kind == DeclarationKind::kVariable) {
           file.ReadVariableType(declaration, &arena);
+        } else if (declaration.kind == DeclarationKind::kEnum) {
+          file.ReadEnum(declaration);
         }
       } catch (const MetadataError&) {
       }

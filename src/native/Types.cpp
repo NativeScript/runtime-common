@@ -44,6 +44,19 @@ constexpr std::array<Type, kSimpleTypes> MakeSimpleTypes() {
 
 constexpr std::array<Type, kSimpleTypes> kTypes = MakeSimpleTypes();
 
+bool IsSameType(const Type* left, const Type* right) {
+  if (left == right) {
+    return true;
+  }
+  if (left == nullptr || right == nullptr || left->kind != right->kind ||
+      left->size != right->size || left->length != right->length ||
+      left->name != right->name || !IsSameType(left->element, right->element)) {
+    return false;
+  }
+  return left->signature == nullptr ||
+         IsSameSignature(*left->signature, *right->signature);
+}
+
 }  // namespace
 
 const Type* SimpleType(TypeKind kind) {
@@ -60,6 +73,22 @@ bool IsCallable(const Signature& signature) {
   }
   for (const Type* parameter : signature.parameters) {
     if (!IsCallable(*parameter) || parameter->kind == TypeKind::kVoid) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsSameSignature(const Signature& left, const Signature& right) {
+  if (&left == &right) {
+    return true;
+  }
+  if (left.parameters.size() != right.parameters.size() ||
+      !IsSameType(left.result, right.result)) {
+    return false;
+  }
+  for (size_t i = 0; i < left.parameters.size(); i++) {
+    if (!IsSameType(left.parameters[i], right.parameters[i])) {
       return false;
     }
   }

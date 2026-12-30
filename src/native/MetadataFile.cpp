@@ -260,8 +260,8 @@ Declaration MetadataFile::ReadDeclaration(int32_t offset) const {
   } else {
     Cursor list = At(names);
     result.jsName = String(list.Read<int32_t>());
-    result.name = (flags & kHasName) != 0 ? String(list.Read<int32_t>())
-                                          : result.jsName;
+    result.name =
+        (flags & kHasName) != 0 ? String(list.Read<int32_t>()) : result.jsName;
   }
   result.module = cursor.Read<uint16_t>();
 
@@ -354,8 +354,7 @@ const Signature* MetadataFile::ReadSignature(const Declaration& function,
   if (function.kind != DeclarationKind::kFunction) {
     Cursor::Fail("not a function");
   }
-  Cursor types =
-      At(At(static_cast<int32_t>(function.body)).Read<int32_t>());
+  Cursor types = At(At(static_cast<int32_t>(function.body)).Read<int32_t>());
   const size_t count = types.Count(1);
   return ReadTypes(types, count, arena, 0);
 }
