@@ -53,18 +53,19 @@ v8::Local<v8::Value> ReadNested(v8::Local<v8::Context> context,
   v8::Isolate* isolate = data.state->isolate;
   v8::Local<v8::Value> views =
       object->GetInternalField(kRecordViews).As<v8::Value>();
-  if (!views->IsArray()) {
-    views = v8::Array::New(isolate);
+  if (!views->IsObject()) {
+    // Without a prototype, where JS could have put a value at the index.
+    views = v8::Object::New(isolate, v8::Null(isolate), nullptr, nullptr, 0);
     object->SetInternalField(kRecordViews, views);
   }
   v8::Local<v8::Value> view;
-  if (!views.As<v8::Array>()->Get(context, index).ToLocal(&view)) {
+  if (!views.As<v8::Object>()->Get(context, index).ToLocal(&view)) {
     throw Terminated();
   }
   if (!view->IsObject()) {
     view = ReadField(context, *data.state, field, data.address,
                      RootOf(*data.state, object));
-    if (views.As<v8::Array>()
+    if (views.As<v8::Object>()
             ->CreateDataProperty(context, index, view)
             .IsNothing()) {
       throw Terminated();
@@ -378,12 +379,15 @@ v8::Local<v8::Object> NewRecord(v8::Local<v8::Context> context,
 }
 
 MemoryData* RecordOf(NativeState& state, v8::Local<v8::Value>* value) {
-  while ((*value)->IsProxy()) {
-    *value = value->As<v8::Proxy>()->GetTarget();
+  v8::Local<v8::Value> target = *value;
+  while (target->IsProxy()) {
+    target = target.As<v8::Proxy>()->GetTarget();
   }
-  return state.recordTemplate.Get(state.isolate)->HasInstance(*value)
-             ? MemoryDataOf(value->As<v8::Object>())
-             : nullptr;
+  if (!state.recordTemplate.Get(state.isolate)->HasInstance(target)) {
+    return nullptr;
+  }
+  *value = target;
+  return MemoryDataOf(target.As<v8::Object>());
 }
 
 void* RecordAddress(const MemoryData& record, const Type& element) {

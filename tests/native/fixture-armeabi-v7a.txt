@@ -102,6 +102,9 @@ struct second in android/fixture
   inside: struct first
 function sizes in android/fixture (uint, int, char, ulonglong) -> uint
 function text in android/fixture (cstring, *cstring, cstring) -> cstring
+struct third in android/fixture
+  some: [2]struct first
+  after: struct point
 struct unnamed in android/fixture
   a: int
   b: float

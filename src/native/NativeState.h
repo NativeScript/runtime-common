@@ -88,7 +88,7 @@ enum MemoryField {
   // is memory of native code. The value of a reference without a type.
   kMemoryOwner,
   kReferenceFields,
-  // An array of a struct's views of the structs and arrays in it, by field;
+  // An object with a struct's views of the structs and arrays in it, by field;
   // undefined until there is one.
   kRecordViews = kReferenceFields,
   // Not used. Android's Java wrappers are the objects with three fields.
@@ -168,6 +168,8 @@ struct CallbackFunction {
   uintptr_t temporaryNumber = 0;
 
   Callback& For(const Signature& signature);
+  // Null when `code` is none of its callbacks'.
+  const Callback* WithCode(const void* code) const;
 };
 
 // One call from JS into native code. An exception a callback throws during it
@@ -303,9 +305,9 @@ void HoldKept(v8::Local<v8::Context> context, NativeState& state,
 // in progress has its address.
 void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
                v8::Local<v8::Value> value);
-// The root of the memory `address`, just read from a slot, is in, given what
-// KeptAt has for the slot. Empty when native code has stored another address
-// there since.
+// The root of the memory `address`, just read from a slot, is in, or the
+// function whose code it is, given what KeptAt has for the slot. Empty when
+// native code has stored another address there since.
 v8::Local<v8::Value> OwnerOf(v8::Local<v8::Context> context, NativeState& state,
                              v8::Local<v8::Value> kept, const void* address);
 
@@ -358,8 +360,8 @@ v8::Local<v8::Object> NewRecordView(v8::Local<v8::Context> context,
 // A struct with zeroed memory of its own, of at least 16 bytes.
 v8::Local<v8::Object> NewRecord(v8::Local<v8::Context> context,
                                 NativeState& state, const Type& type);
-// Null when `value` is no struct. Looks through a Proxy, and `value` becomes
-// its target.
+// Null when `value` is no struct. Looks through a Proxy of one, and `value`
+// becomes its target.
 MemoryData* RecordOf(NativeState& state, v8::Local<v8::Value>* value);
 // The address of `record` for a parameter that points to `element`. Throws
 // BadValue when that is another type.

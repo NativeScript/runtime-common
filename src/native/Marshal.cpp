@@ -243,6 +243,8 @@ bool IsSameElement(const Type& left, const Type& right) {
       return IsSameRecord(left, right);
     case TypeKind::kArray:
       return IsSameElement(*left.element, *right.element);
+    case TypeKind::kFunctionPointer:
+      return IsSameSignature(*left.signature, *right.signature);
     default:
       return true;
   }
@@ -699,14 +701,21 @@ v8::Local<v8::Value> ReadValue(v8::Local<v8::Context> context,
       if (address == nullptr || !IsCallable(*type.signature)) {
         return PointerOrNull(context, state, address, kept);
       }
-      if (!kept.IsEmpty()) {
-        CallbackFunction* function = CallbackFunctionOf(context, state, kept);
-        if (function != nullptr &&
-            function->For(*type.signature).code == address) {
-          return kept;
-        }
+      const v8::Local<v8::Value> owner = OwnerOf(context, state, kept, address);
+      if (owner.IsEmpty()) {
+        return NewNativeFunction(context, state, address, *type.signature, "");
       }
-      return NewNativeFunction(context, state, address, *type.signature, "");
+      if (const CallbackFunction* function =
+              CallbackFunctionOf(context, state, owner);
+          function != nullptr &&
+          IsSameSignature(function->WithCode(address)->signature,
+                          *type.signature)) {
+        return owner;
+      }
+      v8::Local<v8::Function> function =
+          NewNativeFunction(context, state, address, *type.signature, "");
+      SetKept(context, state, function, address, owner);
+      return function;
     }
     case TypeKind::kRecord: {
       v8::Local<v8::Object> record = NewRecord(context, state, type);

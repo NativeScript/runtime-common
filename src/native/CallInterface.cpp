@@ -34,27 +34,14 @@ void ForEachScalar(const Type& type, size_t offset, const Visit& visit) {
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)
-bool HasEmptyArray(const Type& type) {
-  switch (type.kind) {
-    case TypeKind::kArray:
-      return type.length == 0 || HasEmptyArray(*type.element);
-    case TypeKind::kRecord:
-      return std::any_of(
-          type.record->fields.begin(), type.record->fields.end(),
-          [](const Field& field) { return HasEmptyArray(*field.type); });
-    default:
-      return false;
-  }
-}
-
 // A struct of one to four floats, or of as many doubles, and nothing else, not
-// even an array of length 0, goes in floating-point registers. Any other goes
-// by its size alone.
+// even an array of length 0, goes in floating-point registers. Only a struct
+// without a size may be in it. Any other goes by its size alone.
 size_t AddElements(const Type& type, ffi_type** elements) {
   constexpr size_t kMaxFloats = 4;
   const Type* first = nullptr;
   bool isUniform =
-      type.size <= kMaxFloats * sizeof(double) && !HasEmptyArray(type);
+      type.size <= kMaxFloats * sizeof(double) && !type.record->hasEmptyArray;
   unsigned int seen = 0;
   if (isUniform) {
     ForEachScalar(type, 0, [&](const Type& scalar, size_t offset) {

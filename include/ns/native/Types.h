@@ -75,6 +75,9 @@ struct Record {
   // Empty for an unnamed one.
   std::string_view name;
   bool isUnion = false;
+  // Whether an array of length 0 is anywhere in it but in a struct without a
+  // size. `fields` does not tell the two apart.
+  bool hasEmptyArray = false;
   // The members of an unnamed member are among them, as in C.
   std::vector<Field> fields;
 };

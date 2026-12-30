@@ -344,30 +344,71 @@ bool Rejects(Body&& body) {
   return false;
 }
 
-// Every declaration a damaged file lists reads in bounds or is refused. The
+// Print() with the layout of the records, also of those behind `depth`
+// pointers.
+std::string PrintLayout(const Type& type, int depth) {
+  std::string result = Print(type) + ":" + std::to_string(type.size);
+  if (type.kind == TypeKind::kPointer && depth > 0) {
+    result += " " + PrintLayout(*type.element, depth - 1);
+  } else if (type.kind == TypeKind::kRecord) {
+    for (const Field& field : type.record->fields) {
+      result += " " + std::to_string(field.offset) + "=" +
+                PrintLayout(*field.type, depth);
+    }
+  }
+  return result;
+}
+
+std::string ReadLayouts(const MetadataFile& file,
+                        const Declaration& declaration, TypeArena* arena) {
+  try {
+    std::vector<const Type*> types;
+    if (declaration.kind == DeclarationKind::kFunction) {
+      const Signature* signature = file.ReadSignature(declaration, arena);
+      types = signature->parameters;
+      types.push_back(signature->result);
+    } else if (declaration.kind == DeclarationKind::kVariable) {
+      types.push_back(file.ReadVariableType(declaration, arena));
+    } else if (declaration.kind == DeclarationKind::kRecord) {
+      types.push_back(file.ReadRecordType(declaration, arena));
+    } else if (declaration.kind == DeclarationKind::kEnum) {
+      file.ReadEnum(declaration);
+    }
+    std::string result;
+    for (const Type* type : types) {
+      result += PrintLayout(*type, 2) + "; ";
+    }
+    return result;
+  } catch (const MetadataError&) {
+    return "refused";
+  }
+}
+
+// Every declaration a damaged file lists reads in bounds or is refused, and
+// one that is refused does not change what the next ones read as. The
 // sanitizers of the host test job see a read outside the copy.
 void ReadEverything(const std::vector<uint8_t>& bytes, const DataModel& model) {
   try {
     const MetadataFile file(bytes.data(), bytes.size(), model);
-    for (std::string_view name : file.Names()) {
-      try {
-        TypeArena arena;
-        Declaration declaration;
-        if (!file.Find(name, &declaration)) {
-          continue;
+    std::vector<std::string_view> names = file.Names();
+    for (int pass = 0; pass < 2; pass++) {
+      TypeArena shared;
+      for (std::string_view name : names) {
+        try {
+          TypeArena arena;
+          Declaration declaration;
+          if (!file.Find(name, &declaration)) {
+            continue;
+          }
+          file.Module(declaration.module);
+          const std::string alone = ReadLayouts(file, declaration, &arena);
+          const std::string after = ReadLayouts(file, declaration, &shared);
+          Check(alone == after, std::string(name) + " reads as " + alone +
+                                    " and after others as " + after);
+        } catch (const MetadataError&) {
         }
-        file.Module(declaration.module);
-        if (declaration.kind == DeclarationKind::kFunction) {
-          file.ReadSignature(declaration, &arena);
-        } else if (declaration.kind == DeclarationKind::kVariable) {
-          file.ReadVariableType(declaration, &arena);
-        } else if (declaration.kind == DeclarationKind::kRecord) {
-          file.ReadRecordType(declaration, &arena);
-        } else if (declaration.kind == DeclarationKind::kEnum) {
-          file.ReadEnum(declaration);
-        }
-      } catch (const MetadataError&) {
       }
+      std::reverse(names.begin(), names.end());
     }
   } catch (const MetadataError&) {
   }

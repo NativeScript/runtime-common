@@ -301,6 +301,15 @@ Callback& CallbackFunction::For(const Signature& signature) {
       std::make_shared<Callback>(state, this, signature));
 }
 
+const Callback* CallbackFunction::WithCode(const void* code) const {
+  for (const std::shared_ptr<Callback>& callback : callbacks) {
+    if (callback->code == code) {
+      return callback.get();
+    }
+  }
+  return nullptr;
+}
+
 v8::Local<v8::Function> MakeFunctionReferenceConstructor(
     v8::Local<v8::Context> context) {
   v8::Isolate* isolate = v8::Isolate::GetCurrent();

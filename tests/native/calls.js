@@ -323,6 +323,7 @@ module.exports = function (lib, interop, t) {
     float_1: [{ a: 1.5 }, { a: -2.5 }],
     floats_2: [{ a: 1.5, b: 2.5 }, { a: 3.5, b: 4.5 }],
     float_and_none: [{ a: 1.5 }, { a: -2.5 }],
+    float_and_empty: [{ a: 1.5 }, { a: -2.5 }],
     floats_3: [{ a: 1.5, b: 2.5, c: 3.5 }, { a: 4.5, b: 5.5, c: 6.5 }],
     floats_4: [{ v: [1, 2, 3, 4] }, { v: [5, 6, 7, 8] }],
     floats_5: [{ v: [1, 2, 3, 4, 5] }, { v: [6, 7, 8, 9, 10] }],
@@ -445,6 +446,11 @@ module.exports = function (lib, interop, t) {
     t.equal(p.x, 1);
     const error = new Error("getter");
     t.throws(() => new point({ get x() { throw error; } }), Error, /getter/);
+    const sevens = new Proxy({ x: 1 }, { get: () => 7 });
+    t.equal(new point(sevens).x, 7);
+    t.equal(point.equals(sevens, { x: 7, y: 7 }), true);
+    t.equal(lib.point_y(sevens), 7);
+    t.equal(new point(new Proxy(p, {})).x, 1);
   };
 
   cases["a struct is a view of memory"] = () => {
@@ -536,6 +542,12 @@ module.exports = function (lib, interop, t) {
     t.equal(n.a.x, 9);
     n.a = null;
     t.equal(n.a.x, 0);
+    Array.prototype[0] = { x: 99 };
+    try {
+      t.equal(new lib.nested_point().a.x, 0);
+    } finally {
+      delete Array.prototype[0];
+    }
 
     const p = new lib.person({ weights: [1, 2, 3], places: [{ x: 1 }, { x: 2 }] });
     t.equal(p.weights, p.weights);
@@ -722,6 +734,28 @@ module.exports = function (lib, interop, t) {
     }
     t.equal(interop.stringFromCString(name), "a name to keep");
     t.equal(interop.stringFromCString(next.value.name), "another one");
+    const proxied = (() => person(new Reference(new Proxy(make(), {}))).name)();
+    churn();
+    t.equal(interop.stringFromCString(proxied), "a name to keep");
+  };
+
+  cases["a function lives as long as what a struct gave for its code"] = () => {
+    const make = () => {
+      const f = new FunctionReference((a, b) => a * 10 + b);
+      t.equal(lib.apply(f, 1, 2), 12);
+      return f;
+    };
+    const data = (() => new lib.pointers({ data: make() }).data)();
+    const handle = (() => new lib.pointers({ data: interop.handleof(make()) }).data)();
+    const combine = (() => new lib.person({ combine: interop.handleof(make()) }).combine)();
+    const asAnotherType = (() => new lib.int_functions({ f: [interop.handleof(make())] }).f[0])();
+    for (let i = 0; i < 3; i++) t.gc();
+    t.equal(lib.apply(data, 1, 2), 12);
+    t.equal(lib.apply(handle, 1, 2), 12);
+    t.equal(lib.apply(combine, 1, 2), 12);
+    t.equal(lib.apply(interop.handleof(asAnotherType), 1, 2), 12);
+    const f = make();
+    t.equal(new lib.person({ combine: interop.handleof(f) }).combine, f);
   };
 
   cases["structs from functions and variables"] = () => {
@@ -922,6 +956,15 @@ module.exports = function (lib, interop, t) {
     t.throws(() => lib.primes[5], RangeError, /5 values/);
     t.equal(a.four[0], 7);
     t.equal(new Reference(types.int32, interop.handleof(a.two))[2], 7);
+    const twice = new FunctionReference((value) => value * 2);
+    const ints = new lib.int_functions({ f: [twice] });
+    const doubles = new lib.double_functions();
+    t.throws(() => {
+      doubles.f = ints.f;
+    }, TypeError, /Reference to something else/);
+    const more = new lib.int_functions();
+    more.f = ints.f;
+    t.equal(more.f[0], twice);
   };
 
   cases["structs from another thread"] = async () => {

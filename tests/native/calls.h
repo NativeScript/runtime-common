@@ -158,6 +158,19 @@ typedef struct {
   float a;
   int none[0];
 } float_and_none;
+// One of floats alone: a struct with nothing in it does not count. In C++ it
+// has a size.
+typedef struct {
+  float a;
+#ifndef __cplusplus
+  struct {
+    int none[0];
+  } empty;
+  struct {
+    int hidden[0];
+  };
+#endif
+} float_and_empty;
 typedef struct {
   float a, b, c;
 } floats_3;
@@ -255,7 +268,8 @@ typedef struct {
   SHAPE(bytes_7) SHAPE(bytes_8) SHAPE(bytes_9) SHAPE(bytes_12) \
   SHAPE(bytes_15) SHAPE(bytes_16) SHAPE(bytes_17) SHAPE(bytes_40) \
   SHAPE(ints_3) SHAPE(long_1) SHAPE(longs_2) SHAPE(float_1) SHAPE(floats_2) \
-  SHAPE(float_and_none) SHAPE(floats_3) SHAPE(floats_4) SHAPE(floats_5) SHAPE(double_1) \
+  SHAPE(float_and_none) SHAPE(float_and_empty) SHAPE(floats_3) \
+  SHAPE(floats_4) SHAPE(floats_5) SHAPE(double_1) \
   SHAPE(doubles_2) SHAPE(doubles_4) SHAPE(nested_floats) SHAPE(float_int) \
   SHAPE(floats_double) SHAPE(double_long) SHAPE(long_float) \
   SHAPE(nested_point) SHAPE(number) SHAPE(float_union) SHAPE(wide_number) \
@@ -319,6 +333,12 @@ typedef struct {
   int two[2];
   int four[4];
 } arrays;
+typedef struct {
+  int_function f[1];
+} int_functions;
+typedef struct {
+  double_function f[1];
+} double_functions;
 // In C++ it has a size.
 #ifndef __cplusplus
 typedef struct {

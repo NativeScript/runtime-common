@@ -75,6 +75,14 @@ constexpr uint64_t AlignTo(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) / alignment * alignment;
 }
 
+bool HasEmptyArray(const Type& type) {
+  if (type.kind == TypeKind::kArray) {
+    return type.length == 0 || HasEmptyArray(*type.element);
+  }
+  return type.kind == TypeKind::kRecord && type.size > 0 &&
+         type.record->hasEmptyArray;
+}
+
 }  // namespace
 
 // The file is little-endian and unaligned, like every target.
@@ -355,6 +363,11 @@ class MetadataFile::TypeReader {
  public:
   TypeReader(const MetadataFile& file, TypeArena* arena)
       : file_(file), arena_(arena) {}
+  // Without a Finish(), forgets the records it read: some may be complete and
+  // lead to others that are not.
+  ~TypeReader();
+  TypeReader(const TypeReader&) = delete;
+  TypeReader& operator=(const TypeReader&) = delete;
 
   // Until Finish(), a struct behind a pointer may lack its fields and its size:
   // it may be one that is being read.
@@ -377,8 +390,15 @@ class MetadataFile::TypeReader {
 
   const MetadataFile& file_;
   TypeArena* const arena_;
-  std::vector<TypeArena::NamedRecord*> pending_;
+  // Every record that was not complete when this first saw it.
+  std::vector<TypeArena::NamedRecord*> records_;
 };
+
+MetadataFile::TypeReader::~TypeReader() {
+  for (TypeArena::NamedRecord* named : records_) {
+    *named = {};
+  }
+}
 
 const Signature* MetadataFile::TypeReader::ReadSignature(Cursor& cursor,
                                                          size_t count,
@@ -406,19 +426,19 @@ const Type* MetadataFile::TypeReader::Named(std::string_view name) {
     named.type = NewRecordType(declaration.jsName, declaration.isUnion);
   }
   if (named.state != TypeArena::NamedRecord::kComplete) {
-    pending_.push_back(&named);
+    records_.push_back(&named);
   }
   return named.type;
 }
 
 void MetadataFile::TypeReader::Finish() {
-  while (!pending_.empty()) {
-    TypeArena::NamedRecord* named = pending_.back();
-    pending_.pop_back();
-    if (named->state != TypeArena::NamedRecord::kComplete) {
-      Read(*named, 0);
+  // Reading one may add others.
+  for (size_t i = 0; i < records_.size(); i++) {
+    if (records_[i]->state != TypeArena::NamedRecord::kComplete) {
+      Read(*records_[i], 0);
     }
   }
+  records_.clear();
 }
 
 const Type* MetadataFile::TypeReader::Simple(TypeKind kind) {
@@ -557,6 +577,9 @@ void MetadataFile::TypeReader::Complete(
       record.fields.push_back(field);
     }
   }
+  record.hasEmptyArray =
+      std::any_of(types.begin(), types.end(),
+                  [](const Type* field) { return HasEmptyArray(*field); });
   type->size = static_cast<size_t>(size);
   type->alignment = static_cast<size_t>(alignment);
 }

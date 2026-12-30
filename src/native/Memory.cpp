@@ -134,10 +134,12 @@ v8::Local<v8::Object> RootOf(NativeState& state, v8::Local<v8::Object> holder) {
   // References without a type can hold each other.
   for (int i = 0; i < 8; i++) {
     v8::Local<v8::Value> owner;
+    v8::Local<v8::Value> value = holder;
     if (PointerOf(state.isolate, state, holder) != nullptr) {
       owner = holder->GetInternalField(kPointerOwner).As<v8::Value>();
     } else if (ReferenceOf(state.isolate, state, holder) != nullptr ||
-               state.recordTemplate.Get(state.isolate)->HasInstance(holder)) {
+               RecordOf(state, &value) != nullptr) {
+      holder = value.As<v8::Object>();
       if (MemoryDataOf(holder)->ownsMemory) {
         return holder;
       }
@@ -230,12 +232,16 @@ void PinBuffer(v8::Local<v8::Context> context, NativeState& state,
 
 v8::Local<v8::Value> OwnerOf(v8::Local<v8::Context> context, NativeState& state,
                              v8::Local<v8::Value> kept, const void* address) {
-  if (kept.IsEmpty() || !kept->IsObject() || kept->IsFunction()) {
+  if (kept.IsEmpty() || !kept->IsObject()) {
     return {};
   }
-  // Looks through a Proxy.
-  RecordOf(state, &kept);
   v8::Local<v8::Object> root = RootOf(state, kept.As<v8::Object>());
+  if (root->IsFunction()) {
+    const CallbackFunction* function = CallbackFunctionOf(context, state, root);
+    return function != nullptr && function->WithCode(address) != nullptr
+               ? root.As<v8::Value>()
+               : v8::Local<v8::Value>();
+  }
   const void* start = nullptr;
   size_t size = 0;
   if (const PointerData* pointer = PointerOf(state.isolate, state, root)) {

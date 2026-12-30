@@ -97,6 +97,11 @@ struct first {
 struct second {
   struct first inside;
 };
+// Reading `some` completes struct first before `after` is read.
+struct third {
+  struct first some[2];
+  point after;
+};
 
 enum color { RED, GREEN = 5, BLUE };
 enum wide { WIDE_LOW = -1, WIDE_HIGH = 0x7fffffff };
