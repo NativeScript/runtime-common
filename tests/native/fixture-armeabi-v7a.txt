@@ -1,0 +1,48 @@
+pointer=4 long=4 longlong-align=8 double-align=8
+module shared/fixture library=libfixture.so
+constant BLUE in shared/fixture = 6
+constant FIXTURE_BIG in shared/fixture = 18446744073709551615
+constant FIXTURE_FLOAT in shared/fixture = 1.5
+constant FIXTURE_NEGATIVE in shared/fixture = -7
+constant FIXTURE_VERSION in shared/fixture = "1.2.3"
+constant GREEN in shared/fixture = 5
+constant RED in shared/fixture = 0
+constant UNNAMED_CONSTANT in shared/fixture = 42
+constant UNSIGNED_WIDE in shared/fixture = 18446744073709551615
+constant WIDE_HIGH in shared/fixture = 2147483647
+constant WIDE_LOW in shared/fixture = -1
+function all_integers in shared/fixture (bool, char, uchar, short, ushort, int, uint, long, ulong, longlong, ulonglong) -> bool
+function arrays in shared/fixture (*int, *int, *cstring) -> int
+function by_value in shared/fixture (struct point) -> struct point
+function callbacks in shared/fixture (fn(*void, *void) -> int, fn() -> void, fn(fn(*void, *void) -> int) -> void) -> void
+enum color in shared/fixture
+  RED = 0
+  GREEN = 5
+  BLUE = 6
+variable counter in shared/fixture int
+function floating in shared/fixture (float, double) -> double
+variable greeting in shared/fixture cstring
+function late in shared/fixture introduced=26 (int) -> int
+function nameless in shared/fixture (*struct unnamed) -> void
+function no_arguments in shared/fixture () -> void
+variable origin in shared/fixture struct point
+struct packed_record in shared/fixture
+  tag: uchar
+  value: longlong
+  layout size=9 align=1 at 0 1
+struct point in shared/fixture
+  x: int
+  y: double
+function pointers in shared/fixture (*void, *void, **void, *struct point, *int) -> *void
+variable primes in shared/fixture [5]int
+function record_argument in shared/fixture (struct point, int) -> int
+function sizes in shared/fixture (uint, int, char, ulonglong) -> uint
+function text in shared/fixture (cstring, *cstring, cstring) -> cstring
+struct unnamed in shared/fixture
+  a: int
+  b: float
+enum unsigned_wide in shared/fixture
+  UNSIGNED_WIDE = 18446744073709551615
+enum wide in shared/fixture
+  WIDE_LOW = -1
+  WIDE_HIGH = 2147483647

@@ -45,6 +45,11 @@ with the V8 build compiles and links, then fails at run time.
    in `CMakeLists.txt` (Android and host tests).
 2. Add it to the `RuntimeCommon` target in the iOS runtime's `v8ios.xcodeproj`.
 
+The C call core (`NS_RUNTIME_COMMON_FFI_SOURCES`: `src/native/`, except the
+metadata reader) is built only where `NS_LIBFFI_INCLUDE_DIR` names libffi's
+headers, which Android's build does. iOS calls C through its own metadata, so
+step 2 does not apply to those files.
+
 A change here is not done until both runtimes build against it.
 
 ## Host tests
@@ -58,6 +63,10 @@ ctest --test-dir build --output-on-failure
 `platform::ParseUrl` is a hand-written stand-in by default. Add
 `-DNS_ADA_DIR=<folder holding ada.h and ada.cpp>` (either runtime's vendored
 ada) to run the tests against the real WHATWG parser.
+
+`tests/v8/` runs the rest of the core against real V8; the top of
+`CMakeLists.txt` has the command. `tests/native/calls.js` holds the C call
+core's cases, for a runtime's test app to run too.
 
 ## TypeScript declarations
 

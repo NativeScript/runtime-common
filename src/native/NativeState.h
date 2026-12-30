@@ -1,0 +1,346 @@
+#ifndef NATIVESCRIPT_COMMON_SRC_NATIVE_NATIVE_STATE_H_
+#define NATIVESCRIPT_COMMON_SRC_NATIVE_NATIVE_STATE_H_
+
+#include <ffi.h>
+#include <v8.h>
+
+#include <atomic>
+#include <deque>
+#include <exception>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "native/CallInterface.h"
+#include "ns/JsError.h"
+#include "ns/RuntimeLiveness.h"
+#include "ns/native/Library.h"
+#include "ns/native/Types.h"
+
+// The call core's per-isolate state and the pieces its files share. Everything
+// here is for the isolate's thread unless noted.
+namespace nativescript::common::native {
+
+struct NativeState;
+
+// A JS value that does not fit the native type it is meant for. Its message
+// completes "<where>: ".
+class BadValue : public std::exception {
+ public:
+  explicit BadValue(std::string message,
+                    JsErrorType type = JsErrorType::kTypeError)
+      : message_(std::move(message)), type_(type) {}
+  const char* what() const noexcept override { return message_.c_str(); }
+  JsErrorType type() const { return type_; }
+
+ private:
+  std::string message_;
+  JsErrorType type_;
+};
+
+// Runs `body` as the whole of a V8 callback: a C++ exception becomes a JS
+// throw at this frame and never unwinds through V8's.
+template <typename Body>
+void Guarded(v8::Isolate* isolate, Body body) {
+  try {
+    body();
+  } catch (const BadValue& error) {
+    JsError(error.what(), error.type()).ThrowToV8(isolate);
+  } catch (const JsError& error) {
+    error.ThrowToV8(isolate);
+  } catch (const Terminated& terminated) {
+    terminated.ThrowToV8(isolate);
+  } catch (const std::exception& error) {
+    JsError(error.what()).ThrowToV8(isolate);
+  }
+}
+
+// Objects are recognized by the template that made them, never by their number
+// of internal fields: the including runtime has objects of its own with any
+// number but these.
+enum PointerField {
+  kPointerData,
+  // What owns the memory the pointer points into: the adopted pointer it was
+  // derived from, a reference, or an ArrayBuffer. Undefined for memory of
+  // native code.
+  kPointerOwner,
+  kPointerFields,
+};
+
+struct PointerData {
+  NativeState* state;
+  void* address;
+  // Frees `address` when the object is collected.
+  bool isAdopted = false;
+  size_t accountedBytes = 0;
+  v8::Global<v8::Object> object;
+};
+
+enum ReferenceField {
+  kReferenceData,
+  // The value, while the reference has no type; for a view, what keeps its
+  // memory.
+  kReferenceSource,
+  // The last object stored through `value`: the memory may point into it.
+  kReferenceKept,
+  // Not used. Android's Java wrappers are the objects with three fields.
+  kReferenceReserved,
+  kReferenceFields,
+};
+
+struct ReferenceData {
+  NativeState* state;
+  // Null until the reference is typed.
+  const Type* type = nullptr;
+  void* address = nullptr;
+  bool ownsMemory = false;
+  // UTF-8 copies of the JS strings stored in the memory, by where their
+  // pointer is.
+  std::map<void*, std::unique_ptr<char[]>> strings;
+  v8::Global<v8::Object> object;
+};
+
+struct NativeFunction {
+  NativeFunction(NativeState* state, void* address, const Signature& signature,
+                 std::string name)
+      : state(state),
+        address(address),
+        signature(signature),
+        name(std::move(name)),
+        interface(signature) {}
+
+  NativeState* const state;
+  void* const address;
+  const Signature& signature;
+  const std::string name;
+  CallInterface interface;
+  // The JS function, while there is one.
+  v8::Global<v8::Function> function;
+};
+
+struct CallbackFunction;
+
+// A JS function as a C function pointer of one signature. Native code may call
+// it on any thread, and keep calling it after JS let go of it or the runtime
+// is gone, so nothing here belongs to V8 and `function` is only read after
+// `isClosed`.
+struct Callback : std::enable_shared_from_this<Callback> {
+  Callback(NativeState* state, CallbackFunction* function,
+           const Signature& signature);
+  ~Callback();
+
+  std::atomic<bool> isClosed{false};
+  v8::Isolate* const isolate;
+  const std::shared_ptr<RuntimeLiveness> liveness;
+  NativeState* const state;
+  CallbackFunction* const function;
+  const Signature& signature;
+  const bool returnsVoid;
+  CallInterface interface;
+  // A string the function returned, until its next call.
+  std::unique_ptr<char[]> returnedString;
+  ffi_closure* closure = nullptr;
+  void* code = nullptr;
+};
+
+// A JS function native code can call, with one callback per signature it was
+// passed as.
+struct CallbackFunction {
+  NativeState* state;
+  // Weak for a FunctionReference, strong for a function passed for the length
+  // of one call.
+  v8::Global<v8::Function> function;
+  std::vector<std::shared_ptr<Callback>> callbacks;
+
+  Callback& For(const Signature& signature);
+};
+
+// One call from JS into native code. An exception a callback throws during it
+// waits here until native code returns.
+class CallFrame {
+ public:
+  explicit CallFrame(NativeState* state);
+  ~CallFrame();
+  CallFrame(const CallFrame&) = delete;
+  CallFrame& operator=(const CallFrame&) = delete;
+
+  bool HasThrown() const { return isTerminated_ || !exception_.IsEmpty(); }
+  void Record(v8::Isolate* isolate, const v8::TryCatch& tc);
+  // Throws what was recorded into the isolate. False when there was nothing.
+  bool Rethrow(v8::Isolate* isolate);
+
+ private:
+  NativeState* const state_;
+  CallFrame* const previous_;
+  v8::Global<v8::Value> exception_;
+  bool isTerminated_ = false;
+};
+
+struct NativeState {
+  NativeState();
+  ~NativeState();
+  NativeState(const NativeState&) = delete;
+  NativeState& operator=(const NativeState&) = delete;
+
+  v8::Isolate* isolate = nullptr;
+
+  // First, so that they go last: everything below points at their types.
+  std::unordered_map<std::string, std::unique_ptr<Library>> libraries;
+
+  v8::Global<v8::FunctionTemplate> pointerTemplate;
+  v8::Global<v8::FunctionTemplate> referenceTemplate;
+  v8::Global<v8::FunctionTemplate> typeTemplate;
+  v8::Global<v8::Function> functionReferenceConstructor;
+  // On a JS function: its NativeFunction, and its CallbackFunction.
+  v8::Global<v8::Private> nativeFunctionKey;
+  v8::Global<v8::Private> callbackFunctionKey;
+
+  // Pointers are interned: the live object of an address.
+  std::unordered_map<void*, PointerData*> pointers;
+  std::unordered_set<ReferenceData*> references;
+
+  std::unordered_set<CallbackFunction*> callbackFunctions;
+  // Callbacks whose function is gone, oldest first. C has no way to say that
+  // it is done with one, so they outlive it for a while and answer a late call
+  // with a log line.
+  std::deque<std::shared_ptr<Callback>> retiredCallbacks;
+  CallFrame* frame = nullptr;
+
+  // Never shrinks: one per function pointer and signature JS has seen.
+  std::map<std::pair<void*, const Signature*>, std::unique_ptr<NativeFunction>>
+      functions;
+};
+
+// Null once the runtime has closed its state. Creates the templates.
+NativeState* StateFor(v8::Isolate* isolate);
+// Throws instead of returning null.
+NativeState& RequireState(v8::Isolate* isolate);
+
+// ---- Pointer.cpp
+
+v8::Local<v8::FunctionTemplate> MakePointerTemplate(v8::Isolate* isolate);
+// The Pointer of `address`. `owner`, when given, stays reachable as long as
+// it.
+v8::Local<v8::Object> NewPointer(
+    v8::Local<v8::Context> context, NativeState& state, void* address,
+    v8::Local<v8::Value> owner = v8::Local<v8::Value>());
+// Makes `address`, which malloc returned, belong to its Pointer.
+v8::Local<v8::Object> NewAdoptedPointer(v8::Local<v8::Context> context,
+                                        NativeState& state, void* address,
+                                        size_t bytes);
+// Null when `value` is no Pointer.
+PointerData* PointerOf(v8::Isolate* isolate, NativeState& state,
+                       v8::Local<v8::Value> value);
+void ReleasePointers(NativeState& state);
+
+// ---- Reference.cpp
+
+v8::Local<v8::FunctionTemplate> MakeReferenceTemplate(v8::Isolate* isolate);
+// A reference that reads the memory at `address` as `type`.
+v8::Local<v8::Object> NewReferenceView(
+    v8::Local<v8::Context> context, NativeState& state, const Type& type,
+    void* address, v8::Local<v8::Value> owner = v8::Local<v8::Value>());
+// Null when `value` is no Reference.
+ReferenceData* ReferenceOf(v8::Isolate* isolate, NativeState& state,
+                           v8::Local<v8::Value> value);
+// The address of the reference's memory for a parameter that points to
+// `element`; a reference without a type takes that one.
+void* ReferenceAddress(v8::Local<v8::Context> context, ReferenceData& reference,
+                       v8::Local<v8::Object> object, const Type& element);
+// The address `handleof` answers with, as a Pointer; empty when the reference
+// has none yet.
+v8::Local<v8::Value> ReferenceHandle(v8::Local<v8::Context> context,
+                                     ReferenceData& reference,
+                                     v8::Local<v8::Object> object);
+void ReleaseReferences(NativeState& state);
+
+// ---- Marshal.cpp
+
+// Where a converted value keeps what its native form points at.
+class Keeper {
+ public:
+  // `bytes` of memory for the string whose address will be stored at `slot`.
+  virtual char* String(void* slot, size_t bytes) = 0;
+  // Code that calls `function`, which JS did not wrap in a FunctionReference.
+  // Throws BadValue where nothing would keep it.
+  virtual void* Function(v8::Local<v8::Function> function,
+                         const Signature& signature) = 0;
+
+ protected:
+  ~Keeper() = default;
+};
+
+// Converts `value` and writes type.size bytes (a pointer, for an array as a
+// parameter) at `slot`, which need not be aligned. Null and undefined write
+// zero. Throws BadValue.
+void WriteValue(v8::Local<v8::Context> context, NativeState& state,
+                const Type& type, void* slot, v8::Local<v8::Value> value,
+                Keeper& keeper);
+// The same for a value in memory rather than one being passed: an array is its
+// elements.
+void WriteMemory(v8::Local<v8::Context> context, NativeState& state,
+                 const Type& type, void* slot, v8::Local<v8::Value> value,
+                 Keeper& keeper);
+// The value of a parameter or result at `slot`.
+v8::Local<v8::Value> ReadValue(v8::Local<v8::Context> context,
+                               NativeState& state, const Type& type,
+                               const void* slot);
+// The value in memory at `address`: an array is a reference to its first
+// element. `owner` keeps the memory.
+v8::Local<v8::Value> ReadMemory(v8::Local<v8::Context> context,
+                                NativeState& state, const Type& type,
+                                void* address, v8::Local<v8::Value> owner);
+// The memory of an ArrayBuffer, a SharedArrayBuffer or a view of one. False
+// when `value` is none of them.
+bool BufferAddress(v8::Local<v8::Value> value, void** address);
+// "a number", "a function", … for an error message.
+std::string Describe(v8::Isolate* isolate, v8::Local<v8::Value> value);
+// Whether the core can read and write a T through a T*.
+bool HasMemoryForm(const Type& type);
+// Why it cannot, naming the type.
+std::string NoMemoryForm(const Type& type);
+// A Number when it can hold the value exactly, otherwise a BigInt.
+v8::Local<v8::Value> IntegerValue(v8::Isolate* isolate, int64_t value,
+                                  bool isUnsigned);
+
+// ---- Call.cpp
+
+// A JS function that calls `address`.
+v8::Local<v8::Function> NewNativeFunction(v8::Local<v8::Context> context,
+                                          NativeState& state, void* address,
+                                          const Signature& signature,
+                                          std::string_view name);
+// Null when `value` is not one of those functions.
+NativeFunction* NativeFunctionOf(v8::Local<v8::Context> context,
+                                 NativeState& state,
+                                 v8::Local<v8::Value> value);
+
+// ---- Callback.cpp
+
+v8::Local<v8::Function> MakeFunctionReferenceConstructor(
+    v8::Local<v8::Context> context);
+// Null when `value` is no FunctionReference.
+CallbackFunction* CallbackFunctionOf(v8::Local<v8::Context> context,
+                                     NativeState& state,
+                                     v8::Local<v8::Value> value);
+// A function native code may call until it is given to RetireCallbacks.
+CallbackFunction* NewTemporaryCallback(NativeState& state,
+                                       v8::Local<v8::Function> function);
+void RetireCallbacks(CallbackFunction* function);
+void ReleaseCallbacks(NativeState& state);
+
+// ---- Interop.cpp
+
+v8::Local<v8::FunctionTemplate> MakeTypeTemplate(v8::Isolate* isolate);
+// The type a member of `types` stands for; null when `value` is none.
+const Type* TypeOf(v8::Isolate* isolate, NativeState& state,
+                   v8::Local<v8::Value> value);
+
+}  // namespace nativescript::common::native
+
+#endif  // NATIVESCRIPT_COMMON_SRC_NATIVE_NATIVE_STATE_H_

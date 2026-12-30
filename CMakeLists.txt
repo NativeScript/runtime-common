@@ -17,6 +17,12 @@ option(NS_RUNTIME_COMMON_HOST_TESTS "Build the V8-free sources and their host un
 if (NOT DEFINED NS_V8_INCLUDE_DIR)
     set(NS_V8_INCLUDE_DIR "" CACHE PATH "V8's public include directory (the one holding v8.h)")
 endif ()
+# libffi's headers, which must match the library the runtime links. With it the
+# library has the C call core (ns/native/Interop.h, ns/native/Library.h);
+# without it only the metadata reader, for a runtime that calls C its own way.
+if (NOT DEFINED NS_LIBFFI_INCLUDE_DIR)
+    set(NS_LIBFFI_INCLUDE_DIR "" CACHE PATH "libffi's include directory (the one holding ffi.h)")
+endif ()
 # Host tests only: a folder holding ada.h and ada.cpp (either runtime's vendored
 # ada). With it, platform::ParseUrl is the real WHATWG parser; without it, a
 # hand-written stand-in (tests/FakeUrl.cpp).
@@ -30,6 +36,7 @@ set(NS_ADA_DIR "" CACHE PATH "ada's folder, for the host tests' URL parser")
 #     -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ \
 #     -DNS_V8_INCLUDE_DIR=<ios>/NativeScript/include \
 #     -DNS_V8_LIB_DIR=<ios>/NativeScript/lib/arm64-maccatalyst \
+#     -DNS_LIBFFI_INCLUDE_DIR=<ios>/NativeScript/include/libffi/arm64 \
 #     -DCMAKE_CXX_FLAGS="-target arm64-apple-ios17.0-macabi -fsanitize=address" \
 #     -DCMAKE_EXE_LINKER_FLAGS="-target arm64-apple-ios17.0-macabi -fsanitize=address -framework CoreFoundation"
 #   cmake --build build-v8 && ctest --test-dir build-v8 --output-on-failure
@@ -64,6 +71,8 @@ set(NS_RUNTIME_COMMON_V8_FREE_SOURCES
         src/loader/PackageJson.cpp
         src/loader/RequireResolver.cpp
         src/loader/Resolver.cpp
+        src/native/MetadataFile.cpp
+        src/native/Types.cpp
 )
 
 set(NS_RUNTIME_COMMON_V8_SOURCES
@@ -86,6 +95,19 @@ set(NS_RUNTIME_COMMON_V8_SOURCES
         src/loader/ModuleRegistry.cpp
         src/loader/NsModuleBinding.cpp
         src/loader/RequireEsm.cpp
+)
+
+# Needs libffi as well as V8.
+set(NS_RUNTIME_COMMON_FFI_SOURCES
+        src/native/Call.cpp
+        src/native/CallInterface.cpp
+        src/native/Callback.cpp
+        src/native/Interop.cpp
+        src/native/Library.cpp
+        src/native/Marshal.cpp
+        src/native/NativeState.cpp
+        src/native/Pointer.cpp
+        src/native/Reference.cpp
 )
 
 # Written to the stricter of the two runtimes, so code that builds here builds
@@ -117,6 +139,10 @@ else ()
     target_compile_definitions(ns_runtime_common PRIVATE
             V8_DEPRECATION_WARNINGS=1
             V8_IMMINENT_DEPRECATION_WARNINGS=1)
+    if (NS_LIBFFI_INCLUDE_DIR)
+        target_sources(ns_runtime_common PRIVATE ${NS_RUNTIME_COMMON_FFI_SOURCES})
+        target_include_directories(ns_runtime_common SYSTEM PRIVATE ${NS_LIBFFI_INCLUDE_DIR})
+    endif ()
 endif ()
 
 target_include_directories(ns_runtime_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -141,6 +167,7 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
             ImportMapTest
             ModuleIdentityTest
             ModuleRegistryTest
+            NativeMetadataTest
             PackageJsonTest
             RequireResolverTest
             ResolverTest
@@ -168,6 +195,8 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
         endif ()
         add_test(NAME ${test} COMMAND ${test})
     endforeach ()
+    target_compile_definitions(NativeMetadataTest PRIVATE
+            NS_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests")
 
     if (NS_V8_LIB_DIR)
         if (NOT NS_V8_INCLUDE_DIR)
@@ -189,13 +218,36 @@ if (NS_RUNTIME_COMMON_HOST_TESTS)
         set_target_properties(ns_runtime_common_v8 PROPERTIES CXX_EXTENSIONS OFF)
         target_compile_options(ns_runtime_common_v8 PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
         target_link_libraries(ns_runtime_common_v8 PUBLIC ns_test_url ${NS_V8_LIBS} Threads::Threads)
-        foreach (test CommonJsCompileTest CommonJsTest EvaluateTest LoaderHostTest ModuleImportTest RequireTest)
+        set(NS_RUNTIME_COMMON_V8_TESTS
+                CommonJsCompileTest
+                CommonJsTest
+                EvaluateTest
+                LoaderHostTest
+                ModuleImportTest
+                RequireTest
+        )
+        if (NS_LIBFFI_INCLUDE_DIR)
+            # libffi itself is one of NS_V8_LIBS.
+            target_sources(ns_runtime_common_v8 PRIVATE
+                    ${NS_RUNTIME_COMMON_FFI_SOURCES})
+            target_include_directories(ns_runtime_common_v8 SYSTEM PRIVATE ${NS_LIBFFI_INCLUDE_DIR})
+            list(APPEND NS_RUNTIME_COMMON_V8_TESTS NativeCallTest)
+        endif ()
+        foreach (test ${NS_RUNTIME_COMMON_V8_TESTS})
             add_executable(${test} tests/v8/${test}.cpp)
             target_link_libraries(${test} PRIVATE ns_runtime_common_v8)
             set_target_properties(${test} PROPERTIES CXX_EXTENSIONS OFF)
             target_compile_options(${test} PRIVATE ${NS_RUNTIME_COMMON_FLAGS})
             add_test(NAME ${test} COMMAND ${test})
         endforeach ()
+        if (NS_LIBFFI_INCLUDE_DIR)
+            add_library(calls SHARED tests/native/calls.cpp)
+            target_compile_features(calls PRIVATE cxx_std_20)
+            add_dependencies(NativeCallTest calls)
+            target_compile_definitions(NativeCallTest PRIVATE
+                    NS_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/native"
+                    NS_TEST_CALLS_LIBRARY="$<TARGET_FILE:calls>")
+        endif ()
         # Teardown with the loop stopped before loader::Quiesce, under a heap
         # small enough that background compiles wait on the isolate for GCs.
         add_test(NAME LoaderHostTestShutdownFirst
