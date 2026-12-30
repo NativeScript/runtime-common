@@ -11,8 +11,28 @@ constant UNNAMED_CONSTANT in android/fixture = 42
 constant UNSIGNED_WIDE in android/fixture = 18446744073709551615
 constant WIDE_HIGH in android/fixture = 2147483647
 constant WIDE_LOW in android/fixture = -1
+struct aligned in android/fixture
+  a: char
+  b: int
+  c: union either
+  layout size=32 align=16 at 0 16 20
+constant aligned_ALIGN in android/fixture = 16
+constant aligned_AT_a in android/fixture = 0
+constant aligned_AT_b in android/fixture = 16
+constant aligned_AT_c in android/fixture = 20
+constant aligned_SIZE in android/fixture = 32
 function all_integers in android/fixture (bool, char, uchar, short, ushort, int, uint, long, ulong, longlong, ulonglong) -> bool
 function arrays in android/fixture (*int, *int, *cstring) -> int
+struct bits in android/fixture
+  a: int
+  b: uint
+  c: longlong
+  d: bool
+  e: uchar
+  layout size=12 align=4 at 0.0/3 0.3/13 4.0/40 9.0/1 10
+constant bits_ALIGN in android/fixture = 4
+constant bits_AT_e in android/fixture = 10
+constant bits_SIZE in android/fixture = 12
 function by_value in android/fixture (struct point) -> struct point
 function callbacks in android/fixture (fn(*void, *void) -> int, fn() -> void, fn(fn(*void, *void) -> int) -> void) -> void
 enum color in android/fixture
@@ -20,22 +40,66 @@ enum color in android/fixture
   GREEN = 5
   BLUE = 6
 variable counter in android/fixture int
+union either in android/fixture
+  a: [5]char
+  b: longlong
+constant either_ALIGN in android/fixture = 4
+constant either_AT_a in android/fixture = 0
+constant either_AT_b in android/fixture = 0
+constant either_SIZE in android/fixture = 8
+struct first in android/fixture
+  other: *struct second
+  visit: fn(struct first) -> void
 function floating in android/fixture (float, double) -> double
 variable greeting in android/fixture cstring
 function late in android/fixture introduced=26 (int) -> int
+struct mixed in android/fixture
+  a: char
+  b: longlong
+  c: short
+  d: double
+  e: long
+  f: cstring
+  g: [3]bool
+  h: [2]struct point
+  i: struct packed
+  next: *struct mixed
+  j: fn(*void, *void) -> int
+  -: struct {k: char, : union {l: short, m: double}}
+  n: []int
+constant mixed_ALIGN in android/fixture = 4
+constant mixed_AT_a in android/fixture = 0
+constant mixed_AT_b in android/fixture = 4
+constant mixed_AT_c in android/fixture = 12
+constant mixed_AT_d in android/fixture = 16
+constant mixed_AT_e in android/fixture = 24
+constant mixed_AT_f in android/fixture = 28
+constant mixed_AT_g in android/fixture = 32
+constant mixed_AT_h in android/fixture = 36
+constant mixed_AT_i in android/fixture = 60
+constant mixed_AT_j in android/fixture = 76
+constant mixed_AT_k in android/fixture = 80
+constant mixed_AT_l in android/fixture = 84
+constant mixed_AT_m in android/fixture = 84
+constant mixed_AT_n in android/fixture = 92
+constant mixed_AT_next in android/fixture = 72
+constant mixed_SIZE in android/fixture = 92
 function nameless in android/fixture (*struct unnamed) -> void
 function no_arguments in android/fixture () -> void
 variable origin in android/fixture struct point
-struct packed_record in android/fixture
+struct packed in android/fixture
   tag: char
   value: longlong
   layout size=9 align=1 at 0 1
+variable pair in android/fixture struct second
 struct point in android/fixture
   x: int
   y: double
 function pointers in android/fixture (*void, *void, **void, *struct point, *int) -> *void
 variable primes in android/fixture [5]int
 function record_argument in android/fixture (struct point, int) -> int
+struct second in android/fixture
+  inside: struct first
 function sizes in android/fixture (uint, int, char, ulonglong) -> uint
 function text in android/fixture (cstring, *cstring, cstring) -> cstring
 struct unnamed in android/fixture

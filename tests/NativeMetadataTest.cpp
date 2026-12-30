@@ -87,7 +87,9 @@ std::string Print(const Type& type) {
     case TypeKind::kIncompleteArray:
       return "[]" + Print(*type.element);
     case TypeKind::kRecord:
-      return type.name.empty() ? "record" : "record " + std::string(type.name);
+      return type.record->name.empty()
+                 ? "record"
+                 : "record " + std::string(type.record->name);
     case TypeKind::kUnsupported:
       return "unsupported";
   }
@@ -271,6 +273,67 @@ void CheckFile(const std::string& binPath, const std::string& textPath) {
         binPath + ": absent names");
 }
 
+// The fixture has what the compiler made of a record as constants:
+// <record>_SIZE, <record>_ALIGN and <record>_AT_<field>.
+void CheckLayouts(const std::string& path, const DataModel& model) {
+  const std::string data = ReadFile(path);
+  const MetadataFile file(Bytes(data), data.size(), model);
+  TypeArena arena;
+  const auto constant = [&](const std::string& name) {
+    Declaration declaration;
+    return file.Find(name, &declaration) ? declaration.integer : -1;
+  };
+  for (const std::string name : {"mixed", "either", "aligned", "bits"}) {
+    const std::string where = path + ": " + name;
+    Declaration declaration;
+    Check(file.Find(name, &declaration), where);
+    const Type* type = file.ReadRecordType(declaration, &arena);
+    Check(static_cast<int64_t>(type->size) == constant(name + "_SIZE"),
+          where + " size");
+    Check(static_cast<int64_t>(type->alignment) == constant(name + "_ALIGN"),
+          where + " alignment");
+    for (const Field& field : type->record->fields) {
+      const std::string of = std::string(field.name);
+      Check(field.bitWidth != 0 || static_cast<int64_t>(field.offset) ==
+                                       constant(name + "_AT_" + of),
+            where + "." + of);
+    }
+  }
+
+  Declaration declaration;
+  file.Find("mixed", &declaration);
+  const Type* mixed = file.ReadRecordType(declaration, &arena);
+  const std::vector<Field>& fields = mixed->record->fields;
+  std::string names;
+  for (const Field& field : fields) {
+    names += std::string(field.name) + " ";
+  }
+  Check(names == "a b c d e f g h i next j k l m n ", path + ": " + names);
+  Check(fields[9].type->element == mixed, path + ": a struct leads to itself");
+
+  file.Find("pair", &declaration);
+  const Type* second = file.ReadVariableType(declaration, &arena);
+  const Type* first = second->record->fields[0].type;
+  Check(second->size == first->size && first->size == 2u * model.pointerSize &&
+            first->record->fields[0].type->element == second,
+        path + ": two structs that lead to each other");
+
+  file.Find("bits", &declaration);
+  const std::vector<Field>& bits =
+      file.ReadRecordType(declaration, &arena)->record->fields;
+  Check(bits[1].offset == 0 && bits[1].bitOffset == 3 && bits[1].bitWidth == 13,
+        path + ": a bitfield");
+
+  // Another file's description of the same header.
+  TypeArena other;
+  file.Find("mixed", &declaration);
+  Check(IsSameRecord(*mixed, *file.ReadRecordType(declaration, &other)),
+        path + ": the same record");
+  file.Find("point", &declaration);
+  Check(!IsSameRecord(*mixed, *file.ReadRecordType(declaration, &other)),
+        path + ": another record");
+}
+
 template <typename Body>
 bool Rejects(Body&& body) {
   try {
@@ -298,6 +361,8 @@ void ReadEverything(const std::vector<uint8_t>& bytes, const DataModel& model) {
           file.ReadSignature(declaration, &arena);
         } else if (declaration.kind == DeclarationKind::kVariable) {
           file.ReadVariableType(declaration, &arena);
+        } else if (declaration.kind == DeclarationKind::kRecord) {
+          file.ReadRecordType(declaration, &arena);
         } else if (declaration.kind == DeclarationKind::kEnum) {
           file.ReadEnum(declaration);
         }
@@ -361,8 +426,15 @@ int main(int argc, char** argv) {
   } else {
     TestHash();
     const std::string fixtures = NS_TEST_FIXTURES "/native/fixture-";
-    for (const char* abi : {"arm64-v8a", "armeabi-v7a", "x86", "x86_64"}) {
+    const std::pair<const char*, DataModel> abis[] = {
+        {"arm64-v8a", {8, 8, 8, 8}},
+        {"armeabi-v7a", {4, 4, 8, 8}},
+        {"x86", {4, 4, 4, 4}},
+        {"x86_64", {8, 8, 8, 8}},
+    };
+    for (const auto& [abi, model] : abis) {
       CheckFile(fixtures + abi + ".bin", fixtures + abi + ".txt");
+      CheckLayouts(fixtures + abi + ".bin", model);
     }
     TestDamagedFiles(fixtures + "arm64-v8a.bin", DataModel{8, 8, 8, 8});
   }
